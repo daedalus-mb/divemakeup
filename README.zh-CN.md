@@ -61,8 +61,8 @@
       <br /><sub><strong>macOS 14 Sonoma 真机桌面（2× Retina）</strong> — 原生菜单栏 + 透明悬浮 LiveBar 控制条</sub>
     </td>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/zh/windows-real-desktop.png" width="100%" alt="Dive Makeup 运行在真实 Windows 11 24H2 桌面" />
-      <br /><sub><strong>Windows 11 24H2 真机桌面（D3D11）</strong> — 顶部悬浮条 + 最小权限引导页</sub>
+      <img src="./docs/screenshots/zh/windows-real-desktop.png" width="100%" alt="Dive Makeup 悬浮条与双栏控制中心运行在真实 Windows 11 24H2 桌面" />
+      <br /><sub><strong>Windows 11 24H2 真机桌面（D3D11）</strong> — 顶部悬浮条 + 双栏控制中心与原生图标</sub>
     </td>
   </tr>
   <tr>

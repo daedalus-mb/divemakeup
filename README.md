@@ -61,8 +61,8 @@ Every screenshot below is captured directly from Dive Makeup `v0.5.3` running na
       <br /><sub><strong>Real macOS 14 Sonoma (2× Retina)</strong> — Native menu bar + floating click-safe LiveBar</sub>
     </td>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/en/windows-real-desktop.png" width="100%" alt="Dive Makeup LiveBar and Onboarding on real Windows 11 24H2 desktop" />
-      <br /><sub><strong>Real Windows 11 24H2 (D3D11)</strong> — Floating LiveBar + minimal-permission Onboarding</sub>
+      <img src="./docs/screenshots/en/windows-real-desktop.png" width="100%" alt="Dive Makeup LiveBar and Master-Detail Control Center on real Windows 11 24H2 desktop" />
+      <br /><sub><strong>Real Windows 11 24H2 (D3D11)</strong> — Floating LiveBar + Master-Detail Control Center &amp; native icon</sub>
     </td>
   </tr>
   <tr>
