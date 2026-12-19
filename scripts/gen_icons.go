@@ -491,9 +491,35 @@ func writeICO(path string, imgs []icoImage) error {
 // buildRsrcSection constructs a canonical Windows PE .rsrc section embedding:
 //   - RT_ICON (type 3): resource IDs 1..len(imgs), language 0x0409 (en-US)
 //   - RT_GROUP_ICON (type 14): resource ID 1 (loaded by Win32 LoadIconW(hInst, 1)), language 0x0409
+//   - RT_MANIFEST (type 24): resource ID 1 (CREATEPROCESS_MANIFEST_RESOURCE_ID) declaring
+//     asInvoker UAC level + PerMonitorV2 High DPI awareness (required by WACK TEST [92]).
 //
 // Returns the .rsrc raw bytes and the section-relative offsets of every IMAGE_RESOURCE_DATA_ENTRY.OffsetToData
 // field that must receive an IMAGE_REL_*_ADDR32NB COFF relocation against the .rsrc section symbol.
+var winAppManifestXML = []byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+  <asmv3:application>
+    <asmv3:windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </asmv3:windowsSettings>
+  </asmv3:application>
+</assembly>
+`)
+
 func buildRsrcSection(imgs []icoImage) ([]byte, []uint32) {
 	// Build GRPICONDIR payload for RT_GROUP_ICON ID 1.
 	var grp bytes.Buffer
@@ -528,10 +554,12 @@ func buildRsrcSection(imgs []icoImage) ([]byte, []uint32) {
 	for i, im := range imgs {
 		iconLeaves[i] = leaf{id: uint32(i + 1), data: im.png}
 	}
-	// PE resource directory entries MUST be sorted by ascending integer ID: 3 (RT_ICON) < 14 (RT_GROUP_ICON).
+	// PE resource directory entries MUST be sorted by ascending integer ID:
+	// 3 (RT_ICON) < 14 (RT_GROUP_ICON) < 24 (RT_MANIFEST).
 	types := []resType{
 		{typeID: 3, leaves: iconLeaves},
 		{typeID: 14, leaves: []leaf{{id: 1, data: grpBytes}}},
+		{typeID: 24, leaves: []leaf{{id: 1, data: winAppManifestXML}}},
 	}
 
 	const (

@@ -123,7 +123,11 @@ PY
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf -- "$WORK_DIR"' EXIT
 
-APP_DIR="${WORK_DIR}/DiveMakeup.app"
+# Stage DiveMakeup.app inside a world-readable 0755 directory so `productbuild --component`
+# emits `drwxr-xr-x .` in the cpio Payload instead of inheriting mktemp's `0700` (prevents Apple HTTP 409).
+STAGE_DIR="${WORK_DIR}/stage"
+mkdir -m 0755 "$STAGE_DIR"
+APP_DIR="${STAGE_DIR}/DiveMakeup.app"
 MACOS_DIR="${APP_DIR}/Contents/MacOS"
 RES_DIR="${APP_DIR}/Contents/Resources"
 mkdir -p "$MACOS_DIR" "$RES_DIR"
@@ -279,6 +283,10 @@ PY
     ENT_MAS="$ENT_MAS_EFFECTIVE"
   fi
 
+  # Ensure every staged bundle file/directory is world-readable before codesign/productbuild (prevents Apple HTTP 409).
+  chmod 0755 "$STAGE_DIR"
+  chmod -R a+rX "$APP_DIR"
+
   if [[ -n "$SIGNING_ID" ]]; then
     echo "  -> Signing DiveMakeup.app with Apple Distribution & effective MAS sandbox entitlements"
     run_codesign --force --options runtime --timestamp \
@@ -331,6 +339,32 @@ PY
   ARTIFACTS+=("$PKG_NAME")
   echo "  -> Wrote ${PKG_PATH}"
 
+  # Verify zero non-world-readable entries in the generated .pkg Payload (prevents Apple HTTP 409).
+  PKG_CHECK_DIR="${WORK_DIR}/pkg-perm-check"
+  pkgutil --expand "$PKG_PATH" "$PKG_CHECK_DIR"
+  python3 - "$PKG_CHECK_DIR" <<'PY'
+import glob, gzip, os, subprocess, sys
+pkg_dir = sys.argv[1]
+payloads = sorted(glob.glob(os.path.join(pkg_dir, "*.pkg", "Payload")))
+if not payloads:
+    raise SystemExit("FAIL: no component Payload found inside expanded MAS .pkg")
+bad = []
+for pl in payloads:
+    p = subprocess.Popen(["cpio", "-itvn"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    with gzip.open(pl, "rb") as gz:
+        out, _ = p.communicate(gz.read())
+    for line in out.decode("utf-8", errors="replace").splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        mode = parts[0]
+        if len(mode) >= 10 and mode[7] != "r":
+            bad.append(f"{os.path.basename(os.path.dirname(pl))}: {line}")
+if bad:
+    raise SystemExit("FAIL: non-world-readable entries in MAS .pkg Payload (HTTP 409 risk):\n" + "\n".join(bad[:10]))
+print(f"  -> Verified all entries across {len(payloads)} MAS Payload archive(s) are world-readable (zero HTTP 409 permission risk)")
+PY
+
   AUDIT_SCRIPT="${MAS_AUDIT_SCRIPT:-}"
   if [[ -z "$AUDIT_SCRIPT" && -f "${HOME}/.gemini/config/skills/mas-app-store/scripts/audit-mas-pkg.sh" ]]; then
     AUDIT_SCRIPT="${HOME}/.gemini/config/skills/mas-app-store/scripts/audit-mas-pkg.sh"
@@ -342,8 +376,9 @@ PY
 else
   # Cross-OS Linux dry-run verification: stage arm64 slice into DiveMakeup.app + emit archive for static checks.
   cp "${WORK_DIR}/dive-arm64" "${MACOS_DIR}/dive"
+  chmod -R a+rX "$APP_DIR"
   TAR_NAME="DiveMakeup-${SHORT_VERSION}-b${BUILD_NUMBER}-mas-cross-dryrun.app.tar.gz"
-  tar -C "$WORK_DIR" -czf "${OUT_ABS}/${TAR_NAME}" "DiveMakeup.app"
+  tar -C "$STAGE_DIR" -czf "${OUT_ABS}/${TAR_NAME}" "DiveMakeup.app"
   ARTIFACTS+=("$TAR_NAME")
   echo "  -> Non-Darwin host: verified both arm64 & amd64 MAS slices (0 SPI) and wrote dry-run bundle ${OUT_ABS}/${TAR_NAME}"
 fi

@@ -221,13 +221,26 @@ try {
         }
 
         # Generate resources.pri via makepri.exe when available so Windows 11 MRT resolves multi-scale & unplated icons.
+        # Write PRI output outside $StageDir and strip autoResourcePackage splitting to produce a clean unified resources.pri.
         if ($MakePriPath) {
             $PriCfg = Join-Path $WorkDir "priconfig-$MsixArch.xml"
-            $PriOut = Join-Path $StageDir "resources.pri"
-            & $MakePriPath createconfig /cf $PriCfg /dq "en-US" /o | Out-Host
+            $PriOutDir = Join-Path $WorkDir "pri-out-$MsixArch"
+            New-Item -ItemType Directory -Force -Path $PriOutDir | Out-Null
+            $PriOut = Join-Path $PriOutDir "resources.pri"
+            & $MakePriPath createconfig /cf $PriCfg /dq "en-US" /pv 10.0.0 /o | Out-Host
             if ($LASTEXITCODE -ne 0) { throw "makepri createconfig failed" }
+            [xml]$PriXml = Get-Content -Raw $PriCfg
+            foreach ($n in @($PriXml.SelectNodes("//packaging/autoResourcePackage"))) {
+                if ($null -ne $n -and $null -ne $n.ParentNode) {
+                    $null = $n.ParentNode.RemoveChild($n)
+                }
+            }
+            $PriXml.Save($PriCfg)
             & $MakePriPath new /pr $StageDir /cf $PriCfg /mn $ManifestPath /of $PriOut /o | Out-Host
             if ($LASTEXITCODE -ne 0) { throw "makepri new failed" }
+            Get-ChildItem -LiteralPath $PriOutDir -Filter "resources*.pri" -File | ForEach-Object {
+                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $StageDir $_.Name) -Force
+            }
         }
 
         $MsixName = "DiveMakeup-Store-$Version-$MsixArch-unsigned.msix"
@@ -274,7 +287,7 @@ try {
                 if ($RequiredAssets -notcontains $assetBase) {
                     throw "FAIL: unexpected asset inside MSIX: $rel"
                 }
-            } elseif ($AllowedRootFiles -notcontains $rel) {
+            } elseif ($AllowedRootFiles -notcontains $rel -and $rel -notmatch '^resources\.scale-\d+\.pri$') {
                 throw "FAIL: unexpected file outside allowlist inside MSIX: $rel"
             }
         }
