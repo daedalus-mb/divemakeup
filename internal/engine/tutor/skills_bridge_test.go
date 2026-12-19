@@ -39,7 +39,7 @@ func TestSkillTutorBridge_EndToEndM1ReadOnlyAndZeroFreeTextLedger(t *testing.T) 
 	if !strings.Contains(header, "photoshop-export-transparent-png") {
 		t.Fatalf("expected Stage0 header to include photoshop starter skill, got: %q", header)
 	}
-	cands := bridge.DiscoverForWindow("darwin", win, "透明 PNG 导出")
+	cands := bridge.DiscoverForWindow("darwin", win, "export transparent PNG")
 	if len(cands) == 0 || cands[0].Name != "photoshop-export-transparent-png" {
 		t.Fatalf("expected photoshop skill top-1, got: %+v", cands)
 	}

@@ -8,9 +8,9 @@ license: Apache-2.0
 compatibility: Microsoft Excel 365 / 2021+ on macOS or Windows (read-only guide mode)
 metadata:
   author: divemakeup-official
-  version: "1.0.0"
+  version: "1.0.1"
   category: productivity
-  tags: "excel,pivottable,summary,spreadsheet,数据透视表,汇总"
+  tags: "excel,pivottable,pivot-table,summary,spreadsheet,rows,values"
 dive_desktop:
   schema_version: 1
   execution_mode: guide_only
@@ -35,7 +35,7 @@ dive_desktop:
   sensitive_policy: default_hard_floor
   steps:
     - id: select-data-cell
-      title: "Click Inside Data Table / 选中数据表内单元格"
+      title: "Click Inside Data Table"
       instruction: "Click any non-empty cell inside your header-labeled data range so Excel auto-detects the full table."
       precondition:
         active_app_match: true
@@ -62,12 +62,12 @@ dive_desktop:
         timeout_ms: 30000
 
     - id: open-insert-tab
-      title: "Switch to Insert Tab / 切换到插入选项卡"
-      instruction: "Click the Insert (插入) tab in the top ribbon bar."
+      title: "Switch to Insert Tab"
+      instruction: "Click the Insert tab in the top ribbon bar."
       anchor_strategy:
         ax:
           role: "tab"
-          name_contains: ["Insert", "插入"]
+          name_contains: ["Insert"]
         vlm:
           visual_desc: "Insert tab in the top Microsoft Excel ribbon"
           zoom_crop_hint: true
@@ -84,19 +84,19 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["PivotTable", "数据透视表"]
+            expected_contains: ["PivotTable"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.01, y: 0.08, width: 0.40, height: 0.12 }
             min_delta_ratio: 0.03
         timeout_ms: 30000
 
     - id: click-pivottable
-      title: "Create PivotTable / 插入数据透视表"
-      instruction: "Click PivotTable (数据透视表) on the left side of the Insert ribbon, then confirm New Worksheet and click OK."
+      title: "Create PivotTable"
+      instruction: "Click PivotTable on the left side of the Insert ribbon, then confirm New Worksheet and click OK."
       anchor_strategy:
         ax:
           role: "button"
-          name_contains: ["PivotTable", "数据透视表"]
+          name_contains: ["PivotTable"]
         vlm:
           visual_desc: "PivotTable button at the far left of the Insert ribbon toolbar"
           zoom_crop_hint: true
@@ -113,19 +113,19 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: window_title_change
-            expected_contains: ["Create PivotTable", "创建数据透视表"]
+            expected_contains: ["Create PivotTable"]
           - kind: roi_settled
             roi_relative: { x: 0.72, y: 0.18, width: 0.27, height: 0.72 }
             stable_ms: 600
         timeout_ms: 45000
 
     - id: configure-pivot-fields
-      title: "Assign Rows & Values / 拖拽行与数值字段"
-      instruction: "In the right-side PivotTable Fields pane, drag your category column to Rows (行) and your numeric metric column to Values (值)."
+      title: "Assign Rows & Values"
+      instruction: "In the right-side PivotTable Fields pane, drag your category column to Rows and your numeric metric column to Values."
       anchor_strategy:
         ax:
           role: "tree_item"
-          name_contains: ["PivotTable Fields", "数据透视表字段"]
+          name_contains: ["PivotTable Fields"]
         vlm:
           visual_desc: "PivotTable Fields sidebar on the right edge of Excel with Rows and Values drop zones"
           zoom_crop_hint: true

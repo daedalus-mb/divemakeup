@@ -8,9 +8,9 @@ license: Apache-2.0
 compatibility: Visual Studio Code with Go extension (Delve) on macOS, Windows, or Linux
 metadata:
   author: divemakeup-official
-  version: "1.0.0"
+  version: "1.0.1"
   category: developer
-  tags: "vscode,go,golang,delve,debug,breakpoint,调试,断点"
+  tags: "vscode,go,golang,delve,debug,breakpoint,call-stack"
 dive_desktop:
   schema_version: 1
   execution_mode: guide_only
@@ -37,7 +37,7 @@ dive_desktop:
   sensitive_policy: default_hard_floor
   steps:
     - id: set-breakpoint-gutter
-      title: "Set Breakpoint in Gutter / 在行号左侧打断点"
+      title: "Set Breakpoint in Gutter"
       instruction: "Click the left margin (gutter) next to a Go statement in your editor to place a red breakpoint dot."
       precondition:
         active_app_match: true
@@ -65,12 +65,12 @@ dive_desktop:
         timeout_ms: 30000
 
     - id: open-run-debug-view
-      title: "Open Run and Debug / 打开运行和调试侧栏"
+      title: "Open Run and Debug"
       instruction: "Click the Run and Debug (play-bug) icon in the left Activity Bar."
       anchor_strategy:
         ax:
           role: "button"
-          name_contains: ["Run and Debug", "运行和调试"]
+          name_contains: ["Run and Debug"]
         vlm:
           visual_desc: "Play triangle with bug icon in the far-left VS Code Activity Bar"
           zoom_crop_hint: true
@@ -87,19 +87,19 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Start Debugging", "Run and Debug", "开始调试"]
+            expected_contains: ["Start Debugging", "Run and Debug"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.04, y: 0.08, width: 0.22, height: 0.78 }
             min_delta_ratio: 0.04
         timeout_ms: 30000
 
     - id: start-delve-debugging
-      title: "Start Delve Session / 启动 Delve 调试"
+      title: "Start Delve Session"
       instruction: "Click the green Start Debugging triangle (or press F5) to launch Go via Delve and watch the bottom status bar turn orange."
       anchor_strategy:
         ax:
           role: "button"
-          name_contains: ["Start Debugging", "Run and Debug", "开始调试"]
+          name_contains: ["Start Debugging", "Run and Debug"]
         vlm:
           visual_desc: "Green Play button at the top of the VS Code Run and Debug panel"
           zoom_crop_hint: true
@@ -116,19 +116,19 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Call Stack", "Variables", "调用堆栈"]
+            expected_contains: ["Call Stack", "Variables"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.00, y: 0.94, width: 1.00, height: 0.06 }
             min_delta_ratio: 0.10
         timeout_ms: 45000
 
     - id: inspect-call-stack
-      title: "Inspect Variables & Call Stack / 检查变量与调用栈"
+      title: "Inspect Variables & Call Stack"
       instruction: "Use the top floating Debug toolbar (Step Over / Step Into / Continue) while inspecting live goroutines and Variables on the left."
       anchor_strategy:
         ax:
           role: "tree_item"
-          name_contains: ["Call Stack", "Variables", "调用堆栈"]
+          name_contains: ["Call Stack", "Variables"]
         vlm:
           visual_desc: "Variables and Call Stack panels in the left Run and Debug sidebar"
         relative_roi:

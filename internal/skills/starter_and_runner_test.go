@@ -55,7 +55,7 @@ func TestBuiltinStarterPack_AllSixParseValidateMatchAndDryRun(t *testing.T) {
 		}
 	}
 
-	// Verify Stage 0 + Stage 1 bilingual (EN + ZH) matching ranks each starter #1.
+	// Verify Stage 0 + Stage 1 matching ranks each English starter skill #1.
 	matchCases := []struct {
 		wantName string
 		osName   string
@@ -66,19 +66,19 @@ func TestBuiltinStarterPack_AllSixParseValidateMatchAndDryRun(t *testing.T) {
 			wantName: "photoshop-export-transparent-png",
 			osName:   "darwin",
 			win:      domain.WindowIdentity{AppID: "com.adobe.Photoshop", Title: "hero.psd @ 100% — Adobe Photoshop"},
-			query:    "导出透明 PNG",
+			query:    "export transparent PNG",
 		},
 		{
 			wantName: "excel-pivot-table-summary",
 			osName:   "windows",
 			win:      domain.WindowIdentity{AppID: "EXCEL.EXE", Title: "Q4_Sales.xlsx - Microsoft Excel"},
-			query:    "如何创建数据透视表汇总",
+			query:    "create pivot table summary",
 		},
 		{
 			wantName: "blender-bevel-modifier-render",
 			osName:   "linux",
 			win:      domain.WindowIdentity{AppID: "blender", Title: "cube.blend - Blender 4.2"},
-			query:    "添加倒角修改器并渲染",
+			query:    "add bevel modifier and render",
 		},
 		{
 			wantName: "vscode-go-delve-debug",
@@ -90,13 +90,13 @@ func TestBuiltinStarterPack_AllSixParseValidateMatchAndDryRun(t *testing.T) {
 			wantName: "proxmox-ve-vm-snapshot",
 			osName:   "linux",
 			win:      domain.WindowIdentity{AppID: "firefox", Title: "pve - Proxmox Virtual Environment"},
-			query:    "虚拟机生成快照",
+			query:    "take vm snapshot",
 		},
 		{
 			wantName: "wordpress-permalink-ssl-check",
 			osName:   "darwin",
 			win:      domain.WindowIdentity{AppID: "com.google.Chrome", Title: "Permalink Settings ‹ MySite — WordPress"},
-			query:    "固定链接 SSL HTTPS 检查",
+			query:    "permalink ssl https check",
 		},
 	}
 
@@ -380,4 +380,73 @@ func TestSkillSession_ROISettledAndConcurrencyRace(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestTokenizeBilingualAndMatchSkills_UserChineseSkill(t *testing.T) {
+	tokens := TokenizeBilingual("导出透明 PNG 图片")
+	wantSubstrings := map[string]bool{
+		"导":   false,
+		"导出":  false,
+		"透明":  false,
+		"png": false,
+	}
+	for _, tok := range tokens {
+		if _, ok := wantSubstrings[tok]; ok {
+			wantSubstrings[tok] = true
+		}
+	}
+	for tok, seen := range wantSubstrings {
+		if !seen {
+			t.Fatalf("TokenizeBilingual missing expected token %q in %v", tok, tokens)
+		}
+	}
+
+	userSkillMD := `---
+name: user-custom-zh-export
+description: 指导用户在本地编辑器中导出透明 PNG 图像并核对尺寸。
+metadata:
+  author: user-local
+  version: "1.0.0"
+  category: design
+  tags: "导出,透明,图片,png"
+dive_desktop:
+  schema_version: 1
+  execution_mode: guide_only
+  os: [darwin, windows, linux]
+  apps:
+    - display_name: CustomEditor
+      bundle_ids: [com.example.CustomEditor]
+  required_capabilities: [screen_read]
+  risk_ceiling: L0
+  sensitive_policy: default_hard_floor
+  steps:
+    - id: export-png
+      title: "导出 PNG"
+      instruction: "点击导出菜单并勾选透明背景。"
+      anchor_strategy:
+        relative_roi: { x: 0.1, y: 0.1, width: 0.2, height: 0.1 }
+      visual_cue: { kind: spotlight, color: blue, label: "Export" }
+      postcondition_verify:
+        mode: any_of
+        checks: [{ kind: manual_confirm }]
+---
+# Custom Chinese Skill
+`
+	zhDoc, err := ParseSkillMarkdown([]byte(userSkillMD), TrustUserLocal)
+	if err != nil {
+		t.Fatalf("ParseSkillMarkdown(zhDoc) failed: %v", err)
+	}
+	otherDoc, err := ParseSkillMarkdown([]byte(minimalValidSkill), TrustUserLocal)
+	if err != nil {
+		t.Fatalf("ParseSkillMarkdown(otherDoc) failed: %v", err)
+	}
+
+	cands := MatchSkills([]*SkillDocument{otherDoc, zhDoc}, MatchContext{
+		OS:           "darwin",
+		ActiveWindow: domain.WindowIdentity{AppID: "com.example.CustomEditor", Title: "CustomEditor"},
+		Query:        "导出透明 PNG",
+	})
+	if len(cands) == 0 || cands[0].Name != "user-custom-zh-export" {
+		t.Fatalf("expected user-custom-zh-export top-1 for Chinese query, got: %+v", cands)
+	}
 }

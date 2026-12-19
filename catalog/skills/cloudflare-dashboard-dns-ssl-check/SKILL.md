@@ -8,9 +8,9 @@ license: Apache-2.0
 compatibility: Cloudflare Dashboard in Chrome, Safari, Edge, Firefox, Brave, or Arc on macOS, Windows, or Linux (read-only guide mode)
 metadata:
   author: divemakeup-official
-  version: "1.0.0"
+  version: "1.0.1"
   category: devops
-  tags: "cloudflare,dns,ssl,tls,full-strict,proxy,域名,证书"
+  tags: "cloudflare,dns,ssl,tls,full-strict,proxy,domain,certificate"
 dive_desktop:
   schema_version: 1
   execution_mode: guide_only
@@ -48,15 +48,15 @@ dive_desktop:
   sensitive_policy: default_hard_floor
   steps:
     - id: open-dns-records
-      title: "Open DNS Records / 打开 DNS 记录页"
-      instruction: "In the left Cloudflare zone sidebar, expand DNS and click Records (记录) to view your domain's A, AAAA, and CNAME entries."
+      title: "Open DNS Records"
+      instruction: "In the left Cloudflare zone sidebar, expand DNS and click Records to view your domain's A, AAAA, and CNAME entries."
       precondition:
         active_app_match: true
         window_not_sensitive: true
       anchor_strategy:
         ax:
           role: "link"
-          name_contains: ["Records", "DNS", "记录"]
+          name_contains: ["Records", "DNS"]
         vlm:
           visual_desc: "DNS > Records link in the left navigation sidebar of the Cloudflare Dashboard"
           zoom_crop_hint: true
@@ -73,7 +73,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Proxy status", "Proxied", "DNS only", "CNAME", "代理状态"]
+            expected_contains: ["Proxy status", "Proxied", "DNS only", "CNAME"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.22, y: 0.18, width: 0.74, height: 0.65 }
             min_delta_ratio: 0.03
@@ -81,12 +81,12 @@ dive_desktop:
         timeout_ms: 30000
 
     - id: verify-proxied-records
-      title: "Verify Proxied A/CNAME Status / 核对代理状态"
-      instruction: "Check your web A or CNAME records in the table: orange cloud (Proxied / 已代理) routes traffic through Cloudflare, while grey cloud (DNS only) bypasses the proxy."
+      title: "Verify Proxied A/CNAME Status"
+      instruction: "Check your web A or CNAME records in the table: orange cloud (Proxied) routes traffic through Cloudflare, while grey cloud (DNS only) bypasses the proxy."
       anchor_strategy:
         ax:
           role: "text_field"
-          name_contains: ["Proxied", "DNS only", "CNAME", "已代理"]
+          name_contains: ["Proxied", "DNS only", "CNAME"]
         vlm:
           visual_desc: "DNS records table showing orange Proxied cloud icons or grey DNS only toggles in Cloudflare"
           zoom_crop_hint: false
@@ -112,12 +112,12 @@ dive_desktop:
         timeout_ms: 45000
 
     - id: open-ssl-tls-overview
-      title: "Open SSL/TLS Overview / 打开 SSL/TLS 概述"
-      instruction: "Click SSL/TLS in the left sidebar and open Overview (概述) to check how Cloudflare encrypts connections to your origin server."
+      title: "Open SSL/TLS Overview"
+      instruction: "Click SSL/TLS in the left sidebar and open Overview to check how Cloudflare encrypts connections to your origin server."
       anchor_strategy:
         ax:
           role: "link"
-          name_contains: ["SSL/TLS", "Overview", "概述"]
+          name_contains: ["SSL/TLS", "Overview"]
         vlm:
           visual_desc: "SSL/TLS menu item and Overview sub-item in the left Cloudflare Dashboard sidebar"
           zoom_crop_hint: true
@@ -134,7 +134,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Full (strict)", "Full (Strict)", "encryption mode", "加密模式"]
+            expected_contains: ["Full (strict)", "Full (Strict)", "encryption mode"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.22, y: 0.16, width: 0.74, height: 0.65 }
             min_delta_ratio: 0.03
@@ -142,12 +142,12 @@ dive_desktop:
         timeout_ms: 30000
 
     - id: confirm-full-strict-mode
-      title: "Confirm Full (Strict) Mode / 确认完全（严格）模式"
-      instruction: "Confirm the SSL/TLS encryption mode is Full (Strict) / 完全（严格） so Cloudflare validates your origin certificate end-to-end (do not enable Flexible for HTTPS origins)."
+      title: "Confirm Full (Strict) Mode"
+      instruction: "Confirm the SSL/TLS encryption mode is Full (Strict) so Cloudflare validates your origin certificate end-to-end (do not enable Flexible for HTTPS origins)."
       anchor_strategy:
         ax:
           role: "tab"
-          name_contains: ["Full (strict)", "Full (Strict)", "完全（严格）"]
+          name_contains: ["Full (strict)", "Full (Strict)"]
         vlm:
           visual_desc: "SSL/TLS encryption mode selector showing the Full (Strict) option in Cloudflare Dashboard"
           zoom_crop_hint: true
@@ -164,7 +164,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Full (strict)", "Full (Strict)", "完全（严格）"]
+            expected_contains: ["Full (strict)", "Full (Strict)"]
           - kind: roi_settled
             roi_relative: { x: 0.22, y: 0.20, width: 0.74, height: 0.58 }
             stable_ms: 700

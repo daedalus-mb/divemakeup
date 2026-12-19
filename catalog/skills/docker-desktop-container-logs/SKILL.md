@@ -8,9 +8,9 @@ license: Apache-2.0
 compatibility: Docker Desktop 4.x on macOS, Windows, or Linux (read-only guide mode works without Accessibility write)
 metadata:
   author: divemakeup-official
-  version: "1.0.0"
+  version: "1.0.1"
   category: devops
-  tags: "docker,container,logs,ports,unhealthy,exited,容器,日志,端口"
+  tags: "docker,container,logs,ports,unhealthy,exited,troubleshooting"
 dive_desktop:
   schema_version: 1
   execution_mode: guide_only
@@ -37,15 +37,15 @@ dive_desktop:
   sensitive_policy: default_hard_floor
   steps:
     - id: open-containers-view
-      title: "Open Containers View / 打开容器列表"
-      instruction: "Click Containers (容器) in the left navigation sidebar of Docker Desktop to view all running, exited, and unhealthy containers."
+      title: "Open Containers View"
+      instruction: "Click Containers in the left navigation sidebar of Docker Desktop to view all running, exited, and unhealthy containers."
       precondition:
         active_app_match: true
         window_not_sensitive: true
       anchor_strategy:
         ax:
           role: "button"
-          name_contains: ["Containers", "容器"]
+          name_contains: ["Containers"]
         vlm:
           visual_desc: "Containers navigation item near the top of the left sidebar in Docker Desktop"
           zoom_crop_hint: true
@@ -62,7 +62,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Status", "Port", "Exited", "Running", "容器"]
+            expected_contains: ["Status", "Port", "Exited", "Running"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.18, y: 0.12, width: 0.80, height: 0.72 }
             min_delta_ratio: 0.03
@@ -70,8 +70,8 @@ dive_desktop:
         timeout_ms: 30000
 
     - id: select-target-container
-      title: "Select Exited/Unhealthy Container / 选择异常容器"
-      instruction: "Find the container marked Exited (已退出) or Unhealthy (不健康) in the table, note its Port(s) column, and click the container name to open its detail view."
+      title: "Select Exited/Unhealthy Container"
+      instruction: "Find the container marked Exited or Unhealthy in the table, note its Port(s) column, and click the container name to open its detail view."
       anchor_strategy:
         ax:
           role: "link"
@@ -92,7 +92,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Logs", "Inspect", "Exec", "Files", "日志"]
+            expected_contains: ["Logs", "Inspect", "Exec", "Files"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.19, y: 0.10, width: 0.79, height: 0.76 }
             min_delta_ratio: 0.04
@@ -100,12 +100,12 @@ dive_desktop:
         timeout_ms: 30000
 
     - id: inspect-container-logs
-      title: "Inspect Recent Logs / 查看近期日志"
-      instruction: "Click the Logs (日志) tab and scroll to the newest lines at the bottom to spot startup errors, missing environment variables, or port conflicts."
+      title: "Inspect Recent Logs"
+      instruction: "Click the Logs tab and scroll to the newest lines at the bottom to spot startup errors, missing environment variables, or port conflicts."
       anchor_strategy:
         ax:
           role: "tab"
-          name_contains: ["Logs", "日志"]
+          name_contains: ["Logs"]
         vlm:
           visual_desc: "Logs tab inside the container detail page showing stdout and stderr output"
           zoom_crop_hint: true
@@ -131,12 +131,12 @@ dive_desktop:
         timeout_ms: 45000
 
     - id: verify-port-mappings
-      title: "Verify Port Mappings / 核对端口映射"
-      instruction: "Switch to the Inspect (检查) tab to verify Host-to-Container port mappings, volume mounts, and exit code. Do not share secret values shown in environment variables."
+      title: "Verify Port Mappings"
+      instruction: "Switch to the Inspect tab to verify Host-to-Container port mappings, volume mounts, and exit code. Do not share secret values shown in environment variables."
       anchor_strategy:
         ax:
           role: "tab"
-          name_contains: ["Inspect", "Ports", "检查", "端口"]
+          name_contains: ["Inspect", "Ports"]
         vlm:
           visual_desc: "Inspect tab showing container port bindings, mounts, and status metadata"
           zoom_crop_hint: true
@@ -153,7 +153,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Ports", "Mounts", "Network", "端口"]
+            expected_contains: ["Ports", "Mounts", "Network"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.19, y: 0.20, width: 0.78, height: 0.66 }
             min_delta_ratio: 0.03

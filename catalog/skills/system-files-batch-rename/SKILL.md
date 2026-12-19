@@ -8,9 +8,9 @@ license: Apache-2.0
 compatibility: macOS Finder or Windows 10/11 File Explorer (read-only guide mode works without Accessibility write)
 metadata:
   author: divemakeup-official
-  version: "1.0.0"
+  version: "1.0.1"
   category: productivity
-  tags: "finder,explorer,files,batch-rename,organize,重命名,批量,文件夹"
+  tags: "finder,explorer,files,batch-rename,organize,folder"
 dive_desktop:
   schema_version: 1
   execution_mode: guide_only
@@ -28,7 +28,6 @@ dive_desktop:
         - explorer.exe
       title_patterns:
         - "File Explorer"
-        - "文件资源管理器"
   required_capabilities:
     - screen_read
     - ax_read
@@ -36,7 +35,7 @@ dive_desktop:
   sensitive_policy: default_hard_floor
   steps:
     - id: select-target-files
-      title: "Select Multiple Files / 选中目标文件"
+      title: "Select Multiple Files"
       instruction: "Open the folder and select only the files you want to rename (Cmd+Click or Ctrl+Click individual files, or Shift+Click a range). Skip unrelated system files."
       precondition:
         active_app_match: true
@@ -44,7 +43,7 @@ dive_desktop:
       anchor_strategy:
         ax:
           role: "tree_item"
-          name_contains: ["Name", "Files", "名称"]
+          name_contains: ["Name", "Files"]
         vlm:
           visual_desc: "Main file listing area inside macOS Finder or Windows File Explorer"
           zoom_crop_hint: false
@@ -61,7 +60,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["selected", "items", "已选择", "个项目"]
+            expected_contains: ["selected", "items"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.16, y: 0.12, width: 0.80, height: 0.74 }
             min_delta_ratio: 0.02
@@ -69,12 +68,12 @@ dive_desktop:
         timeout_ms: 30000
 
     - id: organize-into-subfolder
-      title: "Optional: Group into Subfolder / 可选：归入新子文件夹"
+      title: "Optional: Group into Subfolder"
       instruction: "To keep the batch tidy, right-click the selection and choose New Folder with Selection (macOS), or create a New Folder (Windows) and move the files inside before renaming."
       anchor_strategy:
         ax:
           role: "menu_item"
-          name_contains: ["New Folder", "新建文件夹"]
+          name_contains: ["New Folder"]
         vlm:
           visual_desc: "Context menu option for New Folder or New Folder with Selection in Finder or File Explorer"
           zoom_crop_hint: true
@@ -100,12 +99,12 @@ dive_desktop:
         timeout_ms: 45000
 
     - id: open-batch-rename
-      title: "Open Batch Rename / 打开批量重命名"
-      instruction: "On macOS Finder, right-click the selected files and choose Rename... (重命名...). On Windows File Explorer, press F2 while the batch is selected to apply an indexed name pattern."
+      title: "Open Batch Rename"
+      instruction: "On macOS Finder, right-click the selected files and choose Rename... On Windows File Explorer, press F2 while the batch is selected to apply an indexed name pattern."
       anchor_strategy:
         ax:
           role: "menu_item"
-          name_contains: ["Rename", "重命名"]
+          name_contains: ["Rename"]
         vlm:
           visual_desc: "Rename menu item or inline filename input field for selected files"
           zoom_crop_hint: true
@@ -122,7 +121,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Rename Finder Items", "Format", "Replace Text", "格式", "重命名"]
+            expected_contains: ["Rename Finder Items", "Format", "Replace Text"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.24, y: 0.20, width: 0.52, height: 0.54 }
             min_delta_ratio: 0.03
@@ -130,12 +129,12 @@ dive_desktop:
         timeout_ms: 45000
 
     - id: confirm-new-filenames
-      title: "Preview & Confirm Names / 预览并确认新文件名"
-      instruction: "Preview the new naming pattern (keep original file extensions intact) and click Rename (重命名) or press Enter to apply. Use Undo (Cmd+Z / Ctrl+Z) immediately if needed."
+      title: "Preview & Confirm Names"
+      instruction: "Preview the new naming pattern (keep original file extensions intact) and click Rename or press Enter to apply. Use Undo (Cmd+Z / Ctrl+Z) immediately if needed."
       anchor_strategy:
         ax:
           role: "button"
-          name_contains: ["Rename", "Apply", "OK", "重命名", "确定"]
+          name_contains: ["Rename", "Apply", "OK"]
         vlm:
           visual_desc: "Rename confirmation button and example preview inside the Finder Rename dialog or Explorer inline editor"
           zoom_crop_hint: true

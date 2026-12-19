@@ -8,9 +8,9 @@ license: Apache-2.0
 compatibility: Figma Desktop or modern desktop browser on macOS, Windows, or Linux (read-only guide mode works without Accessibility write)
 metadata:
   author: divemakeup-official
-  version: "1.0.0"
+  version: "1.0.1"
   category: design
-  tags: "figma,auto-layout,export,png,svg,设计,自动布局,导出"
+  tags: "figma,auto-layout,export,png,svg,design,frame"
 dive_desktop:
   schema_version: 1
   execution_mode: guide_only
@@ -45,7 +45,7 @@ dive_desktop:
       description: "Target export resolution multiplier (for example 2x for Retina PNG assets)."
   steps:
     - id: select-target-frame
-      title: "Select Target Frame / 选中目标画框"
+      title: "Select Target Frame"
       instruction: "Click the frame or group of layers on the Figma canvas (or in the left Layers panel) that you want to turn into an Auto Layout container."
       precondition:
         active_app_match: true
@@ -67,7 +67,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Auto layout", "Layout", "自动布局"]
+            expected_contains: ["Auto layout", "Layout"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.76, y: 0.12, width: 0.24, height: 0.45 }
             min_delta_ratio: 0.03
@@ -75,12 +75,12 @@ dive_desktop:
         timeout_ms: 30000
 
     - id: apply-auto-layout
-      title: "Apply Auto Layout / 添加自动布局"
-      instruction: "In the right Design sidebar, click the plus (+) button next to Auto layout (自动布局) or press Shift+A to apply Auto Layout to your selection."
+      title: "Apply Auto Layout"
+      instruction: "In the right Design sidebar, click the plus (+) button next to Auto layout or press Shift+A to apply Auto Layout to your selection."
       anchor_strategy:
         ax:
           role: "button"
-          name_contains: ["Auto layout", "Add auto layout", "自动布局"]
+          name_contains: ["Auto layout", "Add auto layout"]
         vlm:
           visual_desc: "Auto layout section with a plus (+) button in the right Design panel of Figma"
           zoom_crop_hint: true
@@ -97,7 +97,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Padding", "Gap", "Resizing", "Spacing", "间距"]
+            expected_contains: ["Padding", "Gap", "Resizing", "Spacing"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.78, y: 0.16, width: 0.22, height: 0.30 }
             min_delta_ratio: 0.03
@@ -105,12 +105,12 @@ dive_desktop:
         timeout_ms: 30000
 
     - id: configure-export-settings
-      title: "Add & Set Export Scale / 添加并设置导出倍率"
-      instruction: "Scroll to the bottom of the right Design panel, click plus (+) next to Export (导出), set scale to {{export_scale}}, and choose PNG or SVG format."
+      title: "Add & Set Export Scale"
+      instruction: "Scroll to the bottom of the right Design panel, click plus (+) next to Export, set scale to {{export_scale}}, and choose PNG or SVG format."
       anchor_strategy:
         ax:
           role: "button"
-          name_contains: ["Export", "Add export", "导出"]
+          name_contains: ["Export", "Add export"]
         vlm:
           visual_desc: "Export section at the bottom of the right Design sidebar in Figma"
           zoom_crop_hint: true
@@ -127,7 +127,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["PNG", "SVG", "1x", "2x", "3x", "Preview", "预览"]
+            expected_contains: ["PNG", "SVG", "1x", "2x", "3x", "Preview"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.78, y: 0.66, width: 0.22, height: 0.28 }
             min_delta_ratio: 0.03
@@ -135,12 +135,12 @@ dive_desktop:
         timeout_ms: 45000
 
     - id: export-selected-frame
-      title: "Export Clean Asset / 执行导出保存"
-      instruction: "Check the Export preview (预览) to make sure padding is not clipped, then click the Export button at the bottom-right to save your {{export_scale}} file."
+      title: "Export Clean Asset"
+      instruction: "Check the Export preview to make sure padding is not clipped, then click the Export button at the bottom-right to save your {{export_scale}} file."
       anchor_strategy:
         ax:
           role: "button"
-          name_contains: ["Export", "导出"]
+          name_contains: ["Export"]
         vlm:
           visual_desc: "Full-width Export button near the bottom of the right Design panel in Figma"
           zoom_crop_hint: true
@@ -157,7 +157,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: window_title_change
-            expected_contains: ["Save", "Export", "存储", "保存"]
+            expected_contains: ["Save", "Export"]
           - kind: roi_settled
             roi_relative: { x: 0.76, y: 0.68, width: 0.24, height: 0.28 }
             stable_ms: 700

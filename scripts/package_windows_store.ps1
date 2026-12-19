@@ -204,7 +204,7 @@ try {
         $GuiLdFlags = "-s -w -H=windowsgui -X github.com/web-casa/divemakeup/internal/launcher.Version=$Version -X github.com/web-casa/divemakeup/internal/ui.AppVersion=$Version"
         $CliLdFlags = "-s -w -X github.com/web-casa/divemakeup/internal/launcher.Version=$Version -X github.com/web-casa/divemakeup/internal/ui.AppVersion=$Version"
 
-        $BuiltExeHashes = [ordered]@{}
+        $BuiltExeHashes = @{}
         foreach ($bin in $GuiBins) {
             Write-Host "  -> building ./cmd/$bin (windows/$arch, -tags=msstore, windowsgui)"
             $outExe = Join-Path $StageDir "$bin.exe"
@@ -233,6 +233,11 @@ try {
             foreach ($n in @($PriXml.SelectNodes("//packaging/autoResourcePackage"))) {
                 if ($null -ne $n -and $null -ne $n.ParentNode) {
                     $null = $n.ParentNode.RemoveChild($n)
+                }
+            }
+            foreach ($p in @($PriXml.SelectNodes("//packaging"))) {
+                if ($null -ne $p -and -not $p.HasChildNodes -and $null -ne $p.ParentNode) {
+                    $null = $p.ParentNode.RemoveChild($p)
                 }
             }
             $PriXml.Save($PriCfg)
@@ -308,7 +313,7 @@ try {
         $MsixSha = (Get-FileHash -Algorithm SHA256 -Path $MsixPath).Hash.ToLowerInvariant()
         Copy-Item -LiteralPath $MsixPath -Destination (Join-Path $BundleInputDir $MsixName) -Force
         $Artifacts.Add($MsixName)
-        $ReceiptPackages.Add([ordered]@{
+        $ReceiptPackages.Add([pscustomobject]@{
             file = $MsixName
             architecture = $MsixArch
             sha256 = $MsixSha
@@ -335,7 +340,7 @@ try {
         }
         $BundleSha = (Get-FileHash -Algorithm SHA256 -Path $BundlePath).Hash.ToLowerInvariant()
         $Artifacts.Add($BundleName)
-        $BundleInfo = [ordered]@{
+        $BundleInfo = [pscustomobject]@{
             file = $BundleName
             version = $MsixVersion
             sha256 = $BundleSha
@@ -354,7 +359,7 @@ try {
     $SumPath = Join-Path $OutAbs "SHA256SUMS-msstore.txt"
     Set-Content -Path $SumPath -Value $SumLines -Encoding Ascii
 
-    $Receipt = [ordered]@{
+    $Receipt = [pscustomobject]@{
         channel = "msstore"
         storeProductId = $StoreProductId
         identityName = $IdentityName
@@ -369,7 +374,7 @@ try {
         bundle = $BundleInfo
     }
     $ReceiptPath = Join-Path $OutAbs "DiveMakeup-Store-$Version-receipt.json"
-    $Receipt | ConvertTo-Json -Depth 8 | Set-Content -Path $ReceiptPath -Encoding UTF8
+    ConvertTo-Json -InputObject $Receipt -Depth 8 | Set-Content -Path $ReceiptPath -Encoding UTF8
     Write-Host "  -> Wrote receipt $ReceiptPath"
     Write-Host "  -> Wrote checksums $SumPath"
 } finally {

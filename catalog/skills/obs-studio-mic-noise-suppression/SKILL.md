@@ -8,9 +8,9 @@ license: Apache-2.0
 compatibility: OBS Studio 29+ on macOS, Windows, or Linux (read-only guide mode works without Accessibility write)
 metadata:
   author: divemakeup-official
-  version: "1.0.0"
+  version: "1.0.1"
   category: media
-  tags: "obs,audio,microphone,noise-suppression,rnnoise,speex,麦克风,降噪"
+  tags: "obs,audio,microphone,noise-suppression,rnnoise,speex,filters"
 dive_desktop:
   schema_version: 1
   execution_mode: guide_only
@@ -46,15 +46,15 @@ dive_desktop:
       description: "Noise suppression algorithm (RNNoise for best quality, Speex for lower CPU usage)."
   steps:
     - id: open-mic-more-menu
-      title: "Open Mic Audio Menu / 打开麦克风更多菜单"
-      instruction: "In the Audio Mixer (混音器) dock at the bottom, click the three-dot menu icon next to your Mic/Aux (麦克风/辅助音频) track."
+      title: "Open Mic Audio Menu"
+      instruction: "In the Audio Mixer dock at the bottom, click the three-dot menu icon next to your Mic/Aux track."
       precondition:
         active_app_match: true
         window_not_sensitive: true
       anchor_strategy:
         ax:
           role: "button"
-          name_contains: ["Mic/Aux", "More", "Properties", "麦克风", "更多"]
+          name_contains: ["Mic/Aux", "More", "Properties"]
         vlm:
           visual_desc: "Three-dot menu button next to the Mic/Aux volume meter inside the OBS Studio Audio Mixer dock"
           zoom_crop_hint: true
@@ -71,7 +71,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Filters", "滤镜"]
+            expected_contains: ["Filters"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.28, y: 0.50, width: 0.26, height: 0.38 }
             min_delta_ratio: 0.04
@@ -79,12 +79,12 @@ dive_desktop:
         timeout_ms: 30000
 
     - id: select-filters-option
-      title: "Select Filters / 选择滤镜"
-      instruction: "Click Filters (滤镜) in the context menu to open the Audio Filters window for your microphone."
+      title: "Select Filters"
+      instruction: "Click Filters in the context menu to open the Audio Filters window for your microphone."
       anchor_strategy:
         ax:
           role: "menu_item"
-          name_contains: ["Filters", "滤镜"]
+          name_contains: ["Filters"]
         vlm:
           visual_desc: "Filters menu item in the Audio Mixer dropdown menu"
           zoom_crop_hint: true
@@ -101,7 +101,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: window_title_change
-            expected_contains: ["Filters", "滤镜"]
+            expected_contains: ["Filters"]
           - kind: roi_settled
             roi_relative: { x: 0.15, y: 0.15, width: 0.70, height: 0.70 }
             stable_ms: 600
@@ -109,12 +109,12 @@ dive_desktop:
         timeout_ms: 30000
 
     - id: add-noise-suppression-filter
-      title: "Add Noise Suppression Filter / 添加噪声抑制滤镜"
-      instruction: "Click the plus (+) Add button at the bottom-left of the Filters dialog, select Noise Suppression (噪声抑制), and confirm the filter name."
+      title: "Add Noise Suppression Filter"
+      instruction: "Click the plus (+) Add button at the bottom-left of the Filters dialog, select Noise Suppression, and confirm the filter name."
       anchor_strategy:
         ax:
           role: "button"
-          name_contains: ["Add", "Noise Suppression", "添加", "噪声抑制"]
+          name_contains: ["Add", "Noise Suppression"]
         vlm:
           visual_desc: "Plus (+) Add button at the bottom-left of the Audio Filters panel in OBS Studio"
           zoom_crop_hint: true
@@ -131,7 +131,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["RNNoise", "Speex", "Method", "方法"]
+            expected_contains: ["RNNoise", "Speex", "Method"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.36, y: 0.20, width: 0.50, height: 0.40 }
             min_delta_ratio: 0.03
@@ -139,12 +139,12 @@ dive_desktop:
         timeout_ms: 45000
 
     - id: select-suppression-method
-      title: "Choose Method & Close / 选择降噪算法并关闭"
-      instruction: "In the right-hand Method (方法) dropdown, select {{suppression_method}} (use RNNoise for higher quality or Speex for lower CPU usage), then click Close (关闭)."
+      title: "Choose Method & Close"
+      instruction: "In the right-hand Method dropdown, select {{suppression_method}} (use RNNoise for higher quality or Speex for lower CPU usage), then click Close."
       anchor_strategy:
         ax:
           role: "combo_box"
-          name_contains: ["Method", "RNNoise", "Speex", "方法"]
+          name_contains: ["Method", "RNNoise", "Speex"]
         vlm:
           visual_desc: "Method dropdown selector on the right pane of the OBS Noise Suppression filter settings"
           zoom_crop_hint: true

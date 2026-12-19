@@ -8,9 +8,9 @@ license: Apache-2.0
 compatibility: DaVinci Resolve 18/19+ on macOS, Windows, or Linux (read-only guide mode works without Accessibility write)
 metadata:
   author: divemakeup-official
-  version: "1.0.0"
+  version: "1.0.1"
   category: media
-  tags: "davinci,resolve,export,mp4,h264,subtitle,srt,达芬奇,字幕,导出"
+  tags: "davinci,resolve,export,mp4,h264,subtitle,srt,video"
 dive_desktop:
   schema_version: 1
   execution_mode: guide_only
@@ -37,15 +37,15 @@ dive_desktop:
   sensitive_policy: default_hard_floor
   steps:
     - id: switch-to-deliver-page
-      title: "Open Deliver Page / 切换到交付页面"
-      instruction: "Click the Deliver (交付) rocket icon tab in the bottom navigation bar to open DaVinci Resolve's export workspace."
+      title: "Open Deliver Page"
+      instruction: "Click the Deliver rocket icon tab in the bottom navigation bar to open DaVinci Resolve's export workspace."
       precondition:
         active_app_match: true
         window_not_sensitive: true
       anchor_strategy:
         ax:
           role: "tab"
-          name_contains: ["Deliver", "交付"]
+          name_contains: ["Deliver"]
         vlm:
           visual_desc: "Deliver rocket-ship tab icon on the right side of the bottom page bar in DaVinci Resolve"
           zoom_crop_hint: true
@@ -62,7 +62,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Render Settings", "Add to Render Queue", "渲染设置", "添加到渲染队列"]
+            expected_contains: ["Render Settings", "Add to Render Queue"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.00, y: 0.08, width: 0.30, height: 0.80 }
             min_delta_ratio: 0.05
@@ -70,8 +70,8 @@ dive_desktop:
         timeout_ms: 30000
 
     - id: select-h264-master-preset
-      title: "Select H.264 Master MP4 / 选择 H.264 MP4 预设"
-      instruction: "In the top-left Render Settings (渲染设置) panel, click the H.264 Master preset and verify Format (格式) is set to MP4."
+      title: "Select H.264 Master MP4"
+      instruction: "In the top-left Render Settings panel, click the H.264 Master preset and verify Format is set to MP4."
       anchor_strategy:
         ax:
           role: "button"
@@ -92,7 +92,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["MP4", "H.264", "Format", "格式"]
+            expected_contains: ["MP4", "H.264", "Format"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.00, y: 0.16, width: 0.30, height: 0.30 }
             min_delta_ratio: 0.03
@@ -100,12 +100,12 @@ dive_desktop:
         timeout_ms: 30000
 
     - id: verify-audio-subtitle-settings
-      title: "Check Audio & Subtitles / 核对音频与字幕轨"
-      instruction: "In Render Settings, verify Export Audio (导出音频) is checked, then scroll to Subtitle Settings (字幕设置), enable Export Subtitle (导出字幕), and choose Burn into video or As a separate file."
+      title: "Check Audio & Subtitles"
+      instruction: "In Render Settings, verify Export Audio is checked, then scroll to Subtitle Settings, enable Export Subtitle, and choose Burn into video or As a separate file."
       anchor_strategy:
         ax:
           role: "checkbox"
-          name_contains: ["Export Subtitle", "Export Audio", "导出字幕", "导出音频"]
+          name_contains: ["Export Subtitle", "Export Audio"]
         vlm:
           visual_desc: "Audio and Subtitle Settings checkboxes inside the left Render Settings panel of DaVinci Resolve"
           zoom_crop_hint: true
@@ -131,12 +131,12 @@ dive_desktop:
         timeout_ms: 45000
 
     - id: add-to-render-queue
-      title: "Add to Render Queue / 添加到渲染队列"
-      instruction: "Confirm your File Name and Location at the top of Render Settings, then click Add to Render Queue (添加到渲染队列) at the bottom-left to stage the export."
+      title: "Add to Render Queue"
+      instruction: "Confirm your File Name and Location at the top of Render Settings, then click Add to Render Queue at the bottom-left to stage the export."
       anchor_strategy:
         ax:
           role: "button"
-          name_contains: ["Add to Render Queue", "添加到渲染队列"]
+          name_contains: ["Add to Render Queue"]
         vlm:
           visual_desc: "Add to Render Queue button at the bottom of the left Render Settings pane in DaVinci Resolve"
           zoom_crop_hint: true
@@ -153,7 +153,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Job", "Render All", "Ready to render", "开始渲染"]
+            expected_contains: ["Job", "Render All", "Ready to render"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.72, y: 0.08, width: 0.28, height: 0.55 }
             min_delta_ratio: 0.04

@@ -8,9 +8,9 @@ license: Apache-2.0
 compatibility: Blender 3.6 / 4.x on macOS, Windows, or Linux (uses 2x zoom crop for dense icon sidebars)
 metadata:
   author: divemakeup-official
-  version: "1.0.0"
+  version: "1.0.1"
   category: 3d
-  tags: "blender,bevel,modifier,render,3d,倒角,修改器,渲染"
+  tags: "blender,bevel,modifier,render,3d,mesh,edges"
 dive_desktop:
   schema_version: 1
   execution_mode: guide_only
@@ -44,7 +44,7 @@ dive_desktop:
       description: "Number of bevel subdivision segments."
   steps:
     - id: open-modifiers-tab
-      title: "Open Modifiers Tab / 打开修改器面板"
+      title: "Open Modifiers Tab"
       instruction: "Select your target mesh in the 3D Viewport, then click the blue wrench Modifiers icon on the vertical Properties strip."
       precondition:
         active_app_match: true
@@ -52,7 +52,7 @@ dive_desktop:
       anchor_strategy:
         ax:
           role: "tab"
-          name_contains: ["Modifiers", "修改器"]
+          name_contains: ["Modifiers"]
         vlm:
           visual_desc: "Blue wrench Modifiers tab icon in Blender's right-hand Properties vertical icon strip"
           zoom_crop_hint: true
@@ -69,19 +69,19 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Add Modifier", "添加修改器"]
+            expected_contains: ["Add Modifier"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.75, y: 0.42, width: 0.24, height: 0.48 }
             min_delta_ratio: 0.03
         timeout_ms: 30000
 
     - id: add-bevel-modifier
-      title: "Add Bevel Modifier / 添加倒角修改器"
-      instruction: "Click Add Modifier (添加修改器) > Generate > Bevel (倒角)."
+      title: "Add Bevel Modifier"
+      instruction: "Click Add Modifier > Generate > Bevel."
       anchor_strategy:
         ax:
           role: "button"
-          name_contains: ["Add Modifier", "添加修改器"]
+          name_contains: ["Add Modifier"]
         vlm:
           visual_desc: "Add Modifier button inside Blender's Modifiers Properties panel"
           zoom_crop_hint: true
@@ -98,19 +98,19 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Bevel", "倒角"]
+            expected_contains: ["Bevel"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.76, y: 0.48, width: 0.23, height: 0.35 }
             min_delta_ratio: 0.04
         timeout_ms: 30000
 
     - id: adjust-bevel-segments
-      title: "Tune Bevel Segments / 调整倒角段数"
-      instruction: "In the Bevel card, set Segments (段数) to {{bevel_segments}} and inspect the softened edges in the 3D Viewport."
+      title: "Tune Bevel Segments"
+      instruction: "In the Bevel card, set Segments to {{bevel_segments}} and inspect the softened edges in the 3D Viewport."
       anchor_strategy:
         ax:
           role: "text_field"
-          name_contains: ["Segments", "段数"]
+          name_contains: ["Segments"]
         vlm:
           visual_desc: "Segments numeric slider inside the Bevel modifier panel on the right"
           zoom_crop_hint: true
@@ -133,12 +133,12 @@ dive_desktop:
         timeout_ms: 45000
 
     - id: trigger-render-image
-      title: "Render Image / 触发渲染图像"
-      instruction: "Open the top Render (渲染) menu and click Render Image (渲染图像), or press F12, then wait for the Blender Render window to settle."
+      title: "Render Image"
+      instruction: "Open the top Render menu and click Render Image, or press F12, then wait for the Blender Render window to settle."
       anchor_strategy:
         ax:
           role: "menu_item"
-          name_contains: ["Render", "渲染"]
+          name_contains: ["Render"]
         vlm:
           visual_desc: "Render top-level menu item in Blender's top header bar"
           zoom_crop_hint: true

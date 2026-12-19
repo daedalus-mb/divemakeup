@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/web-casa/divemakeup/internal/domain"
 )
@@ -38,6 +39,18 @@ func TestAllOfficialCatalogSkills(t *testing.T) {
 	seenNames := make(map[string]string, len(allDirs))
 
 	for _, dir := range allDirs {
+		rawSkillBytes, err := os.ReadFile(filepath.Join(dir, "SKILL.md"))
+		if err != nil {
+			t.Errorf("ReadFile(%q/SKILL.md) failed: %v", dir, err)
+			continue
+		}
+		for _, r := range string(rawSkillBytes) {
+			if unicode.Is(unicode.Han, r) || (r >= 0x3000 && r <= 0x303F) || (r >= 0xFF00 && r <= 0xFFEF) {
+				t.Errorf("official skill %q contains forbidden Han/CJK rune %q (U+%04X)", filepath.Base(dir), r, r)
+				break
+			}
+		}
+
 		doc, err := ParseSkillDir(dir, TrustRegistrySigned)
 		if err != nil {
 			t.Errorf("ParseSkillDir(%q) failed: %v", dir, err)

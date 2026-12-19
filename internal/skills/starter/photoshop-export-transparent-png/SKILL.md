@@ -8,9 +8,9 @@ license: Apache-2.0
 compatibility: Adobe Photoshop 2024+ on macOS or Windows (read-only guide mode works without Accessibility write)
 metadata:
   author: divemakeup-official
-  version: "1.0.0"
+  version: "1.0.1"
   category: design
-  tags: "photoshop,png,export,transparency,透明,导出"
+  tags: "photoshop,png,export,transparency,transparent,alpha"
 dive_desktop:
   schema_version: 1
   execution_mode: guide_only
@@ -43,17 +43,17 @@ dive_desktop:
       description: "Target export scale multiplier."
   steps:
     - id: open-file-menu
-      title: "Open File Menu / 打开文件菜单"
-      instruction: "Click File (文件) in the top-left menu bar to access export options."
+      title: "Open File Menu"
+      instruction: "Click File in the top-left menu bar to access export options."
       precondition:
         active_app_match: true
         window_not_sensitive: true
       anchor_strategy:
         ax:
           role: "menu_item"
-          name_contains: ["File", "文件"]
+          name_contains: ["File"]
         vlm:
-          visual_desc: "Top menu bar item labeled File or 文件 at the top-left of Adobe Photoshop"
+          visual_desc: "Top menu bar item labeled File at the top-left of Adobe Photoshop"
           zoom_crop_hint: true
         relative_roi:
           x: 0.01
@@ -68,19 +68,19 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Export", "导出"]
+            expected_contains: ["Export"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.01, y: 0.03, width: 0.22, height: 0.45 }
             min_delta_ratio: 0.04
         timeout_ms: 30000
 
     - id: choose-export-as
-      title: "Choose Export As... / 选择导出为"
-      instruction: "Hover over Export (导出) in the dropdown and click Export As... (导出为...)."
+      title: "Choose Export As..."
+      instruction: "Hover over Export in the dropdown and click Export As..."
       anchor_strategy:
         ax:
           role: "menu_item"
-          name_contains: ["Export As", "导出为"]
+          name_contains: ["Export As"]
         vlm:
           visual_desc: "Menu item Export As... inside the Export submenu"
           zoom_crop_hint: true
@@ -97,19 +97,19 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: window_title_change
-            expected_contains: ["Export As", "导出为"]
+            expected_contains: ["Export As"]
           - kind: roi_settled
             roi_relative: { x: 0.15, y: 0.10, width: 0.70, height: 0.75 }
             stable_ms: 600
         timeout_ms: 30000
 
     - id: confirm-png-transparency
-      title: "Verify PNG & Transparency / 确认 PNG 与透明通道"
-      instruction: "In File Settings on the right panel, set Format to PNG, check Transparency (透明度), and set Scale to {{scale_factor}}."
+      title: "Verify PNG & Transparency"
+      instruction: "In File Settings on the right panel, set Format to PNG, check Transparency, and set Scale to {{scale_factor}}."
       anchor_strategy:
         ax:
           role: "checkbox"
-          name_contains: ["Transparency", "透明度"]
+          name_contains: ["Transparency"]
         vlm:
           visual_desc: "Transparency checkbox under File Settings on the right side of the Export As dialog"
           zoom_crop_hint: true
@@ -132,12 +132,12 @@ dive_desktop:
         timeout_ms: 45000
 
     - id: click-export-save
-      title: "Export & Save File / 完成导出保存"
-      instruction: "Click the Export (导出) button at the bottom-right and choose your output folder and filename in the OS save dialog."
+      title: "Export & Save File"
+      instruction: "Click the Export button at the bottom-right and choose your output folder and filename in the OS save dialog."
       anchor_strategy:
         ax:
           role: "button"
-          name_contains: ["Export", "导出"]
+          name_contains: ["Export"]
         vlm:
           visual_desc: "Primary blue Export button at the bottom-right corner of the Export As dialog"
         relative_roi:
@@ -153,7 +153,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: window_title_change
-            expected_contains: ["Save", "存储", "保存"]
+            expected_contains: ["Save"]
           - kind: manual_confirm
         timeout_ms: 45000
 ---

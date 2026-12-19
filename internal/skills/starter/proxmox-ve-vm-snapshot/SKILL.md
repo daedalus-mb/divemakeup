@@ -8,9 +8,9 @@ license: Apache-2.0
 compatibility: Proxmox VE 8/9 Web UI in any modern desktop browser on macOS, Windows, or Linux (read-only ops guidance)
 metadata:
   author: divemakeup-official
-  version: "1.0.0"
+  version: "1.0.1"
   category: devops
-  tags: "proxmox,pve,vm,snapshot,backup,快照,虚拟机"
+  tags: "proxmox,pve,vm,snapshot,backup,virtual-machine"
 dive_desktop:
   schema_version: 1
   execution_mode: guide_only
@@ -37,7 +37,7 @@ dive_desktop:
       description: "Descriptive identifier for the VM snapshot."
   steps:
     - id: select-target-vm
-      title: "Select Target VM / 在节点树选择虚拟机"
+      title: "Select Target VM"
       instruction: "In the left Server View resource tree, click the target VM you want to snapshot."
       precondition:
         active_app_match: true
@@ -62,19 +62,19 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Snapshots", "Summary", "快照"]
+            expected_contains: ["Snapshots", "Summary"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.20, y: 0.12, width: 0.78, height: 0.70 }
             min_delta_ratio: 0.03
         timeout_ms: 30000
 
     - id: open-snapshots-panel
-      title: "Open Snapshots Tab / 打开快照标签页"
-      instruction: "In the middle VM navigation list, click Snapshots (快照)."
+      title: "Open Snapshots Tab"
+      instruction: "In the middle VM navigation list, click Snapshots."
       anchor_strategy:
         ax:
           role: "tree_item"
-          name_contains: ["Snapshots", "快照"]
+          name_contains: ["Snapshots"]
         vlm:
           visual_desc: "Snapshots menu item in the middle VM submenu column of Proxmox VE"
           zoom_crop_hint: true
@@ -91,19 +91,19 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Take Snapshot", "生成快照"]
+            expected_contains: ["Take Snapshot"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.30, y: 0.14, width: 0.68, height: 0.65 }
             min_delta_ratio: 0.03
         timeout_ms: 30000
 
     - id: click-take-snapshot
-      title: "Click Take Snapshot / 点击生成快照"
-      instruction: "Click Take Snapshot (生成快照) in the toolbar, enter Name '{{snapshot_name}}', decide whether to include RAM, and click Take Snapshot to confirm."
+      title: "Click Take Snapshot"
+      instruction: "Click Take Snapshot in the toolbar, enter Name '{{snapshot_name}}', decide whether to include RAM, and click Take Snapshot to confirm."
       anchor_strategy:
         ax:
           role: "button"
-          name_contains: ["Take Snapshot", "生成快照"]
+          name_contains: ["Take Snapshot"]
         vlm:
           visual_desc: "Take Snapshot button at the top-left of the Proxmox Snapshots main pane"
           zoom_crop_hint: true
@@ -120,7 +120,7 @@ dive_desktop:
         mode: any_of
         checks:
           - kind: ax_label_change
-            expected_contains: ["Include RAM", "包含内存"]
+            expected_contains: ["Include RAM"]
           - kind: roi_pixel_delta
             roi_relative: { x: 0.30, y: 0.22, width: 0.42, height: 0.45 }
             min_delta_ratio: 0.04
@@ -128,7 +128,7 @@ dive_desktop:
         timeout_ms: 45000
 
     - id: confirm-snapshot-task
-      title: "Verify TASK OK / 确认底部任务日志成功"
+      title: "Verify TASK OK"
       instruction: "Wait for the bottom Tasks pane (or Task Viewer modal) to show TASK OK and confirm '{{snapshot_name}}' appears in the snapshot tree."
       anchor_strategy:
         ax:
