@@ -5,6 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/draw"
+	"image/jpeg"
 	"io"
 	"log/slog"
 	"runtime"
@@ -32,6 +35,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/platform/observe"
 	"github.com/web-casa/divemakeup/internal/ports"
 	"github.com/web-casa/divemakeup/internal/privacy"
+	"github.com/web-casa/divemakeup/internal/skills"
 )
 
 var (
@@ -200,6 +204,7 @@ type SessionCore struct {
 	activeSandboxID string
 	liveDisplays    []tutor.OverlayGeometry
 	sessionSeq      atomic.Uint64
+	consentRev      atomic.Uint64
 	replayVisible   atomic.Bool
 	closed          bool
 	closeWg         sync.WaitGroup
@@ -857,6 +862,7 @@ func (c *SessionCore) RevokeAllThirdPartyAIConsents() (int, error) {
 		}
 	}
 	c.cfg = next
+	c.consentRev.Add(1)
 	shouldStopLive := c.activeEngine != nil && c.activeSandboxID == "" && len(RequiredThirdPartyAIProviders(next)) > 0
 	c.opMu.Unlock()
 
@@ -1799,6 +1805,7 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 	}
 	c.transitioning = true
 	cfg := c.cfg.Clone()
+	startConsentRev := c.consentRev.Load()
 	liveDisplays := slices.Clone(c.liveDisplays)
 	prev := c.activeEngine
 	c.opMu.Unlock()
@@ -1973,6 +1980,19 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 		c.opMu.Unlock()
 		_ = eng.Close()
 		return errors.New("session: cannot activate screen sharing while Replay window is open without verified capture exclusion")
+	}
+	// Codex Shard A P1-A1: Fail closed if third-party AI consent was revoked or became insufficient
+	// while StartLiveSession was connecting off-lock.
+	if len(RequiredThirdPartyAIProviders(cfg)) > 0 {
+		missingNow := missingThirdPartyAIConsentsForPrivacy(cfg, c.cfg.Privacy)
+		if c.consentRev.Load() != startConsentRev || len(missingNow) > 0 {
+			c.opMu.Unlock()
+			_ = eng.Close()
+			if len(missingNow) > 0 && c.cb.OnAIConsentRequired != nil {
+				c.cb.OnAIConsentRequired(missingNow)
+			}
+			return ErrThirdPartyAIConsentRequired
+		}
 	}
 	c.activeEngine = eng
 	c.activePolicy = &pol
@@ -2276,6 +2296,110 @@ func (c *SessionCore) capturePhysicalForTurn(ctx context.Context, pol config.Ses
 		snap.TargetRevision = targetRev
 	}
 	return snap, nil
+}
+
+// PrimaryDisplayBounds returns the logical bounds of the primary live display (or 1280x720 fallback)
+// for M1 read-only Desktop Skills visual cue projection.
+func (c *SessionCore) PrimaryDisplayBounds() domain.Rect {
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+	if len(c.liveDisplays) > 0 && c.liveDisplays[0].LogicalSize.Valid() {
+		return domain.Rect{
+			X:      0,
+			Y:      0,
+			Width:  c.liveDisplays[0].LogicalSize.Width,
+			Height: c.liveDisplays[0].LogicalSize.Height,
+		}
+	}
+	return domain.Rect{X: 0, Y: 0, Width: 1280, Height: 720}
+}
+
+// CaptureReadOnlySkillObservation captures one strictly local, M1 read-only observation snapshot
+// for Desktop Skills Phase A recording (zero keystroke hooks, zero cloud uploads, fail-closed on
+// missing Screen Recording permission or sensitive windows; Codex B3).
+func (c *SessionCore) CaptureReadOnlySkillObservation(ctx context.Context) (skills.RecordObservationInput, error) {
+	if c == nil || c.observer == nil {
+		return skills.RecordObservationInput{}, errors.New("session: read-only screen observer unavailable")
+	}
+	perms := c.queryPermissions()
+	if !perms.ScreenGranted() {
+		return skills.RecordObservationInput{}, errors.New("session: screen recording permission required")
+	}
+	c.opMu.Lock()
+	cfg := c.cfg.Clone()
+	liveDisplays := slices.Clone(c.liveDisplays)
+	ep := c.epochs.Current()
+	now := c.nowFn()
+	c.opMu.Unlock()
+
+	visibleIDs := make([]string, 0, len(liveDisplays))
+	for _, d := range liveDisplays {
+		visibleIDs = append(visibleIDs, d.DisplayID)
+	}
+	validIDs, _, _ := config.ValidateAuthorizedDisplaysAgainstTopology(cfg.Share, visibleIDs)
+	dispID := ""
+	if len(validIDs) > 0 {
+		dispID = validIDs[0]
+	} else if len(visibleIDs) > 0 {
+		dispID = visibleIDs[0]
+	}
+	maxBytes := cfg.Privacy.MaxJPEGBytes
+	if maxBytes <= 0 {
+		maxBytes = config.DefaultMaxJPEGBytes
+	}
+	var authIDs []string
+	if dispID != "" {
+		authIDs = []string{dispID}
+	}
+	req := ports.CaptureRequest{
+		SessionID:            "skill-record",
+		Epoch:                ep,
+		ShareMode:            domain.SharePinnedDisplay,
+		AuthorizedDisplayIDs: authIDs,
+		MaxLongEdgePx:        1280,
+		MaxEncodedBytes:      maxBytes,
+	}
+	out, err := c.observer.CaptureDetailed(ctx, req)
+	if errors.Is(err, privacy.ErrCaptureBlockedSensitive) {
+		return skills.RecordObservationInput{
+			ObservedAt: now,
+			ActiveWindow: domain.WindowIdentity{
+				IsSecureInput: true,
+			},
+		}, nil
+	}
+	if err != nil {
+		return skills.RecordObservationInput{}, err
+	}
+	snap := out.Snapshot
+	var rgba *image.RGBA
+	if len(snap.EncodedJPEG) > 0 {
+		if decoded, derr := jpeg.Decode(bytes.NewReader(snap.EncodedJPEG)); derr == nil {
+			b := decoded.Bounds()
+			img := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+			draw.Draw(img, img.Bounds(), decoded, b.Min, draw.Src)
+			rgba = img
+		}
+	}
+	obsAt := snap.CapturedAt
+	if obsAt.IsZero() {
+		obsAt = now
+	}
+	win := snap.ActiveWindow
+	if !win.Bounds.Valid() && rgba != nil {
+		win.Bounds = domain.Rect{
+			X:      0,
+			Y:      0,
+			Width:  float64(rgba.Bounds().Dx()),
+			Height: float64(rgba.Bounds().Dy()),
+		}
+	}
+	return skills.RecordObservationInput{
+		ObservedAt:     obsAt,
+		ActiveWindow:   win,
+		FrameRGBA:      rgba,
+		SensitiveRects: append([]domain.Rect(nil), snap.SensitiveRects...),
+	}, nil
 }
 
 // BeginPTT acquires the single-owner microphone lease after passing all fail-closed pre-gates

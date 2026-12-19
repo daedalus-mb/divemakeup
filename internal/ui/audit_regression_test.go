@@ -255,7 +255,9 @@ func TestSaveConfigRetiresStaleSandboxClearsIssueAndSavesLanguage(t *testing.T) 
 	cfg.Share = config.NormalizeShareSelection([]string{"disp-1"})
 	cfg.Privacy.ProtectTerminals = false
 	cfg.Privacy.ExtraBlockedKeywords = []string{"vault"}
-	cfg.Privacy.GrantAIProviderConsent("qwen")
+	for _, tok := range RequiredConsentTokensForProviders(RequiredThirdPartyAIProviders(cfg)) {
+		cfg.Privacy.GrantAIProviderConsent(tok)
+	}
 	cfg.UI.ReduceMotion = true
 	reauth, _, err := core.SaveConfig(cfg)
 	if err != nil {

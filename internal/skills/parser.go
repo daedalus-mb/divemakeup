@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -119,6 +121,11 @@ func ParseSkillMarkdown(raw []byte, trust TrustTier) (*SkillDocument, error) {
 	if len(doc.AllowedTools) > 0 {
 		doc.Warnings = append(doc.Warnings, "allowed-tools declared in frontmatter: ignored by Dive Makeup (SafetyBroker policy is authoritative)")
 	}
+	// Non-builtin skills default to Unverified=true until proven by a local Phase D dry-run
+	// whose verified hash matches SourceSHA256 in .local-state.json (Codex B4).
+	if trust != TrustBuiltinVerified {
+		doc.Unverified = true
+	}
 	if doc.Metadata != nil && strings.EqualFold(strings.TrimSpace(doc.Metadata["status"]), "unverified") {
 		doc.Unverified = true
 	}
@@ -128,36 +135,57 @@ func ParseSkillMarkdown(raw []byte, trust TrustTier) (*SkillDocument, error) {
 	return doc, nil
 }
 
-// ParseSkillFile reads and validates a single SKILL.md file while rejecting symlinks and oversized files.
+func openRegularFileInRoot(root *os.Root, rel string, maxBytes int64) ([]byte, error) {
+	info, err := root.Lstat(rel)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%w: %s", ErrSymlinkForbidden, rel)
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("%w: expected regular file, got directory %q", ErrInvalidSkill, rel)
+	}
+	if info.Size() > maxBytes {
+		return nil, fmt.Errorf("%w (%d > %d bytes)", ErrSkillFileTooLarge, info.Size(), maxBytes)
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fstat, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(info, fstat) || fstat.IsDir() || fstat.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%w: %s changed concurrently", ErrSymlinkForbidden, rel)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, ErrSkillFileTooLarge
+	}
+	return data, nil
+}
+
+// ParseSkillFile reads and validates a single SKILL.md file while rejecting ancestor/target symlinks
+// and oversized files using Go's kernel-confined os.OpenRoot (zero TOCTOU escape; Codex B2).
 func ParseSkillFile(filePath string, trust TrustTier) (*SkillDocument, error) {
 	clean, err := checkSafeNoSymlinkPath(filePath)
 	if err != nil {
 		return nil, err
 	}
-	info, err := os.Lstat(clean)
+	parentRoot, err := os.OpenRoot(filepath.Dir(clean))
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%w: %s", ErrSymlinkForbidden, telemetry.RedactUserHomePath(clean))
-	}
-	if info.IsDir() {
-		return nil, fmt.Errorf("%w: expected SKILL.md file, got directory", ErrInvalidSkill)
-	}
-	if info.Size() > MaxSkillFileBytes {
-		return nil, fmt.Errorf("%w (%d > %d bytes)", ErrSkillFileTooLarge, info.Size(), MaxSkillFileBytes)
-	}
-	f, err := os.Open(clean)
+	defer parentRoot.Close()
+	data, err := openRegularFileInRoot(parentRoot, filepath.Base(clean), MaxSkillFileBytes)
 	if err != nil {
 		return nil, err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, MaxSkillFileBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > MaxSkillFileBytes {
-		return nil, ErrSkillFileTooLarge
 	}
 	doc, err := ParseSkillMarkdown(data, trust)
 	if err != nil {
@@ -184,29 +212,69 @@ func ParseSkillDir(dirPath string, trust TrustTier) (*SkillDocument, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("%w: expected skill directory", ErrInvalidSkill)
 	}
-
-	skillFile := filepath.Join(cleanDir, "SKILL.md")
-	doc, err := ParseSkillFile(skillFile, trust)
+	skillRoot, err := os.OpenRoot(cleanDir)
 	if err != nil {
 		return nil, err
 	}
+	defer skillRoot.Close()
+	return parseSkillDirInRoot(skillRoot, filepath.Base(cleanDir), filepath.Join(cleanDir, "SKILL.md"), trust)
+}
 
-	dirBase := filepath.Base(cleanDir)
+func parseSkillDirInRoot(skillRoot *os.Root, dirBase, displayFilePath string, trust TrustTier) (*SkillDocument, error) {
+	data, err := openRegularFileInRoot(skillRoot, "SKILL.md", MaxSkillFileBytes)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := ParseSkillMarkdown(data, trust)
+	if err != nil {
+		return nil, err
+	}
+	doc.SourcePath = telemetry.RedactUserHomePath(displayFilePath)
 	if doc.Name != dirBase {
 		return nil, fmt.Errorf("%w: frontmatter name %q != directory %q", ErrDirNameMismatch, doc.Name, dirBase)
 	}
-
-	// Inspect optional subdirectories strictly for safety compliance.
-	if err := auditSkillSubdirs(cleanDir, doc); err != nil {
+	if err := auditSkillSubdirsInRoot(skillRoot, doc); err != nil {
 		return nil, err
 	}
 	return doc, nil
 }
 
-func auditSkillSubdirs(cleanDir string, doc *SkillDocument) error {
+func readDirEntriesInRoot(root *os.Root, subdir string) ([]os.DirEntry, bool, error) {
+	st, err := root.Lstat(subdir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return nil, false, fmt.Errorf("%w: %s/", ErrSymlinkForbidden, subdir)
+	}
+	if !st.IsDir() {
+		return nil, false, nil
+	}
+	f, err := root.Open(subdir)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	fst, err := f.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	if !os.SameFile(st, fst) || !fst.IsDir() {
+		return nil, false, fmt.Errorf("%w: %s/ changed concurrently", ErrSymlinkForbidden, subdir)
+	}
+	entries, err := f.ReadDir(-1)
+	if err != nil {
+		return nil, false, err
+	}
+	return entries, true, nil
+}
+
+func auditSkillSubdirsInRoot(skillRoot *os.Root, doc *SkillDocument) error {
 	// scripts/: NEVER executed; reject symlinks, warn and mark HasScriptsDir=true.
-	scriptsPath := filepath.Join(cleanDir, "scripts")
-	if st, err := os.Lstat(scriptsPath); err == nil {
+	if st, err := skillRoot.Lstat("scripts"); err == nil {
 		if st.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("%w: scripts/", ErrSymlinkForbidden)
 		}
@@ -219,71 +287,51 @@ func auditSkillSubdirs(cleanDir string, doc *SkillDocument) error {
 	}
 
 	// references/: UTF-8 text/markdown only, <= 32 KiB per file, zero symlinks.
-	refsPath := filepath.Join(cleanDir, "references")
-	if st, err := os.Lstat(refsPath); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: references/", ErrSymlinkForbidden)
-		}
-		if st.IsDir() {
-			entries, err := os.ReadDir(refsPath)
+	if entries, ok, err := readDirEntriesInRoot(skillRoot, "references"); err != nil {
+		return err
+	} else if ok {
+		for _, ent := range entries {
+			rel := path.Join("references", ent.Name())
+			fi, err := skillRoot.Lstat(rel)
 			if err != nil {
 				return err
 			}
-			for _, ent := range entries {
-				ep := filepath.Join(refsPath, ent.Name())
-				fi, err := os.Lstat(ep)
-				if err != nil {
-					return err
-				}
-				if fi.Mode()&os.ModeSymlink != 0 {
-					return fmt.Errorf("%w: references/%s", ErrSymlinkForbidden, ent.Name())
-				}
-				if fi.IsDir() {
-					continue
-				}
-				if fi.Size() > MaxReferenceFileBytes {
-					return fmt.Errorf("%w: references/%s exceeds %d bytes", ErrInvalidSkill, ent.Name(), MaxReferenceFileBytes)
-				}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("%w: %s", ErrSymlinkForbidden, rel)
+			}
+			if fi.IsDir() {
+				continue
+			}
+			if fi.Size() > MaxReferenceFileBytes {
+				return fmt.Errorf("%w: %s exceeds %d bytes", ErrInvalidSkill, rel, MaxReferenceFileBytes)
 			}
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
 	}
 
 	// assets/: only static PNG/WebP <= 128 KiB, reject SVG scripts and symlinks.
-	assetsPath := filepath.Join(cleanDir, "assets")
-	if st, err := os.Lstat(assetsPath); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: assets/", ErrSymlinkForbidden)
-		}
-		if st.IsDir() {
-			entries, err := os.ReadDir(assetsPath)
+	if entries, ok, err := readDirEntriesInRoot(skillRoot, "assets"); err != nil {
+		return err
+	} else if ok {
+		for _, ent := range entries {
+			rel := path.Join("assets", ent.Name())
+			fi, err := skillRoot.Lstat(rel)
 			if err != nil {
 				return err
 			}
-			for _, ent := range entries {
-				ep := filepath.Join(assetsPath, ent.Name())
-				fi, err := os.Lstat(ep)
-				if err != nil {
-					return err
-				}
-				if fi.Mode()&os.ModeSymlink != 0 {
-					return fmt.Errorf("%w: assets/%s", ErrSymlinkForbidden, ent.Name())
-				}
-				if fi.IsDir() {
-					continue
-				}
-				ext := strings.ToLower(filepath.Ext(ent.Name()))
-				if ext != ".png" && ext != ".webp" {
-					return fmt.Errorf("%w: assets/%s disallowed extension %q (only .png and .webp allowed; SVG scripts forbidden)", ErrInvalidSkill, ent.Name(), ext)
-				}
-				if fi.Size() > MaxAssetFileBytes {
-					return fmt.Errorf("%w: assets/%s exceeds %d bytes", ErrInvalidSkill, ent.Name(), MaxAssetFileBytes)
-				}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("%w: %s", ErrSymlinkForbidden, rel)
+			}
+			if fi.IsDir() {
+				continue
+			}
+			ext := strings.ToLower(filepath.Ext(ent.Name()))
+			if ext != ".png" && ext != ".webp" {
+				return fmt.Errorf("%w: %s disallowed extension %q (only .png and .webp allowed; SVG scripts forbidden)", ErrInvalidSkill, rel, ext)
+			}
+			if fi.Size() > MaxAssetFileBytes {
+				return fmt.Errorf("%w: %s exceeds %d bytes", ErrInvalidSkill, rel, MaxAssetFileBytes)
 			}
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
 	}
 	return nil
 }
@@ -305,34 +353,65 @@ func checkSafeNoSymlinkPath(rawPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Walk every existing component from root to target rejecting symlinks on the final path
-	// and on any skill-local directory components.
 	if err := rejectSymlinksInSubtree(abs); err != nil {
 		return "", err
 	}
 	return abs, nil
 }
 
-// rejectSymlinksInSubtree verifies that path itself (if existing) and its parent skill components
-// are not symlinks. Note: on macOS /var -> /private/var or /tmp -> /private/tmp are OS system links
-// outside the skill directory, so we inspect the target file/dir directly and check via EvalSymlinks
-// on parent vs Lstat on target and immediate parent segments under root.
+func isAllowedOSSystemSymlink(p string) bool {
+	if runtime.GOOS != "darwin" {
+		return false
+	}
+	// macOS SIP-protected system root symlinks (/var -> private/var, /tmp -> private/tmp, /etc -> private/etc).
+	switch p {
+	case "/var", "/tmp", "/etc":
+		target, err := os.Readlink(p)
+		return err == nil && (target == "private"+p || target == "/private"+p)
+	default:
+		return false
+	}
+}
+
+// rejectSymlinksInSubtree walks EVERY existing ancestor component from filesystem root down to
+// absPath via os.Lstat, rejecting any symlink anywhere in the chain (except macOS SIP-protected
+// top-level /var, /tmp, /etc firmlinks; Codex B2).
 func rejectSymlinksInSubtree(absPath string) error {
-	info, err := os.Lstat(absPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
+	clean := filepath.Clean(absPath)
+	vol := filepath.VolumeName(clean)
+	rest := strings.TrimPrefix(clean, vol)
+	sep := string(filepath.Separator)
+	var cur string
+	if strings.HasPrefix(rest, sep) {
+		cur = vol + sep
+		rest = strings.TrimPrefix(rest, sep)
+	} else {
+		cur = vol
+	}
+	if rest == "" {
+		return nil
+	}
+	for _, part := range strings.Split(rest, sep) {
+		if part == "" || part == "." {
+			continue
 		}
-		return err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("%w: %s", ErrSymlinkForbidden, telemetry.RedactUserHomePath(absPath))
-	}
-	// Also check immediate parent directory (e.g. <skillsRoot>/<skillName> when reading SKILL.md).
-	parent := filepath.Dir(absPath)
-	if parent != absPath {
-		if pinfo, perr := os.Lstat(parent); perr == nil && pinfo.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: %s", ErrSymlinkForbidden, telemetry.RedactUserHomePath(parent))
+		if cur == "" || strings.HasSuffix(cur, sep) {
+			cur += part
+		} else {
+			cur = filepath.Join(cur, part)
+		}
+		info, err := os.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			if isAllowedOSSystemSymlink(cur) {
+				continue
+			}
+			return fmt.Errorf("%w: %s", ErrSymlinkForbidden, telemetry.RedactUserHomePath(cur))
 		}
 	}
 	return nil

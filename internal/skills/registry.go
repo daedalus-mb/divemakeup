@@ -1,11 +1,13 @@
 package skills
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -114,7 +116,10 @@ func (r *Registry) Reload() error {
 		docs, errs := scanSkillsRootDir(r.opts.UserDir, TrustUserLocal)
 		loadErrs = append(loadErrs, errs...)
 		for _, doc := range docs {
-			if st, ok := stateMap[doc.Name]; ok && st.VerifiedSHA256 != "" && st.VerifiedSHA256 == doc.SourceSHA256 {
+			// User-local skills always remain Unverified=true until a matching SourceSHA256
+			// dry-run record exists in .local-state.json (Codex B4).
+			doc.Unverified = true
+			if st, ok := stateMap[doc.Name]; ok && st.VerifiedSHA256 != "" && strings.EqualFold(st.VerifiedSHA256, doc.SourceSHA256) {
 				doc.Unverified = false
 			}
 			// User-local skills take precedence over built-in starter pack of the same name.
@@ -196,11 +201,32 @@ func (r *Registry) LoadErrors() []LoadError {
 
 // MarkVerified persists dry-run verification state in .local-state.json (without modifying SKILL.md).
 func (r *Registry) MarkVerified(skillName, appVersion string, now time.Time) error {
+	r.mu.RLock()
+	doc, ok := r.skills[skillName]
+	var curSHA string
+	if ok {
+		curSHA = doc.SourceSHA256
+	}
+	r.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("%w: skill %q not found", ErrInvalidSkill, skillName)
+	}
+	return r.MarkVerifiedHash(skillName, curSHA, appVersion, now)
+}
+
+// MarkVerifiedHash verifies that the currently loaded skill still matches expectedSHA256 (the exact
+// digest exercised during dry-run) before persisting verified state to .local-state.json (Codex B5).
+func (r *Registry) MarkVerifiedHash(skillName, expectedSHA256, appVersion string, now time.Time) error {
 	r.mu.Lock()
 	doc, ok := r.skills[skillName]
 	if !ok {
 		r.mu.Unlock()
 		return fmt.Errorf("%w: skill %q not found", ErrInvalidSkill, skillName)
+	}
+	wantSHA := strings.TrimSpace(expectedSHA256)
+	if wantSHA == "" || !strings.EqualFold(doc.SourceSHA256, wantSHA) {
+		r.mu.Unlock()
+		return fmt.Errorf("%w: skill %q content changed since dry-run started", ErrDigestMismatch, skillName)
 	}
 	if now.IsZero() {
 		now = time.Now()
@@ -263,7 +289,18 @@ func scanSkillsRootDir(rootDir string, trust TrustTier) ([]*SkillDocument, []Loa
 		return nil, []LoadError{{Path: telemetry.RedactUserHomePath(cleanRoot), Err: fmt.Errorf("%w: not a directory", ErrInvalidSkill)}}
 	}
 
-	entries, err := os.ReadDir(cleanRoot)
+	root, err := os.OpenRoot(cleanRoot)
+	if err != nil {
+		return nil, []LoadError{{Path: telemetry.RedactUserHomePath(cleanRoot), Err: err}}
+	}
+	defer root.Close()
+
+	dirF, err := root.Open(".")
+	if err != nil {
+		return nil, []LoadError{{Path: telemetry.RedactUserHomePath(cleanRoot), Err: err}}
+	}
+	entries, err := dirF.ReadDir(-1)
+	_ = dirF.Close()
 	if err != nil {
 		return nil, []LoadError{{Path: telemetry.RedactUserHomePath(cleanRoot), Err: err}}
 	}
@@ -275,11 +312,7 @@ func scanSkillsRootDir(rootDir string, trust TrustTier) ([]*SkillDocument, []Loa
 			continue
 		}
 		subPath := filepath.Join(cleanRoot, name)
-		if err := rejectSymlinkWithinRoot(cleanRoot, subPath); err != nil {
-			errs = append(errs, LoadError{Path: telemetry.RedactUserHomePath(subPath), Err: err})
-			continue
-		}
-		st, err := os.Lstat(subPath)
+		st, err := root.Lstat(name)
 		if err != nil {
 			errs = append(errs, LoadError{Path: telemetry.RedactUserHomePath(subPath), Err: err})
 			continue
@@ -291,12 +324,13 @@ func scanSkillsRootDir(rootDir string, trust TrustTier) ([]*SkillDocument, []Loa
 		if !st.IsDir() {
 			continue
 		}
-		skillFile := filepath.Join(subPath, "SKILL.md")
-		if err := rejectSymlinkWithinRoot(cleanRoot, skillFile); err != nil {
-			errs = append(errs, LoadError{Path: telemetry.RedactUserHomePath(skillFile), Err: err})
+		subRoot, err := root.OpenRoot(name)
+		if err != nil {
+			errs = append(errs, LoadError{Path: telemetry.RedactUserHomePath(subPath), Err: err})
 			continue
 		}
-		doc, err := ParseSkillDir(subPath, trust)
+		doc, err := parseSkillDirInRoot(subRoot, name, filepath.Join(subPath, "SKILL.md"), trust)
+		_ = subRoot.Close()
 		if err != nil {
 			errs = append(errs, LoadError{Path: telemetry.RedactUserHomePath(subPath), Err: err})
 			continue
@@ -308,26 +342,16 @@ func scanSkillsRootDir(rootDir string, trust TrustTier) ([]*SkillDocument, []Loa
 }
 
 func readLocalStateFile(userDir string) (map[string]LocalSkillState, error) {
-	p := filepath.Join(filepath.Clean(userDir), localStateFilename)
-	if err := rejectSymlinkWithinRoot(userDir, p); err != nil {
-		return nil, err
-	}
-	fi, err := os.Lstat(p)
+	cleanRoot, err := checkSafeNoSymlinkPath(userDir)
 	if err != nil {
 		return nil, err
 	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return nil, ErrSymlinkForbidden
-	}
-	if fi.Size() > maxLocalStateBytes {
-		return nil, fmt.Errorf("skills: %s exceeds limit", localStateFilename)
-	}
-	f, err := os.Open(p)
+	root, err := os.OpenRoot(cleanRoot)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxLocalStateBytes+1))
+	defer root.Close()
+	data, err := openRegularFileInRoot(root, localStateFilename, maxLocalStateBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -342,11 +366,6 @@ func readLocalStateFile(userDir string) (map[string]LocalSkillState, error) {
 }
 
 func writeLocalStateFile(userDir string, states map[string]LocalSkillState) error {
-	cleanRoot := filepath.Clean(userDir)
-	p := filepath.Join(cleanRoot, localStateFilename)
-	if err := rejectSymlinkWithinRoot(cleanRoot, p); err != nil {
-		return err
-	}
 	payload, err := json.MarshalIndent(localStateFile{
 		SchemaVersion: CurrentSchemaVersion,
 		Skills:        states,
@@ -355,7 +374,7 @@ func writeLocalStateFile(userDir string, states map[string]LocalSkillState) erro
 		return err
 	}
 	payload = append(payload, '\n')
-	return atomicWriteNoSymlink0600(p, payload)
+	return atomicWriteInRoot0600(userDir, localStateFilename, payload)
 }
 
 func cloneSkillDocument(d *SkillDocument) *SkillDocument {
@@ -422,42 +441,118 @@ func cloneSkillDocument(d *SkillDocument) *SkillDocument {
 	return &cp
 }
 
-func atomicWriteNoSymlink0600(targetPath string, data []byte) error {
-	cleanPath := filepath.Clean(strings.TrimSpace(targetPath))
-	if cleanPath == "" || cleanPath == "." {
-		return errors.New("skills: empty write target path")
+// ensureSafeRootDir verifies zero ancestor symlinks and creates cleanRoot (0700) without following symlinks.
+func ensureSafeRootDir(rootDir string) (string, error) {
+	cleanRoot, err := checkSafeNoSymlinkPath(rootDir)
+	if err != nil {
+		return "", err
 	}
-	if info, err := os.Lstat(cleanPath); err == nil {
+	if info, err := os.Lstat(cleanRoot); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
-			return ErrSymlinkForbidden
+			return "", ErrSymlinkForbidden
 		}
-		if info.IsDir() {
-			return errors.New("skills: write target is a directory")
+		if !info.IsDir() {
+			return "", fmt.Errorf("%w: root is not a directory", ErrInvalidSkill)
 		}
+		return cleanRoot, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+		return "", err
 	}
-	dir := filepath.Dir(cleanPath)
-	if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return ErrSymlinkForbidden
+	if err := os.MkdirAll(cleanRoot, 0o700); err != nil {
+		return "", err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+	// Re-verify full ancestor chain post-creation so no race created a symlink.
+	if err := rejectSymlinksInSubtree(cleanRoot); err != nil {
+		return "", err
 	}
-	tmp, err := os.CreateTemp(dir, ".dive-skill-*.tmp")
+	return cleanRoot, nil
+}
+
+// atomicWriteInRoot0600 performs kernel-confined os.OpenRoot atomic 0600 writes with zero
+// symlink-follow writes and zero TOCTOU escape outside rootDir (Codex B2).
+func atomicWriteInRoot0600(rootDir, relPath string, data []byte) error {
+	cleanRoot, err := ensureSafeRootDir(rootDir)
 	if err != nil {
 		return err
 	}
-	tmpPath := tmp.Name()
+	relSlash := path.Clean(strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"))
+	if relSlash == "" || relSlash == "." || relSlash == ".." || strings.HasPrefix(relSlash, "/") || strings.HasPrefix(relSlash, "../") {
+		return fmt.Errorf("%w: invalid relative write path %q", ErrPathTraversal, relPath)
+	}
+	root, err := os.OpenRoot(cleanRoot)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	// Create any nested parent subdirectories strictly inside root while rejecting symlinks.
+	relDir := path.Dir(relSlash)
+	if relDir != "." {
+		cur := ""
+		for _, part := range strings.Split(relDir, "/") {
+			if part == "" || part == "." {
+				continue
+			}
+			if part == ".." {
+				return ErrPathTraversal
+			}
+			if cur == "" {
+				cur = part
+			} else {
+				cur = path.Join(cur, part)
+			}
+			if st, serr := root.Lstat(cur); serr == nil {
+				if st.Mode()&os.ModeSymlink != 0 {
+					return fmt.Errorf("%w: %s", ErrSymlinkForbidden, cur)
+				}
+				if !st.IsDir() {
+					return fmt.Errorf("%w: %s is not a directory", ErrInvalidSkill, cur)
+				}
+			} else if errors.Is(serr, os.ErrNotExist) {
+				if merr := root.Mkdir(cur, 0o700); merr != nil && !errors.Is(merr, os.ErrExist) {
+					return merr
+				}
+			} else {
+				return serr
+			}
+		}
+	}
+
+	if st, serr := root.Lstat(relSlash); serr == nil {
+		if st.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: %s", ErrSymlinkForbidden, relSlash)
+		}
+		if st.IsDir() {
+			return errors.New("skills: write target is a directory")
+		}
+	} else if !errors.Is(serr, os.ErrNotExist) {
+		return serr
+	}
+
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return err
+	}
+	tmpName := ".dive-skill-" + hex.EncodeToString(rnd[:]) + ".tmp"
+	tmpRel := tmpName
+	if relDir != "." {
+		tmpRel = path.Join(relDir, tmpName)
+	}
+	tmp, err := root.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
 	cleanup := true
 	defer func() {
 		if cleanup {
-			_ = os.Remove(tmpPath)
+			_ = root.Remove(tmpRel)
 		}
 	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
+	if runtime.GOOS != "windows" {
+		if err := tmp.Chmod(0o600); err != nil {
+			_ = tmp.Close()
+			return err
+		}
 	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
@@ -470,7 +565,11 @@ func atomicWriteNoSymlink0600(targetPath string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, cleanPath); err != nil {
+	// Re-check target right before atomic rename inside root so a concurrent symlink swap fails closed.
+	if st, serr := root.Lstat(relSlash); serr == nil && st.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: %s", ErrSymlinkForbidden, relSlash)
+	}
+	if err := root.Rename(tmpRel, relSlash); err != nil {
 		return err
 	}
 	cleanup = false

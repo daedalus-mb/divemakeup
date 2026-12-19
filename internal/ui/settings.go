@@ -2899,11 +2899,7 @@ func renderPrivacyBudgetTab(state *SettingsState, c Copy, openURL func(string)) 
 			if len(consented) == 0 {
 				ui.Text(storeLabel(curLang, "privacy_ai_consent_none")).Style(styleMutedCaption)
 			} else {
-				names := make([]string, 0, len(consented))
-				for _, id := range consented {
-					names = append(names, ConsentProviderDisplayName(id))
-				}
-				ui.Text(storeLabel(curLang, "privacy_ai_consent_authorized_prefix")+strings.Join(names, ", ")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary))
+				ui.Text(storeLabel(curLang, "privacy_ai_consent_authorized_prefix")+FormatAuthorizedAIConsents(curLang, consented)).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary))
 			}
 
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {

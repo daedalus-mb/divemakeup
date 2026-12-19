@@ -28,6 +28,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/media"
 	"github.com/web-casa/divemakeup/internal/platform/observe"
 	"github.com/web-casa/divemakeup/internal/privacy"
+	"github.com/web-casa/divemakeup/internal/skills"
 	"github.com/web-casa/divemakeup/internal/telemetry"
 	"github.com/web-casa/divemakeup/internal/uiclient"
 )
@@ -373,6 +374,17 @@ type DesktopApp struct {
 
 	guidedToScreen atomic.Bool
 	smokeErr       atomic.Value
+
+	// Desktop Skills & M1 Read-Only Record a Skill runtime state (Codex B3).
+	skillsMu       sync.Mutex
+	skillRecOpMu   sync.Mutex
+	skillRecGen    atomic.Uint64
+	skillsReg      *skills.Registry
+	skillsBridge   *tutor.SkillTutorBridge
+	skillRecorder  *skills.SkillRecorder
+	skillRecCancel context.CancelFunc
+	skillRecWg     sync.WaitGroup
+	skillsDir      string
 
 	// Ordered latest-wins persistence for rapid UI preference switches (Codex P2-2).
 	prefSaveMu                    sync.Mutex
@@ -1132,7 +1144,253 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 		}
 	}
 
+	app.wireSkillsPanel(opts.SmokeExit)
+
 	return app
+}
+
+// wireSkillsPanel binds Control Center's Desktop Skills & Record a Skill UI panel to a live
+// skills.Registry, M1 read-only SkillTutorBridge, and bounded SkillRecorder (Codex B3).
+func (a *DesktopApp) wireSkillsPanel(smokeExit bool) {
+	if a == nil || a.Settings == nil || a.Settings.Skills == nil {
+		return
+	}
+	regOpts := skills.RegistryOptions{IncludeBuiltin: true}
+	if !smokeExit {
+		regOpts = skills.DefaultRegistryOptions()
+	}
+	reg, err := skills.NewRegistry(regOpts)
+	if err != nil {
+		a.Logger.Warn("load desktop skills registry failed, falling back to builtin starter pack", "err", err)
+		reg, _ = skills.NewRegistry(skills.RegistryOptions{IncludeBuiltin: true})
+	}
+	a.skillsMu.Lock()
+	a.skillsReg = reg
+	a.skillsDir = regOpts.UserDir
+	a.skillsBridge = tutor.NewSkillTutorBridge(reg, dsl.NewWhiteboardCanvas(), nil)
+	a.skillsMu.Unlock()
+
+	if reg != nil {
+		a.Settings.Skills.RefreshFromRegistry(reg, runtime.GOOS, domain.WindowIdentity{})
+	}
+
+	startGuidedSkill := func(skillName string, dryRun bool) {
+		go func(name string, isDryRun bool) {
+			a.skillsMu.Lock()
+			bridge := a.skillsBridge
+			r := a.skillsReg
+			a.skillsMu.Unlock()
+			if bridge == nil || r == nil {
+				return
+			}
+			_ = r.Reload()
+			winBounds := a.Core.PrimaryDisplayBounds()
+			snap, serr := bridge.StartSkill("desktop-skill", a.Epochs.Current(), name, skills.SessionOptions{M1Only: true}, winBounds)
+			if serr != nil {
+				a.Dispatcher.Post(WindowRoleSettings, func() {
+					if a.Settings != nil && a.Settings.Skills != nil {
+						a.Settings.Skills.StatusTone.Set(toneDanger)
+						a.Settings.Skills.StatusText.Set(serr.Error())
+					}
+				})
+				return
+			}
+			// Project initial read-only visual cue onto the primary overlay when resolvable.
+			if cmds, _, cerr := bridge.RenderCurrentStepCue(
+				context.Background(),
+				skills.StepObservation{
+					ObservedAt: time.Now(),
+					ActiveWindow: domain.WindowIdentity{
+						Bounds: winBounds,
+					},
+				},
+				winBounds,
+				nil,
+			); cerr == nil && len(cmds) > 0 && a.OverlayManager != nil {
+				ep := a.Epochs.Current()
+				targetDisplay := a.primaryOverlayDisplayID()
+				a.OverlayManager.ClearAll(ep)
+				for _, cmd := range cmds {
+					_ = a.OverlayManager.Apply(targetDisplay, ep, cmd)
+				}
+			}
+			a.Dispatcher.Post(WindowRoleSettings, func() {
+				if a.Settings != nil && a.Settings.Skills != nil {
+					a.Settings.Skills.SetActiveSession(snap)
+					if isDryRun {
+						a.Settings.Skills.StatusTone.Set(toneAccent)
+						a.Settings.Skills.StatusText.Set(skillsLabel(a.Settings.Skills.Lang.Get(), "status_dryrun_started"))
+					} else {
+						a.Settings.Skills.StatusTone.Set(toneOK)
+						a.Settings.Skills.StatusText.Set("")
+					}
+				}
+			})
+		}(skillName, dryRun)
+	}
+
+	a.Settings.Skills.OnStartSkill = func(skillName string) {
+		startGuidedSkill(skillName, false)
+	}
+	a.Settings.Skills.OnStopSkill = func() {
+		a.skillsMu.Lock()
+		bridge := a.skillsBridge
+		a.skillsMu.Unlock()
+		if bridge != nil {
+			bridge.Abort("desktop-skill", a.Epochs.Current(), "skill_user_cancel")
+		}
+		if a.OverlayManager != nil {
+			a.OverlayManager.ClearAll(a.Epochs.Current())
+		}
+		a.Dispatcher.Post(WindowRoleSettings, func() {
+			if a.Settings != nil && a.Settings.Skills != nil {
+				a.Settings.Skills.SetActiveSession(nil)
+				a.Settings.Skills.StatusTone.Set(toneNeutral)
+				a.Settings.Skills.StatusText.Set(skillsLabel(a.Settings.Skills.Lang.Get(), "status_skill_stopped"))
+			}
+		})
+	}
+	a.Settings.Skills.OnStartRecord = func() {
+		gen := a.skillRecGen.Add(1)
+		go func(myGen uint64) {
+			a.skillRecOpMu.Lock()
+			defer a.skillRecOpMu.Unlock()
+			a.stopSkillRecordingLoopLocked()
+			if a.skillRecGen.Load() != myGen {
+				return
+			}
+			cfg := a.Core.Config()
+			pol := privacy.Policy{
+				AllowTerminals:    !cfg.Privacy.ProtectTerminals,
+				SensitiveKeywords: append([]string(nil), cfg.Privacy.ExtraBlockedKeywords...),
+			}
+			rec := skills.NewSkillRecorder(skills.RecorderOptions{Policy: pol})
+			rec.Start()
+			recCtx, recCancel := context.WithCancel(context.Background())
+
+			a.skillsMu.Lock()
+			a.skillRecorder = rec
+			a.skillRecCancel = recCancel
+			a.skillsMu.Unlock()
+
+			a.skillRecWg.Add(1)
+			go func() {
+				defer a.skillRecWg.Done()
+				sampleOnce := func() {
+					obs, err := a.Core.CaptureReadOnlySkillObservation(recCtx)
+					if err != nil {
+						return
+					}
+					if _, oerr := rec.ObserveFrame(obs); oerr != nil {
+						return
+					}
+					stepsCount := rec.EventCount()
+					rep := rec.PrivacyReport()
+					a.Dispatcher.Post(WindowRoleSettings, func() {
+						if a.Settings != nil && a.Settings.Skills != nil {
+							a.Settings.Skills.RecordedSteps.Set(stepsCount)
+							a.Settings.Skills.PrivacyGaps.Set(rep.DroppedSensitiveFrames)
+						}
+					})
+				}
+				sampleOnce()
+				ticker := time.NewTicker(time.Second)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-recCtx.Done():
+						return
+					case <-ticker.C:
+						sampleOnce()
+					}
+				}
+			}()
+		}(gen)
+	}
+	a.Settings.Skills.OnStopRecord = func() {
+		a.skillRecGen.Add(1)
+		go func() {
+			a.skillRecOpMu.Lock()
+			a.stopSkillRecordingLoopLocked()
+			a.skillsMu.Lock()
+			rec := a.skillRecorder
+			a.skillRecorder = nil
+			a.skillsMu.Unlock()
+			a.skillRecOpMu.Unlock()
+			if rec == nil {
+				a.Dispatcher.Post(WindowRoleSettings, func() {
+					if a.Settings != nil && a.Settings.Skills != nil {
+						a.Settings.Skills.Recording.Set(false)
+					}
+				})
+				return
+			}
+			rec.Stop()
+			slug := fmt.Sprintf("recorded-workflow-%s", time.Now().UTC().Format("20060102-150405"))
+			draft, derr := rec.BuildDraft(slug, "Recorded M1 read-only desktop workflow")
+			a.Dispatcher.Post(WindowRoleSettings, func() {
+				if a.Settings == nil || a.Settings.Skills == nil {
+					return
+				}
+				if derr != nil {
+					a.Settings.Skills.Recording.Set(false)
+					a.Settings.Skills.StatusTone.Set(toneWarn)
+					a.Settings.Skills.StatusText.Set(skillsLabel(a.Settings.Skills.Lang.Get(), "err_record_empty"))
+					return
+				}
+				_ = a.Settings.Skills.FinishRecording(draft)
+			})
+		}()
+	}
+	a.Settings.Skills.OnSaveDraft = func(draft skills.RecordedSkillDraft, approved bool) error {
+		a.skillsMu.Lock()
+		dir := a.skillsDir
+		r := a.skillsReg
+		a.skillsMu.Unlock()
+		if strings.TrimSpace(dir) == "" {
+			if opts := skills.DefaultRegistryOptions(); opts.UserDir != "" {
+				dir = opts.UserDir
+			} else {
+				return errors.New("skills: user skills directory unavailable")
+			}
+		}
+		if _, err := skills.SaveRecordedSkill(dir, draft, approved); err != nil {
+			return err
+		}
+		if r != nil {
+			_ = r.Reload()
+			a.Dispatcher.Post(WindowRoleSettings, func() {
+				if a.Settings != nil && a.Settings.Skills != nil {
+					a.Settings.Skills.RefreshFromRegistry(r, runtime.GOOS, domain.WindowIdentity{})
+				}
+			})
+		}
+		return nil
+	}
+	a.Settings.Skills.OnDryRunVerify = func(skillName string) {
+		startGuidedSkill(skillName, true)
+	}
+}
+
+func (a *DesktopApp) stopSkillRecordingLoop() {
+	if a == nil {
+		return
+	}
+	a.skillRecGen.Add(1)
+	a.skillRecOpMu.Lock()
+	defer a.skillRecOpMu.Unlock()
+	a.stopSkillRecordingLoopLocked()
+}
+
+func (a *DesktopApp) stopSkillRecordingLoopLocked() {
+	a.skillsMu.Lock()
+	cancel := a.skillRecCancel
+	a.skillRecCancel = nil
+	a.skillsMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	a.skillRecWg.Wait()
 }
 
 // StartOfflineSandbox starts the wired offline FlyerAnnotate TutorEngine session (idempotent).
@@ -1207,6 +1465,13 @@ func (a *DesktopApp) SubmitActivePrompt(ctx context.Context, text string) (strin
 // Close shuts down SessionCore, Dispatcher, read-only IPC clients, and epoch listeners cleanly.
 func (a *DesktopApp) Close() {
 	a.stopOnce.Do(func() {
+		a.stopSkillRecordingLoop()
+		a.skillsMu.Lock()
+		bridge := a.skillsBridge
+		a.skillsMu.Unlock()
+		if bridge != nil {
+			bridge.Abort("desktop-skill", a.Epochs.Current(), "app_close")
+		}
 		a.ipcMu.Lock()
 		bc := a.brokerClient
 		lc := a.launcherClient

@@ -153,3 +153,56 @@ func TestSkillsPanel_SignalsTransitionsAndHumanApprovalGate(t *testing.T) {
 		t.Fatalf("expected Desktop Skills header & Draft Review card rendered; got:\n%s", rendered)
 	}
 }
+
+// Codex B3 regression:
+//  1. Clicking Record a Skill when OnStartRecord == nil MUST NOT fake Recording=true.
+//  2. Production DesktopApp MUST wire all 6 SkillsPanelState callbacks to live Registry/Bridge/Recorder.
+func TestSkillsPanel_UnwiredGuardAndDesktopAppProductionWiring(t *testing.T) {
+	mygoui.TakeTurn(t)
+
+	reg, err := skills.NewRegistry(skills.RegistryOptions{IncludeBuiltin: true})
+	if err != nil {
+		t.Fatalf("NewRegistry failed: %v", err)
+	}
+	unwired := NewSkillsPanelState(mygoui.NewSignal(LangEN), reg)
+	tt := mygoui.NewTester(func() { RenderSkillsPanel(unwired) }, 920, 680)
+	tt.Frame()
+	if unwired.OnStartRecord != nil {
+		tt.Close()
+		t.Fatal("expected nil OnStartRecord in standalone preview state")
+	}
+	if err := tt.Click(skillsLabel(LangEN, "record_start_btn")); err != nil {
+		tt.Close()
+		t.Fatalf("failed to click Record a Skill button: %v", err)
+	}
+	tt.Frame()
+	if unwired.Recording.Get() {
+		tt.Close()
+		t.Fatal("unwired SkillsPanelState MUST NOT flip Recording=true when OnStartRecord == nil")
+	}
+	if unwired.StatusText.Get() != skillsLabel(LangEN, "err_record_unavailable") {
+		tt.Close()
+		t.Fatalf("expected localized unavailable notice, got %q", unwired.StatusText.Get())
+	}
+	tt.Close()
+
+	app := NewDesktopAppWithOptions(DesktopAppOptions{
+		Lang:      LangEN,
+		SmokeExit: true,
+	})
+	defer app.Close()
+
+	if app.Settings == nil || app.Settings.Skills == nil {
+		t.Fatal("expected DesktopApp.Settings.Skills initialized")
+	}
+	sp := app.Settings.Skills
+	if sp.OnStartSkill == nil || sp.OnStopSkill == nil || sp.OnStartRecord == nil ||
+		sp.OnStopRecord == nil || sp.OnSaveDraft == nil || sp.OnDryRunVerify == nil {
+		t.Fatalf("expected all 6 SkillsPanel callbacks wired in DesktopApp: start=%v stop=%v recStart=%v recStop=%v save=%v dry=%v",
+			sp.OnStartSkill != nil, sp.OnStopSkill != nil, sp.OnStartRecord != nil,
+			sp.OnStopRecord != nil, sp.OnSaveDraft != nil, sp.OnDryRunVerify != nil)
+	}
+	if len(sp.FilteredItems()) < 6 {
+		t.Fatalf("expected >= 6 embedded starter skills populated in DesktopApp, got %d", len(sp.FilteredItems()))
+	}
+}

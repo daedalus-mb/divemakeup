@@ -51,6 +51,10 @@ func CompileSkillToGuideSteps(doc *skills.SkillDocument, winBounds domain.Rect) 
 	return steps, nil
 }
 
+// ErrStaleSkillSession reports that the active skill session was replaced, advanced, or aborted
+// while an asynchronous anchor resolution was in flight (Codex B6).
+var ErrStaleSkillSession = errors.New("tutor: skill session changed or aborted during cue resolution")
+
 // SkillTutorBridge connects Dive Makeup's pure-Go skills.Registry and skills.SkillSession
 // into the read-only Tutor engine, GuideModeController, WhiteboardCanvas, and zero-free-text
 // SessionLedger without ever breaking M1 read-only isolation boundaries.
@@ -61,6 +65,7 @@ type SkillTutorBridge struct {
 	ledger     *SessionLedger
 
 	session       *skills.SkillSession
+	sessionGen    uint64
 	guideCtrl     *GuideModeController
 	liveCueIDs    []string
 	activeWinRect domain.Rect
@@ -140,6 +145,7 @@ func (b *SkillTutorBridge) StartSkill(
 		b.liveCueIDs = nil
 	}
 	b.session = sess
+	b.sessionGen++
 	b.guideCtrl = guideCtrl
 	b.activeWinRect = winBounds
 	ledger := b.ledger
@@ -168,6 +174,7 @@ func (b *SkillTutorBridge) RenderCurrentStepCue(
 	b.mu.Lock()
 	sess := b.session
 	wb := b.whiteboard
+	gen := b.sessionGen
 	b.mu.Unlock()
 
 	if sess == nil {
@@ -202,6 +209,15 @@ func (b *SkillTutorBridge) RenderCurrentStepCue(
 	}
 
 	b.mu.Lock()
+	if b.session != sess || b.sessionGen != gen {
+		b.mu.Unlock()
+		return nil, source, ErrStaleSkillSession
+	}
+	curSnap := sess.Snapshot()
+	if curSnap.Aborted || curSnap.Completed || curSnap.StepIndex != snap.StepIndex {
+		b.mu.Unlock()
+		return nil, source, ErrStaleSkillSession
+	}
 	if wb != nil {
 		if len(b.liveCueIDs) > 0 {
 			wb.EraseIDs(b.liveCueIDs)
@@ -251,13 +267,16 @@ func (b *SkillTutorBridge) EvaluateObservation(
 		return res, err
 	}
 	if res.Advanced {
-		if res.AllDone {
-			b.mu.Lock()
-			if wb != nil && len(b.liveCueIDs) > 0 {
+		b.mu.Lock()
+		if b.session == sess {
+			b.sessionGen++
+			if res.AllDone && wb != nil && len(b.liveCueIDs) > 0 {
 				wb.EraseIDs(b.liveCueIDs)
 				b.liveCueIDs = nil
 			}
-			b.mu.Unlock()
+		}
+		b.mu.Unlock()
+		if res.AllDone {
 			if ledger != nil {
 				ledger.Record(sessionID, epoch, LedgerSkillCompleted, snap.SkillName, "skill_ok", 0, snap.TotalSteps)
 			}
@@ -308,6 +327,8 @@ func (b *SkillTutorBridge) Abort(sessionID string, epoch uint64, reasonCode stri
 	sess := b.session
 	wb := b.whiteboard
 	ledger := b.ledger
+	b.session = nil
+	b.sessionGen++
 	if wb != nil && len(b.liveCueIDs) > 0 {
 		wb.EraseIDs(b.liveCueIDs)
 		b.liveCueIDs = nil

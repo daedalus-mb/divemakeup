@@ -311,10 +311,13 @@ func RenderSkillsPanel(st *SkillsPanelState) {
 				} else {
 					lbl := skillsLabel(lang, "record_start_btn")
 					ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(lbl).OnClick(func() {
-						st.BeginRecording()
-						if st.OnStartRecord != nil {
-							st.OnStartRecord()
+						if st.OnStartRecord == nil {
+							st.StatusTone.Set(toneWarn)
+							st.StatusText.Set(skillsLabel(lang, "err_record_unavailable"))
+							return
 						}
+						st.BeginRecording()
+						st.OnStartRecord()
 					}).Children(func() {
 						ui.Text(lbl).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
 					})
@@ -450,9 +453,12 @@ func RenderSkillsPanel(st *SkillsPanelState) {
 
 					dryLbl := skillsLabel(lang, "draft_dryrun_btn")
 					ui.Row().Style(styleGhostPillBtn).Label(dryLbl).OnClick(func() {
-						if st.OnDryRunVerify != nil {
-							st.OnDryRunVerify(draft.Name)
+						if st.OnDryRunVerify == nil {
+							st.StatusTone.Set(toneWarn)
+							st.StatusText.Set(skillsLabel(lang, "err_skill_unavailable"))
+							return
 						}
+						st.OnDryRunVerify(draft.Name)
 					}).Children(func() {
 						ui.Text(dryLbl).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
 					})
@@ -572,9 +578,12 @@ func renderSkillCard(st *SkillsPanelState, lang Language, it SkillListItem) {
 			startLbl := skillsLabel(lang, "start_guide_btn")
 			ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(startLbl).OnClick(func() {
 				st.SelectedName.Set(it.Name)
-				if st.OnStartSkill != nil {
-					st.OnStartSkill(it.Name)
+				if st.OnStartSkill == nil {
+					st.StatusTone.Set(toneWarn)
+					st.StatusText.Set(skillsLabel(lang, "err_skill_unavailable"))
+					return
 				}
+				st.OnStartSkill(it.Name)
 			}).Children(func() {
 				ui.Text(startLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
 			})

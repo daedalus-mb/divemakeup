@@ -25,9 +25,76 @@ type ThirdPartyAIProviderInfo struct {
 	SendsText    bool
 }
 
-// ConsentProviderDisplayName returns the human-readable provider label for a persisted consent ID.
+// splitConsentToken splits a canonical capability-scoped consent token (e.g. "openai:screen",
+// "custom:api.example.com:audio") into its base provider ID and optional scope suffix.
+func splitConsentToken(raw string) (baseID, scope string) {
+	norm := config.NormalizeAIProviderConsentID(raw)
+	if norm == "" {
+		return "", ""
+	}
+	for _, sc := range []string{"screen", "audio", "text"} {
+		suffix := ":" + sc
+		if strings.HasSuffix(norm, suffix) && len(norm) > len(suffix) {
+			return strings.TrimSuffix(norm, suffix), sc
+		}
+	}
+	return norm, ""
+}
+
+// RequiredConsentTokens returns the canonical capability-scoped consent tokens required
+// for provider p (e.g. "openai:screen", "openai:audio", "openai:text").
+// Scoped tokens ensure that consenting to text-only mode never silently authorizes
+// screen captures or microphone audio when those capabilities are later enabled.
+func RequiredConsentTokens(p ThirdPartyAIProviderInfo) []string {
+	base := config.NormalizeAIProviderConsentID(p.ID)
+	if base == "" {
+		return nil
+	}
+	tokens := make([]string, 0, 3)
+	if p.SendsScreen {
+		tokens = append(tokens, base+":screen")
+	}
+	if p.SendsAudio {
+		tokens = append(tokens, base+":audio")
+	}
+	if p.SendsText || len(tokens) == 0 {
+		tokens = append(tokens, base+":text")
+	}
+	return tokens
+}
+
+// RequiredConsentTokensForProviders returns the sorted, deduplicated list of capability-scoped
+// consent tokens covering all supplied remote third-party providers.
+func RequiredConsentTokensForProviders(providers []ThirdPartyAIProviderInfo) []string {
+	seen := make(map[string]struct{}, len(providers)*2)
+	var out []string
+	for _, p := range providers {
+		for _, tok := range RequiredConsentTokens(p) {
+			if _, ok := seen[tok]; !ok {
+				seen[tok] = struct{}{}
+				out = append(out, tok)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func hasConsentedToken(priv config.PrivacyConfig, baseID, token string) bool {
+	if priv.HasConsentedAIProvider(token) {
+		return true
+	}
+	// Backward compatibility: legacy unscoped provider IDs (e.g. "openai") only cover ":text"
+	// and NEVER silently authorize newly enabled screen capture or microphone audio.
+	if strings.HasSuffix(token, ":text") && priv.HasConsentedAIProvider(baseID) {
+		return true
+	}
+	return false
+}
+
+// ConsentProviderDisplayName returns the human-readable provider label for a persisted consent ID or token.
 func ConsentProviderDisplayName(id string) string {
-	norm := config.NormalizeAIProviderConsentID(id)
+	norm, _ := splitConsentToken(id)
 	switch norm {
 	case "qwen":
 		return "Alibaba Cloud Qwen (Model Studio)"
@@ -273,20 +340,85 @@ func RequiredThirdPartyAIProviders(cfg config.Config) []ThirdPartyAIProviderInfo
 	return out
 }
 
-// MissingThirdPartyAIConsents returns the subset of RequiredThirdPartyAIProviders(cfg) that the
-// user has not yet explicitly consented to in cfg.Privacy.ConsentedAIProviders.
+// MissingThirdPartyAIConsents returns the subset of RequiredThirdPartyAIProviders(cfg) that have
+// one or more required data-sharing capability scopes (screen/audio/text) not yet consented to in
+// cfg.Privacy.ConsentedAIProviders.
 func MissingThirdPartyAIConsents(cfg config.Config) []ThirdPartyAIProviderInfo {
+	return missingThirdPartyAIConsentsForPrivacy(cfg, cfg.Privacy)
+}
+
+func missingThirdPartyAIConsentsForPrivacy(cfg config.Config, priv config.PrivacyConfig) []ThirdPartyAIProviderInfo {
 	req := RequiredThirdPartyAIProviders(cfg)
 	if len(req) == 0 {
 		return nil
 	}
 	var missing []ThirdPartyAIProviderInfo
 	for _, p := range req {
-		if !cfg.Privacy.HasConsentedAIProvider(p.ID) {
+		allConsented := true
+		for _, tok := range RequiredConsentTokens(p) {
+			if !hasConsentedToken(priv, p.ID, tok) {
+				allConsented = false
+				break
+			}
+		}
+		if !allConsented {
 			missing = append(missing, p)
 		}
 	}
 	return missing
+}
+
+// FormatAuthorizedAIConsents groups persisted capability-scoped consent tokens by provider for
+// clean, deduplicated rendering in Control Center -> Privacy & Budget.
+func FormatAuthorizedAIConsents(lang Language, rawIDs []string) string {
+	type scopeFlags struct {
+		screen bool
+		audio  bool
+		text   bool
+	}
+	grouped := make(map[string]*scopeFlags)
+	var order []string
+	for _, raw := range rawIDs {
+		base, sc := splitConsentToken(raw)
+		if base == "" {
+			continue
+		}
+		f, ok := grouped[base]
+		if !ok {
+			f = &scopeFlags{}
+			grouped[base] = f
+			order = append(order, base)
+		}
+		switch sc {
+		case "screen":
+			f.screen = true
+		case "audio":
+			f.audio = true
+		case "text", "":
+			f.text = true
+		}
+	}
+	slices.Sort(order)
+	parts := make([]string, 0, len(order))
+	for _, base := range order {
+		f := grouped[base]
+		var scopes []string
+		if f.screen {
+			scopes = append(scopes, storeLabel(lang, "ai_consent_scope_screen"))
+		}
+		if f.audio {
+			scopes = append(scopes, storeLabel(lang, "ai_consent_scope_audio"))
+		}
+		if f.text {
+			scopes = append(scopes, storeLabel(lang, "ai_consent_scope_text"))
+		}
+		lbl := ConsentProviderDisplayName(base)
+		if len(scopes) > 0 {
+			lbl += " (" + strings.Join(scopes, " · ") + ")"
+		}
+		parts = append(parts, lbl)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // FormatConsentProviderNames formats provider display names cleanly for consent disclosure UI.
@@ -405,6 +537,18 @@ var storeDict = map[string]locale8{
 	"ai_consent_data_text": {
 		zh: "文本提示词与上下文", tw: "文字提示詞與上下文", en: "Text prompts & context", ja: "テキスト指示と文脈",
 		de: "Texteingaben & Kontext", ko: "텍스트 프롬프트 및 문맥", es: "Indicaciones de texto y contexto", fr: "Textes et contexte",
+	},
+	"ai_consent_scope_screen": {
+		zh: "屏幕", tw: "螢幕", en: "Screen", ja: "画面",
+		de: "Bildschirm", ko: "화면", es: "Pantalla", fr: "Écran",
+	},
+	"ai_consent_scope_audio": {
+		zh: "语音", tw: "語音", en: "Audio", ja: "音声",
+		de: "Audio", ko: "음성", es: "Audio", fr: "Audio",
+	},
+	"ai_consent_scope_text": {
+		zh: "文本", tw: "文字", en: "Text", ja: "テキスト",
+		de: "Text", ko: "텍스트", es: "Texto", fr: "Texte",
 	},
 	"ai_consent_body": {
 		zh: "您即将使用自带 API Key 将上述数据从本机直接发送至所选第三方 AI 服务商。Dive Makeup 不设自有云端后台、不收集遥测，您可随时在「隐私与预算」中一键撤回授权；离线练习沙盒无需此授权。",

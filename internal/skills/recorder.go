@@ -391,6 +391,26 @@ func (r *SkillRecorder) Events() []RecordedFrameEvent {
 	return out
 }
 
+// EventCount returns the number of non-privacy-gap observation frames captured so far.
+func (r *SkillRecorder) EventCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, ev := range r.events {
+		if !ev.PrivacyGap {
+			n++
+		}
+	}
+	return n
+}
+
+// PrivacyReport returns a snapshot of the current recording session's privacy counters.
+func (r *SkillRecorder) PrivacyReport() RecorderPrivacyReport {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.privacyReport
+}
+
 // BuildDraft executes Phase B (event coalescing, detour pruning, voice-visual alignment, final scrubbing)
 // and returns a human-reviewable RecordedSkillDraft (always Unverified=true).
 func (r *SkillRecorder) BuildDraft(skillName, description string) (RecordedSkillDraft, error) {
@@ -802,15 +822,11 @@ func SaveRecordedSkill(skillsRootDir string, draft RecordedSkillDraft, humanAppr
 	if err != nil {
 		return "", err
 	}
-	targetDir := filepath.Join(cleanRoot, draft.Name)
-	targetFile := filepath.Join(targetDir, "SKILL.md")
-	if err := rejectSymlinkWithinRoot(cleanRoot, targetFile); err != nil {
+	relFile := draft.Name + "/SKILL.md"
+	if err := atomicWriteInRoot0600(cleanRoot, relFile, []byte(rendered)); err != nil {
 		return "", err
 	}
-	if err := atomicWriteNoSymlink0600(targetFile, []byte(rendered)); err != nil {
-		return "", err
-	}
-	return targetFile, nil
+	return filepath.Join(cleanRoot, draft.Name, "SKILL.md"), nil
 }
 
 // --- Phase D: GuideMode Dry-Run Verification ---
@@ -827,9 +843,10 @@ type DryRunStepReport struct {
 // DryRunVerifier wraps a strictly read-only M1 SkillSession to verify a newly recorded or
 // downloaded skill end-to-end before marking it verified in .local-state.json.
 type DryRunVerifier struct {
-	mu      sync.Mutex
-	session *SkillSession
-	reports []DryRunStepReport
+	mu           sync.Mutex
+	session      *SkillSession
+	testedSHA256 string
+	reports      []DryRunStepReport
 }
 
 // StartDryRunGuide launches Phase D dry-run verification strictly in M1 read-only GuideMode.
@@ -840,8 +857,9 @@ func StartDryRunGuide(doc *SkillDocument, opts SessionOptions) (*DryRunVerifier,
 		return nil, err
 	}
 	return &DryRunVerifier{
-		session: sess,
-		reports: make([]DryRunStepReport, len(doc.Desktop.Steps)),
+		session:      sess,
+		testedSHA256: doc.SourceSHA256,
+		reports:      make([]DryRunStepReport, len(doc.Desktop.Steps)),
 	}, nil
 }
 
@@ -890,7 +908,7 @@ func (v *DryRunVerifier) CompleteAndMarkVerified(reg *Registry, appVersion strin
 		}
 	}
 	if reg != nil {
-		if err := reg.MarkVerified(snap.SkillName, appVersion, time.Now()); err != nil {
+		if err := reg.MarkVerifiedHash(snap.SkillName, v.testedSHA256, appVersion, time.Now()); err != nil {
 			return reps, err
 		}
 	}

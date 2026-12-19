@@ -29,6 +29,9 @@ var (
 	// ErrSkillRevoked indicates a skill package or hash is listed in revoked.json.
 	ErrSkillRevoked = errors.New("skills: skill package is revoked by registry revocation list")
 
+	// ErrRevocationListRequired rejects remote package installation when no verified revocation list is provided (fail-closed; Codex B7).
+	ErrRevocationListRequired = errors.New("skills: verified revocation list is required (fail-closed)")
+
 	// ErrRemoteScriptsForbidden rejects remote community packages containing scripts/ payloads.
 	ErrRemoteScriptsForbidden = errors.New("skills: remote registry packages containing scripts/ are forbidden")
 
@@ -186,6 +189,12 @@ func VerifyPackageInstall(
 ) (*SkillDocument, error) {
 	if entry.HasScripts {
 		return nil, ErrRemoteScriptsForbidden
+	}
+	if revocations == nil {
+		return nil, ErrRevocationListRequired
+	}
+	if revocations.SchemaVersion != CurrentSchemaVersion {
+		return nil, fmt.Errorf("%w: unsupported revocation list schema_version %d", ErrRevocationListRequired, revocations.SchemaVersion)
 	}
 	if !isValidSlug(entry.Name, MaxSkillNameLen) {
 		return nil, fmt.Errorf("%w: invalid registry skill name %q", ErrInvalidSkill, entry.Name)

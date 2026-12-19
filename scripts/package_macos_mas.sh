@@ -225,7 +225,14 @@ if [[ "$IS_DARWIN" -eq 1 ]]; then
     exit 1
   fi
 
-  # Embed provisioning profile with mandatory 0644 permissions (prevents Apple HTTP 409).
+  # Embed provisioning profile with mandatory 0644 permissions (prevents Apple HTTP 409)
+  # and inject Team-derived com.apple.application-identifier + com.apple.developer.team-identifier
+  # per Apple TN3125 (kept out of git entitlements-mas.plist so the template stays Team-ID-free).
+  ENT_MAS="${ROOT_DIR}/packaging/macos/entitlements-mas.plist"
+  if [[ -n "$SIGNING_ID" && -z "$PROVISION_PROFILE" ]]; then
+    echo "FAIL: Apple Distribution MAS signing requires APPLE_PROVISIONING_PROFILE (needed for com.apple.application-identifier per TN3125)" >&2
+    exit 1
+  fi
   if [[ -n "$PROVISION_PROFILE" ]]; then
     cp "$PROVISION_PROFILE" "${APP_DIR}/Contents/embedded.provisionprofile"
     chmod 0644 "${APP_DIR}/Contents/embedded.provisionprofile"
@@ -235,11 +242,45 @@ if [[ "$IS_DARWIN" -eq 1 ]]; then
       exit 1
     fi
     echo "  -> Embedded provisioning profile with verified mode 0644"
+
+    PROFILE_PLIST="${WORK_DIR}/profile.plist"
+    ENT_MAS_EFFECTIVE="${WORK_DIR}/entitlements-mas-effective.plist"
+    security cms -D -i "$PROVISION_PROFILE" > "$PROFILE_PLIST"
+    python3 - "$PROFILE_PLIST" "$ENT_MAS" "$ENT_MAS_EFFECTIVE" "com.webcasa.divemakeup" <<'PY'
+import plistlib, sys
+
+prof_p, base_ent_p, out_ent_p, expected_bundle_id = sys.argv[1:5]
+with open(prof_p, "rb") as f:
+    prof = plistlib.load(f)
+prof_ent = prof.get("Entitlements") or {}
+team_id = str(prof_ent.get("com.apple.developer.team-identifier") or "").strip()
+if not team_id:
+    team_ids = prof.get("TeamIdentifier") or []
+    if team_ids:
+        team_id = str(team_ids[0]).strip()
+app_id = str(prof_ent.get("com.apple.application-identifier") or "").strip()
+if not team_id or not app_id:
+    raise SystemExit("FAIL: provisioning profile missing com.apple.application-identifier or team-identifier")
+expected_app_id = f"{team_id}.{expected_bundle_id}"
+if app_id != expected_app_id:
+    raise SystemExit(
+        f"FAIL: provisioning profile com.apple.application-identifier={app_id!r} does not match expected {expected_app_id!r}"
+    )
+
+with open(base_ent_p, "rb") as f:
+    ent = plistlib.load(f)
+ent["com.apple.application-identifier"] = app_id
+ent["com.apple.developer.team-identifier"] = team_id
+with open(out_ent_p, "wb") as f:
+    plistlib.dump(ent, f, fmt=plistlib.FMT_XML, sort_keys=True)
+print(f"  -> Derived effective MAS entitlements with com.apple.application-identifier={app_id}")
+PY
+    plutil -lint "$ENT_MAS_EFFECTIVE"
+    ENT_MAS="$ENT_MAS_EFFECTIVE"
   fi
 
-  ENT_MAS="${ROOT_DIR}/packaging/macos/entitlements-mas.plist"
   if [[ -n "$SIGNING_ID" ]]; then
-    echo "  -> Signing DiveMakeup.app with Apple Distribution & minimal MAS sandbox entitlements"
+    echo "  -> Signing DiveMakeup.app with Apple Distribution & effective MAS sandbox entitlements"
     run_codesign --force --options runtime --timestamp \
       --identifier "com.webcasa.divemakeup" \
       --entitlements "$ENT_MAS" \
@@ -258,6 +299,14 @@ if [[ "$IS_DARWIN" -eq 1 ]]; then
   fi
 
   codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+  if [[ -n "$PROVISION_PROFILE" ]]; then
+    signed_ent="$(codesign -d --entitlements :- "$APP_DIR" 2>/dev/null || true)"
+    if [[ "$signed_ent" != *"com.apple.application-identifier"* || "$signed_ent" != *"com.apple.developer.team-identifier"* ]]; then
+      echo "FAIL: signed MAS app bundle missing com.apple.application-identifier or com.apple.developer.team-identifier" >&2
+      exit 1
+    fi
+    echo "  -> Verified signed MAS entitlements include application-identifier & team-identifier"
+  fi
 
   # Build MAS installer .pkg via productbuild (NEVER notarytool!).
   PKG_SUFFIX="-dev-adhoc"

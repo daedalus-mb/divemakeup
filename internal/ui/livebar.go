@@ -657,13 +657,10 @@ func RenderLiveBar(state *LiveBarState) {
 						ui.Text(storeLabel(lang, "ai_consent_cancel")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary))
 					})
 					ui.Row().Style(stylePrimaryPillBtn).Label(storeLabel(lang, "ai_consent_agree")).OnClick(func() {
-						ids := make([]string, 0, len(pending))
-						for _, p := range pending {
-							ids = append(ids, p.ID)
-						}
+						tokens := RequiredConsentTokensForProviders(pending)
 						state.SetAIConsentPending(nil)
 						if state.OnAgreeAIConsent != nil {
-							state.OnAgreeAIConsent(ids)
+							state.OnAgreeAIConsent(tokens)
 						}
 					}).Children(func() {
 						ui.Text(storeLabel(lang, "ai_consent_agree")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))

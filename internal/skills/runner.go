@@ -1,10 +1,14 @@
 package skills
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
 	"math"
 	"slices"
 	"strconv"
@@ -345,7 +349,15 @@ func ResolveStepAnchor(
 				}
 			}
 		}
-		pt, _, verr := vlm.Resolve(ctx, anc.VLM.VisualDesc, obs.FrameJPEG)
+		frameForVLM := obs.FrameJPEG
+		if len(obs.SensitiveRects) > 0 {
+			redacted, rerr := maskSensitiveRectsJPEG(obs.FrameJPEG, obs.SensitiveRects)
+			if rerr != nil {
+				return domain.Rect{}, "", fmt.Errorf("skills: redact sensitive rects before VLM fallback: %w", rerr)
+			}
+			frameForVLM = redacted
+		}
+		pt, _, verr := vlm.Resolve(ctx, anc.VLM.VisualDesc, frameForVLM)
 		if verr == nil && pt.Valid() {
 			if _, hitErr := grounding.HitTest(pt, obs.Elements); hitErr != nil {
 				return domain.Rect{}, "", hitErr
@@ -375,6 +387,43 @@ func ResolveStepAnchor(
 	}
 
 	return domain.Rect{}, "", grounding.ErrNoGroundingSource
+}
+
+// maskSensitiveRectsJPEG irreversibly paints opaque black (#000000) masks over every sensitive
+// rectangle in rawJPEG before a full-frame VLM grounding request is ever dispatched (Codex B1).
+func maskSensitiveRectsJPEG(rawJPEG []byte, sensitiveRects []domain.Rect) ([]byte, error) {
+	if len(sensitiveRects) == 0 {
+		return rawJPEG, nil
+	}
+	if len(rawJPEG) == 0 {
+		return nil, errors.New("empty JPEG frame")
+	}
+	src, err := jpeg.Decode(bytes.NewReader(rawJPEG))
+	if err != nil {
+		return nil, fmt.Errorf("decode JPEG: %w", err)
+	}
+	bounds := src.Bounds()
+	rgba := image.NewRGBA(bounds)
+	draw.Draw(rgba, bounds, src, bounds.Min, draw.Src)
+	mask := image.NewUniform(color.RGBA{R: 0, G: 0, B: 0, A: 255})
+	for _, r := range sensitiveRects {
+		if !r.Valid() {
+			continue
+		}
+		x0 := int(math.Floor(r.X))
+		y0 := int(math.Floor(r.Y))
+		x1 := int(math.Ceil(r.X + r.Width))
+		y1 := int(math.Ceil(r.Y + r.Height))
+		rect := image.Rect(x0, y0, x1, y1).Intersect(bounds)
+		if !rect.Empty() {
+			draw.Draw(rgba, rect, mask, image.Point{}, draw.Src)
+		}
+	}
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, rgba, &jpeg.Options{Quality: 85}); err != nil {
+		return nil, fmt.Errorf("encode redacted JPEG: %w", err)
+	}
+	return out.Bytes(), nil
 }
 
 // BuildVisualCue compiles a SkillStep's VisualCue into validated read-only dsl.AnnotationCommands,
