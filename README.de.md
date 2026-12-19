@@ -24,11 +24,13 @@
 <p>
   <a href="#auf-der-suche-nach-einer-open-source-skydive-alternative">Skydive-Vergleich</a> ·
   <a href="#produkt-screenshots">Screenshots</a> ·
-  <a href="#neu-in-v053">Neu in v0.5.3</a> ·
+  <a href="#neu-in-v060">Neu in v0.6.0</a> ·
+  <a href="https://dive.makeup/de/skills">Skills-Katalog</a> ·
   <a href="#downloads--plattformunterstützung">Downloads</a> ·
   <a href="#schnellstart">Schnellstart</a> ·
   <a href="#architektur--mehrprozess-isolation">Architektur</a> ·
   <a href="#qa-fuzzing--echte-os-e2e-tests">QA &amp; Verifikation</a> ·
+  <a href="#roadmap">Roadmap</a> ·
   <a href="#architekturentscheidungen--compliance">Compliance</a>
 </p>
 
@@ -40,12 +42,13 @@
 
 Wenn Sie den Live-Bildschirm-Annotations- und Sprach-Workflow von **OpenAI Skydive** schätzen, aber **Windows 10/11- &amp; Linux-Unterstützung**, **macOS 14+-Kompatibilität**, **vollständige Open-Source-Prüfbarkeit** oder **BYOK (eigene API-Keys) &amp; lokale 0-€-Modelle** benötigen, wurde **Dive Makeup** sauber von Grund auf genau dafür entwickelt:
 
-| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.5.3 (Open-Source-Alternative) |
+| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.6.0 (Open-Source-Alternative) |
 | :--- | :--- | :--- |
 | **Betriebssysteme** | Zum Start nur macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **Lizenz &amp; Laufzeit** | Geschlossener Client in ChatGPT | **100 % Clean-Room Apache-2.0**, reines Go + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RAM, kein Electron/WebView) |
-| **Modelle &amp; Kosten** | Gebunden an ChatGPT Pro / Business Premium | **Master-Detail-Modellstudio + integrierte lokale LLM-Engine** — Echtzeit (Qwen Omni, Gemini Live, OpenAI `gpt-realtime-2.1`, Custom), L1-Entscheidung, L2-Grounding (AX/UIA + SoM + VLM), L3-Planer, integrierter `llama-server` &amp; Gratis-Kontingent-Guide |
-| **Standardrechte** | Hochprivilegierte Desktop-Steuerung | **Standardmäßig M1 Read-Only** (keine OS-Schreibpakete gelinkt; M1.5-Schreibaktionen nur per expliziter Zustimmung; **S01–S32** Sicherheitsmatrix) |
+| **Modelle &amp; Kosten** | Gebunden an ChatGPT Pro / Business Premium | **Master-Detail-Modellstudio + 5-Backend lokale Engine** — Echtzeit (Qwen Omni, Gemini Live, OpenAI `gpt-realtime-2.1`, Doubao, Custom), L1-Entscheidung, L2-Grounding (AX/UIA + SoM + VLM), L3-Planer, Integriert / Ollama / LM Studio / Lemonade / oMLX |
+| **Desktop-Skills** | Proprietäre Workflows | **13 offizielle signierte visuelle Skills** ([`dive.makeup/de/skills`](https://dive.makeup/de/skills)) — Apache-2.0, schreibgeschützt (`guide_only` / `L0`), skriptfrei, Offline-Ed25519-Signatur, `agentskills.io` `SKILL.md`-kompatibel &amp; **Record a Skill** |
+| **Standardrechte** | Hochprivilegierte Desktop-Steuerung | **Standardmäßig M1 Read-Only** (keine OS-Schreibpakete gelinkt; M1.5-Zustimmung; Cloud-KI-Datenfreigabe-Gate; **S01–S32** Sicherheitsmatrix) |
 | **Agenten-Ökosystem** | Geschlossene Laufzeit | **MCP 2.0 (`stdio` + Loopback HTTP/SSE)** mit Observe-First-Schutz, `<15ms` Sofort-Stopp, LIFO `ActionJournal`-Undo &amp; SQLite WAL VFS |
 
 ---
@@ -127,7 +130,20 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup nativ auf macOS 14 Son
 
 ---
 
-## Neu in v0.5.3
+## Neu in v0.6.0
+
+`v0.6.0` startet das **Desktop-Skills-Ökosystem** unter **[`dive.makeup/de/skills`](https://dive.makeup/de/skills)** — **13 offizielle Apache-2.0-Pakete, schreibgeschützt (`guide_only` / `L0`) und skriptfrei** mit kryptografischer **Offline-Ed25519-Signatur**, **`agentskills.io` `SKILL.md`-Kompatibilität** und interaktivem **Record a Skill** — begleitet von **Dual-Store-Compliance &amp; kanalgetrenntem Packaging** für Mac App Store und Microsoft Store:
+
+| Säule | Funktionen in v0.6.0 |
+| :--- | :--- |
+| **Desktop-Skills-Ökosystem ([`dive.makeup/de/skills`](https://dive.makeup/de/skills))** | **13 offizielle, schreibgeschützte (`guide_only` / `L0`), skriptfreie Apache-2.0-Guides** (6 integrierte Starter-Skills + 7 Community-Katalog-Skills) für **Adobe Photoshop, Figma, Blender, DaVinci Resolve, OBS Studio, VS Code, Docker Desktop, GitHub Desktop, Proxmox VE, Cloudflare Dashboard, WordPress, Microsoft Excel und Finder / Datei-Explorer** samt **interaktivem 8-Sprachen-Webkatalog** und Detailseiten. |
+| **Offline-Ed25519-Signatur &amp; Integrität** | Jede Katalog-Veröffentlichung wird offline per **Ed25519-Signatur** (`release.json.sig`), monotonem Anti-Rollback **`release_seq`**, Widerrufsliste und **In-Memory-SHA-256-Prüfung** vor der Installation verifiziert. |
+| **`SKILL.md`, Record a Skill &amp; Schrittnavigation** | Standard-**`agentskills.io` `SKILL.md`-Kompatibilitäts-Fallback**, interaktives **Record a Skill** mit Hash-gebundener Freigabe sowie **bidirektionale Schrittnavigation (`Zurück` / `Weiter` / `Überspringen`) &amp; Dry-Run-Vorschau** in Kontrollzentrum und LiveBar. |
+| **Dual-Store-Compliance &amp; Einwilligungs-Gate** | Explizites **Einwilligungs-Gate für Drittanbieter-Cloud-KI-Datenfreigaben** mit Ein-Klick-Widerruf (lokale &amp; Sandbox-Sitzungen ausgenommen), dazu **[Datenschutzerklärung](https://dive.makeup/privacy)** (ohne Telemetrie) und **[Support-Center](https://dive.makeup/support)**. |
+| **Kanalgetrenntes Store-Packaging** | Strikt getrennte Build-Tags: **`-tags=mygo_appstore,mas`** (Mac App Store mit **0-SPI-Gate**) und **`-tags=msstore`** (Microsoft Store mit **PerMonitorV2-DPI-Manifest** &amp; **WACK 24/24**-geprüfter Pipeline). |
+
+<details>
+<summary><strong>v0.5.0 – v0.5.3 Highlights (5-Backend lokale Engine, 2×-Zoom-Grounding &amp; OS-Härtung)</strong></summary>
 
 `v0.5.3` erweitert die einheitliche lokale Engine auf **5 Backends (`Integriert | Ollama | LM Studio | AMD Lemonade | Apple oMLX`)** über Primärmodell, L1-Entscheidung, L2-Grounding, L3-Planer und Sprache (STT/TTS), ergänzt **2×-Zoom-Grounding &amp; schreibgeschütztes Classic `inspect_roi` / `inspect_region`**, härtet **OS-Sicherheit, Bildschirmsperren-Erkennung, Windows-Unicode-Pfade &amp; Home-Pfad-Schwärzung** und liefert **Qwen-Einzeltransaktions-Tool-Abgleich, Kurzaussagen-Bestätigung &amp; offizielle KV-Cache-Keys**:
 
@@ -144,6 +160,8 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup nativ auf macOS 14 Son
 | **Defense-in-Depth (S01–S32)** | Nicht umgehbare **`window_close`-Schutzgrenze**, vertrauenswürdige Hotkey-Kanonisierung, `<=150ms` Stabilitätsprüfung `VerifyTargetPatchStable` und optionale `<=24px` Maus-Mikrozitter-Totzone. |
 | **8 Sprachen nativ** | Volle Lokalisierung in 8 Sprachen inkl. Deutsch mit automatischer Systemsprachenerkennung sowie nativem `ui.ShortcutRecorder`. |
 | **Open-Source-Signaturpolitik** | Formale **[Code-Signing-Richtlinie](docs/CODE_SIGNING_POLICY.md)**; macOS-Releases sind mit Apple Developer ID signiert und beglaubigt. |
+
+</details>
 
 ---
 
@@ -197,9 +215,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.5.3 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.5.3 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.5.3 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.6.0 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.6.0 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.6.0 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -238,12 +256,27 @@ Details zur echten Desktop-Verifikation finden Sie in **[`qa/README.md`](qa/READ
 
 ---
 
+## Roadmap
+
+| Meilenstein | Status | Schwerpunkt |
+| :--- | :--- | :--- |
+| **`v0.2` – `v0.5`** | Veröffentlicht | Mehrprozess-Isolation (`ADR-0001`–`0006`), M1 Read-Only &amp; M1.5 `SafetyBroker`, 4-Stufen-Modellstudio, 5-Backend lokale Engine, Doubao/Responses, MCP 2.0, Linux M4 &amp; S01–S32 |
+| **`v0.6.0`** | **Veröffentlicht (Aktuell)** | **Desktop-Skills-Ökosystem** (`dive.makeup/de/skills`, 13 signierte visuelle Apache-2.0-Pakete, `SKILL.md`-Kompatibilität, Record a Skill) &amp; **Dual-Store-Compliance / Packaging** (Einwilligungs-Gate, MAS 0-SPI &amp; MS Store WACK 24/24) |
+| **`v0.7`** | Geplant | Visueller Tutor der nächsten Generation (`Ghost Cursor`, `Step Guide`, Vorher/Nachher-Prüfung, `Region Follow`), aufgabenbezogener verschlüsselter Speicher &amp; Orb-LiveBar |
+| **`v0.8` – `v0.9`** | Geplant | **`Dive Runtime`** Headless-Go-SDK für KI-Harnesses &amp; **`Dive Benchmark`** reproduzierbare öffentliche Evaluation |
+| **`v1.0`** | Geplant | Plattformübergreifende Zertifizierung, externes Sicherheitsaudit &amp; vollständige Store-/Paketmanager-Verteilung |
+
+---
+
 ## Architekturentscheidungen &amp; Compliance
 
 Dive Makeup ist eine **100 % Clean-Room**-Implementierung unter **Apache-2.0** ohne AGPL-, GPL-, unlizenzierte oder proprietäre Inhalte.
 
+- [Desktop-Skills-Katalog (`dive.makeup/de/skills`)](https://dive.makeup/de/skills)
+- [Datenschutzerklärung (`dive.makeup/privacy`)](https://dive.makeup/privacy)
+- [Support-Center (`dive.makeup/support`)](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass Design-Spezifikation](docs/DESIGN.md)
-- [Produkt-Roadmap](docs/ROADMAP.md)
+- [Produkt-Roadmap (`v0.6.0` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: Architektur-Baseline](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 Read-Only-Grenzen](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 Kontrollierte Ausführung &amp; SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

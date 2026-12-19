@@ -2878,6 +2878,26 @@ func renderPrivacyBudgetTab(state *SettingsState, c Copy, openURL func(string)) 
 		})
 	})
 
+	// Budget Guardrails Card (kept near the top so numeric budget inputs remain immediately
+	// reachable without scrolling across macOS, Windows, and Linux font metrics).
+	ui.Text(c.SettingsBudgetSec).Style(styleSectionTitle)
+	ui.Column().Style(styleCard).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.Gap(6)).Children(func() {
+				ui.Text(c.SettingsBudgetMin).Style(styleBodySub)
+				ui.TextInput(state.MaxSessionMin).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsBudgetMin)
+			})
+			ui.Column().Style(s.Grow(1), s.Gap(6)).Children(func() {
+				ui.Text(c.SettingsBudgetSoft).Style(styleBodySub)
+				ui.TextInput(state.SoftCostUSD).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsBudgetSoft)
+			})
+			ui.Column().Style(s.Grow(1), s.Gap(6)).Children(func() {
+				ui.Text(c.SettingsBudgetHard).Style(styleBodySub)
+				ui.TextInput(state.HardCostUSD).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsBudgetHard)
+			})
+		})
+	})
+
 	// Third-Party Cloud AI Data Sharing Consents & One-Click Revocation Card (Apple 5.1.2(i) & MS Store 10.5)
 	ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
@@ -2936,25 +2956,6 @@ func renderPrivacyBudgetTab(state *SettingsState, c Copy, openURL func(string)) 
 					ui.Text(msg).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokStatusOKFg))
 				}
 			}
-		})
-	})
-
-	// Budget Guardrails Card
-	ui.Text(c.SettingsBudgetSec).Style(styleSectionTitle)
-	ui.Column().Style(styleCard).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.Gap(6)).Children(func() {
-				ui.Text(c.SettingsBudgetMin).Style(styleBodySub)
-				ui.TextInput(state.MaxSessionMin).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsBudgetMin)
-			})
-			ui.Column().Style(s.Grow(1), s.Gap(6)).Children(func() {
-				ui.Text(c.SettingsBudgetSoft).Style(styleBodySub)
-				ui.TextInput(state.SoftCostUSD).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsBudgetSoft)
-			})
-			ui.Column().Style(s.Grow(1), s.Gap(6)).Children(func() {
-				ui.Text(c.SettingsBudgetHard).Style(styleBodySub)
-				ui.TextInput(state.HardCostUSD).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsBudgetHard)
-			})
 		})
 	})
 }

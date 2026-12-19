@@ -24,11 +24,13 @@
 <p>
   <a href="#为什么选择-dive-makeup-作为-skydive-开源替代">Skydive 替代对比</a> ·
   <a href="#产品真实截图">产品截图</a> ·
-  <a href="#v053-核心升级">v0.5.3 升级亮点</a> ·
+  <a href="#v060-核心升级">v0.6.0 升级亮点</a> ·
+  <a href="https://dive.makeup/zh/skills">技能商店</a> ·
   <a href="#下载与平台支持">下载安装</a> ·
   <a href="#快速上手">快速上手</a> ·
   <a href="#多进程纵深隔离架构">架构与安全</a> ·
   <a href="#质量保障模糊测试与真机-e2e">质量与验证</a> ·
+  <a href="#路线图">路线图</a> ·
   <a href="#架构决策与合规文档">合规文档</a>
 </p>
 
@@ -40,12 +42,13 @@
 
 如果您喜欢 **OpenAI Skydive** 的实时屏幕画圈指引与语音桌面协作体验，但希望在 **Windows 10/11**、**macOS 14+** 与 **Linux** 上开箱使用，或者需要 **完全开源可审计**、**自带 API Key（BYOK）自由选模型** 与 **$0 本地教学引导**，**Dive Makeup** 正是为此洁净室从零打造的 **Skydive 开源替代方案**：
 
-| 对比维度 | OpenAI Skydive（闭源商业版） | Dive Makeup v0.5.3（开源跨平台替代方案） |
+| 对比维度 | OpenAI Skydive（闭源商业版） | Dive Makeup v0.6.0（开源跨平台替代方案） |
 | :--- | :--- | :--- |
 | **系统支持** | 首发仅限 macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **开源与架构** | ChatGPT 内嵌闭源客户端 | **100% 洁净室 Apache-2.0** 纯 Go + MyGo `v1.0.0-beta.14` 原生 GPU（约 30 MB 内存，零 Electron / WebView） |
-| **模型与费用** | 绑定 ChatGPT Pro / Business Premium | **四层 BYOK 模型中心 + 实时能力目录** — 实时多模态（通义千问 / Gemini Live / OpenAI `gpt-realtime-2.1` / 自定义）、L1 决策（本地规则 / Gemini Decision 2 / Cloudflare Clef / OpenAI `gpt-6-luna` / TypeSafe Jev / Flash）、L2 定位（`ParentTitle > Name` AX/UIA + SoM + VLM）、L3 通用规划 + 独立 STT/TTS 与 CLI 桥接 |
-| **默认权限边界** | 默认高权限桌面控制 | **M1 默认只读教学**（编译期零写入依赖，显式二次确认后按需开启 M1.5，完整 **S01–S32** 安全对抗矩阵含 `window_close` 硬下限） |
+| **模型与费用** | 绑定 ChatGPT Pro / Business Premium | **四层 BYOK 模型中心 + 5 后端本地引擎** — 实时多模态（通义千问 / Gemini Live / OpenAI `gpt-realtime-2.1` / 豆包 / 自定义）、L1 决策、L2 定位（`ParentTitle > Name` AX/UIA + SoM + VLM）、L3 规划，以及内置 / Ollama / LM Studio / Lemonade / oMLX |
+| **桌面技能生态** | 封闭工作流 | **13 套官方签名视觉技能**（[`dive.makeup/zh/skills`](https://dive.makeup/zh/skills)）— Apache-2.0、只读（`guide_only` / `L0`）、零脚本，支持离线 Ed25519 验签、`agentskills.io` `SKILL.md` 兼容与 **录制技能** |
+| **默认权限边界** | 默认高权限桌面控制 | **M1 默认只读教学**（编译期零写入依赖，显式二次确认开启 M1.5，第三方云端 AI 数据共享同意门禁，完整 **S01–S32** 安全矩阵） |
 | **开放 Agent 生态** | 封闭运行时 | **MCP 2.0（`stdio` + 本地回环 HTTP/SSE）**，支持先观察后行动守卫、`<15ms` 抢占急停、LIFO 撤销栈与 SQLite WAL VFS |
 
 ---
@@ -127,7 +130,20 @@
 
 ---
 
-## v0.5.3 核心升级
+## v0.6.0 核心升级
+
+`v0.6.0` 正式发布 **桌面技能生态（Desktop Skills）** 与 **[`dive.makeup/zh/skills`](https://dive.makeup/zh/skills)** 在线目录 —— 提供 **13 套官方 Apache-2.0、只读（`guide_only` / `L0`）、零脚本视觉指引技能包**，配备离线 **Ed25519 密码学签名验证**、**`agentskills.io` `SKILL.md` 兼容** 与交互式 **录制技能（Record a Skill）**，并完成面向 Mac App Store 与 Microsoft Store 的 **双商店合规与通道隔离打包就绪**：
+
+| 能力支柱 | v0.6.0 已落地能力 |
+| :--- | :--- |
+| **桌面技能生态（[`dive.makeup/zh/skills`](https://dive.makeup/zh/skills)）** | **13 套官方 Apache-2.0、只读（`guide_only` / `L0`）、零脚本视觉指引技能包**：包含 6 套内置 Starter 技能与 7 套社区目录技能，覆盖 **Adobe Photoshop、Figma、Blender、DaVinci Resolve、OBS Studio、VS Code、Docker Desktop、GitHub Desktop、Proxmox VE、Cloudflare Dashboard、WordPress、Microsoft Excel 与 Finder / 文件资源管理器**；配套完整 **8 语种交互式 Web 技能目录**与独立详情页。 |
+| **离线 Ed25519 签名与防回滚校验** | 每次目录发布均采用离线 **Ed25519 密码学签名**（`release.json.sig`）、单调防回滚 **`release_seq`**、吊销列表校验，并在安装前执行 **内存级 SHA-256 校验**，确保未签名或被篡改的技能包无法落盘。 |
+| **`SKILL.md` 兼容、录制技能与双向步进** | 原生支持标准 **`agentskills.io` `SKILL.md` 兼容回退**、带哈希绑定审批的交互式 **录制技能（Record a Skill）** 草稿捕获，以及控制中心与 LiveBar 中的 **双向步骤导航（上一步 / 下一步 / 跳过）与 Dry-Run 演练预览**。 |
+| **双商店合规与云端 AI 同意门禁** | 新增显式 **第三方云端 AI 数据共享同意门禁**（支持一键撤销；本地推理与离线沙盒豁免），并发布零遥测 **[隐私政策](https://dive.makeup/privacy)** 与 **[支持中心](https://dive.makeup/support)**。 |
+| **通道隔离商店打包管线** | 严格隔离双商店构建标签：**`-tags=mygo_appstore,mas`**（Mac App Store，通过 **0-SPI 门禁**）与 **`-tags=msstore`**（Microsoft Store，内置 **PerMonitorV2 DPI 清单** 并通过 **WACK 24/24** 打包校验流水线）。 |
+
+<details>
+<summary><strong>v0.5.0 – v0.5.3 里程碑回顾（5 后端本地引擎、2× 缩放定位与 OS 安全加固）</strong></summary>
 
 `v0.5.3` 将统一本地引擎扩展为 **5 后端（`内置引擎 | Ollama | LM Studio | AMD Lemonade | Apple oMLX`）** 并贯通主交互、决策 L1、定位 L2、规划 L3 与独立语音 STT/TTS，新增 **2× 局部缩放定位与 Classic 只读 `inspect_roi` / `inspect_region`**，全面硬化 **OS 安全、锁屏检测、Windows Unicode 路径与家目录路径脱敏**，并落地 **Qwen 单事务工具对账、短语音防误触发确认与官方 Host KV 缓存键**：
 
@@ -140,6 +156,8 @@
 | **纯 Go Voice UX 全双工引擎** | 统一 `MicArbiter` / `MicLease` 与生产态 Hands-Free 连续采集；两级空闲省 Token（**60s 软休眠 + 400ms Pre-roll 环形预缓冲**零重复零丢首字本地唤醒、**10 分钟硬超时自动断开**）；解码器读出驱动的 `PlaybackReference` + 可选实验性 `CorrelatedEchoFilter`；按真实能力分层的四态 `TurnJudge`；零自由文本纯枚举 `SessionLedger` + `PoliteScheduler`；以及零联网离线评测 `dive-launcher --replay-turns`。 |
 | **双栏大师工作室与内嵌本地大模型** | 左栏按角色分组 + 必填/可选徽章，支持全角色草稿态可取消一键连通性测试、920×640 紧凑预设折叠、内嵌 `llama-server` 本地 GGUF 引擎（Thin / Bundled 双包发布）、macOS 默认可截屏与 Windows 原生图标，并提供完整 8 语种软件界面与多语言 README。 |
 | **系统焦点、音频与诊断全面加固** | Broker 审批后 `<=400ms` 有界焦点恢复等待、Broker 权威注入 `TargetPID` 与 macOS/Windows `ActionFocusWindow` 精确句柄/PID 校验、WASAPI 蓝牙麦克风瞬态自动重连、LiveBar `WorkArea` 安全区停靠持久化、Qwen `response.done` 工具缓冲、Gemini `inputTranscription`、全屏语义 vs 光标指代区分与零剪贴板脱敏诊断报告原子 `0600` 导出。 |
+
+</details>
 
 <details>
 <summary><strong>v0.4.1 – v0.4.2 里程碑回顾（Glacier Silk 视觉、S01–S32 安全与签名）</strong></summary>
@@ -235,9 +253,9 @@ go build -o bin/ ./cmd/...
 ./scripts/check_third_party_licenses.sh
 
 # 本地构建可复现桌面安装包
-VERSION=0.5.3 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.5.3 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.5.3 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.6.0 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.6.0 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.6.0 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -283,12 +301,27 @@ make visual-offline
 
 ---
 
+## 路线图
+
+| 里程碑 | 状态 | 核心目标 |
+| :--- | :--- | :--- |
+| **`v0.2` – `v0.5`** | 已发布 | 多进程隔离（`ADR-0001`–`0006`）、M1 只读教学与 M1.5 `SafetyBroker`、四层模型中心、5 后端本地引擎、豆包/Responses、MCP 2.0、Linux M4 与 S01–S32 安全矩阵 |
+| **`v0.6.0`** | **已发布（当前版本）** | **桌面技能生态**（`dive.makeup/zh/skills`，13 套签名 Apache-2.0 视觉技能、`SKILL.md` 兼容、录制技能）与 **双商店合规打包**（云端 AI 同意门禁、MAS 0-SPI 与 Microsoft Store WACK 24/24） |
+| **`v0.7`** | 规划中 | 下一代视觉教学（`Ghost Cursor`、`Step Guide`、操作前后核验、`Region Follow`）、任务级加密上下文记忆与紧凑悬浮球 LiveBar |
+| **`v0.8` – `v0.9`** | 规划中 | **`Dive Runtime`** 无头 Go SDK（面向各类 AI Harness）与 **`Dive Benchmark`** 可复现公开评测基准 |
+| **`v1.0`** | 规划中 | 全平台稳定性认证、第三方安全审计与全渠道商店/包管理器分发 |
+
+---
+
 ## 架构决策与合规文档
 
 Dive Makeup 为 **100% 洁净室（Clean-Room）** Apache-2.0 开源实现，不含任何 AGPL、GPL、未授权或闭源商业代码及素材。
 
+- [桌面技能目录（`dive.makeup/zh/skills`）](https://dive.makeup/zh/skills)
+- [隐私政策（`dive.makeup/privacy`）](https://dive.makeup/privacy)
+- [支持中心（`dive.makeup/support`）](https://dive.makeup/support)
 - [Glacier 陶瓷与液态玻璃界面设计规范](docs/DESIGN.md)
-- [产品演进路线图 Roadmap（`v0.2.5` – `v0.4.0`）](docs/ROADMAP.md)
+- [产品演进路线图 Roadmap（`v0.6.0` – `v1.0`）](docs/ROADMAP.md)
 - [ADR-0001：架构基线](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002：M1 只读隔离边界](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003：M1.5 受控执行与 SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

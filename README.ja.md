@@ -24,11 +24,13 @@
 <p>
   <a href="#オープンソースの-skydive-代替をお探しですか">Skydive 比較</a> ·
   <a href="#スクリーンショット">スクリーンショット</a> ·
-  <a href="#v053-の主な新機能">v0.5.3 新機能</a> ·
+  <a href="#v060-の主な新機能">v0.6.0 新機能</a> ·
+  <a href="https://dive.makeup/ja/skills">スキルカタログ</a> ·
   <a href="#ダウンロードと対応プラットフォーム">ダウンロード</a> ·
   <a href="#クイックスタート">クイックスタート</a> ·
   <a href="#マルチプロセス多層隔離アーキテクチャ">アーキテクチャ</a> ·
   <a href="#qaファジング実機-e2e">QA・検証</a> ·
+  <a href="#ロードマップ">ロードマップ</a> ·
   <a href="#設計記録とコンプライアンス">コンプライアンス</a>
 </p>
 
@@ -40,12 +42,13 @@
 
 **OpenAI Skydive** が切り開いたリアルタイム画面注釈と音声デスクトップ案内ワークフローが気に入っているものの、**Windows 10/11 や Linux 対応**、**macOS 14+ 互換性**、**完全なオープンソース監査性**、あるいは **BYOK（自分の API キー持ち込み）や内蔵ローカルモデルによる $0 指導** を求める方のために、**Dive Makeup** はゼロからクリーンルーム設計で開発されました。
 
-| 比較項目 | OpenAI Skydive（プロプライエタリ） | Dive Makeup v0.5.3（オープンソース代替） |
+| 比較項目 | OpenAI Skydive（プロプライエタリ） | Dive Makeup v0.6.0（オープンソース代替） |
 | :--- | :--- | :--- |
 | **対応 OS** | ローンチ時は macOS 26+ 限定 | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **ライセンス・基盤** | ChatGPT 付属のクローズドクライアント | **100% クリーンルーム Apache-2.0** 純 Go + MyGo `v1.0.0-beta.14` ネイティブ GPU（約 30 MB RSS、Electron/WebView 不使用） |
-| **モデルとコスト** | ChatGPT Pro / Business Premium 固定 | **2 ペイン Master-Detail モデルスタジオ + 内蔵ローカル LLM** — リアルタイム（Qwen Omni / Gemini Live / OpenAI `gpt-realtime-2.1` / Custom）、L1 判断、L2 視覚グラウンディング（AX/UIA + SoM + VLM）、L3 プランナー、内蔵 `llama-server`・無料枠ガイド |
-| **デフォルト権限** | 高権限デスクトップ操作 | **M1 デフォルト読み取り専用**（OS 書き込み依存ゼロでコンパイル、M1.5 書き込みは明示承認制、**S01–S32** 敵対的セキュリティマトリクス） |
+| **モデルとコスト** | ChatGPT Pro / Business Premium 固定 | **2 ペイン Master-Detail モデルスタジオ + 5 バックエンドローカルエンジン** — リアルタイム（Qwen Omni / Gemini Live / OpenAI `gpt-realtime-2.1` / Doubao / Custom）、L1 判断、L2 グラウンディング（AX/UIA + SoM + VLM）、L3 プランナー、内蔵 / Ollama / LM Studio / Lemonade / oMLX |
+| **デスクトップスキル** | クローズドワークフロー | **13 種の公式署名済み視覚スキル**（[`dive.makeup/ja/skills`](https://dive.makeup/ja/skills)）— Apache-2.0、読み取り専用（`guide_only` / `L0`）、スクリプトゼロ、オフライン Ed25519 署名検証・`agentskills.io` `SKILL.md` 互換・**Record a Skill** |
+| **デフォルト権限** | 高権限デスクトップ操作 | **M1 デフォルト読み取り専用**（OS 書き込み依存ゼロ、M1.5 書き込みは明示承認制、クラウド AI データ共有同意ゲート、**S01–S32** セキュリティマトリクス） |
 | **エージェント連携** | クローズドランタイム | **MCP 2.0（`stdio` + ローカル HTTP/SSE）**、Observe-First ガード、`<15ms` 割り込み停止、LIFO `ActionJournal` 取り消し、SQLite WAL VFS |
 
 ---
@@ -127,7 +130,20 @@
 
 ---
 
-## v0.5.3 の主な新機能
+## v0.6.0 の主な新機能
+
+`v0.6.0` では **デスクトップスキルエコシステム** を **[`dive.makeup/ja/skills`](https://dive.makeup/ja/skills)** で公開 —— **13 種の公式 Apache-2.0・読み取り専用（`guide_only` / `L0`）・スクリプトゼロの視覚ガイドパック** にオフライン **Ed25519 暗号署名検証**、**`agentskills.io` `SKILL.md` 互換**、対話型 **Record a Skill** を備え、さらに Mac App Store / Microsoft Store 向けの **デュアルストア準拠とチャネル分離パッケージング** を完了しました：
+
+| 柱 | v0.6.0 の実装内容 |
+| :--- | :--- |
+| **デスクトップスキル（[`dive.makeup/ja/skills`](https://dive.makeup/ja/skills)）** | **13 種の公式 Apache-2.0・読み取り専用（`guide_only` / `L0`）・スクリプトゼロの視覚ガイドパック**（内蔵 Starter 6 種＋コミュニティカタログ 7 種）。**Adobe Photoshop、Figma、Blender、DaVinci Resolve、OBS Studio、VS Code、Docker Desktop、GitHub Desktop、Proxmox VE、Cloudflare Dashboard、WordPress、Microsoft Excel、Finder / エクスプローラー** に対応し、専用詳細ページ付きの **8 言語対話型 Web カタログ** を提供。 |
+| **オフライン Ed25519 署名と改ざん防止** | 各リリースをオフライン **Ed25519 暗号署名**（`release.json.sig`）、単調増加のアンチロールバック **`release_seq`**、失効リスト、およびインストール前の **メモリ内 SHA-256 検証** で保護し、未署名・改ざんパックのディスク保存を遮断。 |
+| **`SKILL.md` 互換・Record a Skill・双方向ナビ** | 標準 **`agentskills.io` `SKILL.md` 互換フォールバック**、ハッシュ紐付け承認付きの対話型 **Record a Skill** ドラフト記録、およびコントロールセンターと LiveBar での **双方向ステップ移動（前へ / 次へ / スキップ）＋ Dry-Run プレビュー** を実装。 |
+| **デュアルストア準拠と同意ゲート** | 明示的な **サードパーティ製クラウド AI データ共有同意ゲート**（ワンクリック撤回対応；ローカル・サンドボックスは対象外）を追加し、ゼロテレメトリの **[プライバシーポリシー](https://dive.makeup/privacy)** と **[サポートセンター](https://dive.makeup/support)** を公開。 |
+| **チャネル分離ストアパッケージング** | ビルドタグを厳密分離：**`-tags=mygo_appstore,mas`**（Mac App Store・**0-SPI ゲート**）および **`-tags=msstore`**（Microsoft Store・**PerMonitorV2 DPI マニフェスト**＋ **WACK 24/24** 検証済みパイプライン）。 |
+
+<details>
+<summary><strong>v0.5.0 – v0.5.3 の主な機能（5 バックエンドローカルエンジン・2× ズーム位置特定・OS 安全強化）</strong></summary>
 
 `v0.5.3` では統一ローカルエンジンを **5 バックエンド（`内蔵 | Ollama | LM Studio | AMD Lemonade | Apple oMLX`）** へ拡張し、メインモデル・L1 判断・L2 視覚グラウンディング・L3 プランナー・独立 STT/TTS を一貫接続。さらに **2× ズームグラウンディングと読み取り専用 Classic `inspect_roi` / `inspect_region`**、**OS セキュリティ・ロック画面検出・Windows Unicode パス／ホームパス匿名化**、**Qwen 単一トランザクションツール照合・短音声誤爆防止確認・公式ホスト KV キャッシュキー** を実装しました：
 
@@ -144,6 +160,8 @@
 | **多層防御セキュリティ (S01–S32)** | バイパス不能な **`window_close` ハードフロア**、信頼境界でのホットキー正規化、`<=150ms` 安定性検証 `VerifyTargetPatchStable`、任意の `<=24px` マウス微揺れデッドゾーンを標準装備。 |
 | **8 言語ネイティブ UI** | 日本語を含む 8 言語に対応し OS 言語に自動追従。ネイティブ `ui.ShortcutRecorder` とオプトイン型の更新確認も内蔵。 |
 | **オープンソース署名ポリシー** | **[コード署名ポリシー（CODE_SIGNING_POLICY.md）](docs/CODE_SIGNING_POLICY.md)** を公開。macOS リリースでは Apple Developer ID 署名と公証を自動適用。 |
+
+</details>
 
 ---
 
@@ -207,9 +225,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.5.3 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.5.3 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.5.3 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.6.0 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.6.0 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.6.0 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -248,12 +266,27 @@ make visual-offline
 
 ---
 
+## ロードマップ
+
+| マイルストーン | ステータス | 内容 |
+| :--- | :--- | :--- |
+| **`v0.2` – `v0.5`** | 提供済み | マルチプロセス隔離（`ADR-0001`–`0006`）、M1 読み取り専用＆M1.5 `SafetyBroker`、4 層モデルスタジオ、5 バックエンドローカルエンジン、Doubao/Responses、MCP 2.0、Linux M4、S01–S32 防御 |
+| **`v0.6.0`** | **提供済み（最新）** | **デスクトップスキルエコシステム**（`dive.makeup/ja/skills`、13 種の署名済み視覚パック、`SKILL.md` 互換、Record a Skill）＆ **デュアルストア準拠／パッケージング**（同意ゲート・MAS 0-SPI・MS Store WACK 24/24） |
+| **`v0.7`** | 計画中 | 次世代視覚チューター（`Ghost Cursor`・`Step Guide`・前後検証・`Region Follow`）、タスク単位暗号化メモリ＆コンパクト Orb LiveBar |
+| **`v0.8` – `v0.9`** | 計画中 | **`Dive Runtime`** ヘッドレス Go SDK＆ **`Dive Benchmark`** 再現可能な公開評価ベンチマーク |
+| **`v1.0`** | 計画中 | クロスプラットフォーム安定版認定、第三者セキュリティ監査＆各ストア・パッケージマネージャー配信 |
+
+---
+
 ## 設計記録とコンプライアンス
 
 Dive Makeup は AGPL・GPL・未許諾・プロプライエタリコードを一切含まない **100% クリーンルーム Apache-2.0** 実装です。
 
+- [デスクトップスキルカタログ（`dive.makeup/ja/skills`）](https://dive.makeup/ja/skills)
+- [プライバシーポリシー（`dive.makeup/privacy`）](https://dive.makeup/privacy)
+- [サポートセンター（`dive.makeup/support`）](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass デザイン仕様](docs/DESIGN.md)
-- [プロダクトロードマップ](docs/ROADMAP.md)
+- [プロダクトロードマップ（`v0.6.0` – `v1.0`）](docs/ROADMAP.md)
 - [ADR-0001: アーキテクチャベースライン](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 読み取り専用境界](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 制御実行と SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

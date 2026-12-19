@@ -24,11 +24,13 @@
 <p>
   <a href="#為什麼選擇-dive-makeup-作為-skydive-開源替代">Skydive 替代對比</a> ·
   <a href="#產品真實截圖">產品截圖</a> ·
-  <a href="#v053-核心升級">v0.5.3 升級亮點</a> ·
+  <a href="#v060-核心升級">v0.6.0 升級亮點</a> ·
+  <a href="https://dive.makeup/zh-tw/skills">技能目錄</a> ·
   <a href="#下載與平台支援">下載安裝</a> ·
   <a href="#快速上手">快速上手</a> ·
   <a href="#多程序縱深隔離架構">架構與安全</a> ·
   <a href="#品質保證模糊測試與實機-e2e">品質與驗證</a> ·
+  <a href="#路線圖">路線圖</a> ·
   <a href="#架構決策與合規文件">合規文件</a>
 </p>
 
@@ -40,12 +42,13 @@
 
 如果您喜歡 **OpenAI Skydive** 的即時螢幕畫圈指引與語音桌面協作體驗，但希望在 **Windows 10/11**、**macOS 14+** 與 **Linux** 上開箱即用，或需要 **完全開源可稽核**、**自帶 API Key（BYOK）自由選模型** 與 **$0 內嵌本地模型教學**，**Dive Makeup** 正是為此潔淨室從零打造的 **Skydive 開源替代方案**：
 
-| 對比維度 | OpenAI Skydive（閉源商業版） | Dive Makeup v0.5.3（開源跨平台替代方案） |
+| 對比維度 | OpenAI Skydive（閉源商業版） | Dive Makeup v0.6.0（開源跨平台替代方案） |
 | :--- | :--- | :--- |
 | **系統支援** | 首發僅限 macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **開源與架構** | ChatGPT 內嵌閉源用戶端 | **100% 潔淨室 Apache-2.0** 純 Go + MyGo `v1.0.0-beta.14` 原生 GPU（約 30 MB 記憶體，零 Electron / WebView） |
-| **模型與費用** | 綁定 ChatGPT Pro / Business Premium | **雙欄大師模型中心 + 內嵌本地引擎** — 即時多模態（通義千問 / Gemini Live / OpenAI `gpt-realtime-2.1` / 自訂）、L1 決策、L2 視覺定位（AX/UIA + SoM + VLM）、L3 規劃 + 內建 `llama-server` 本地模型與免費額度指南 |
-| **預設權限邊界** | 預設高權限桌面控制 | **M1 預設唯讀教學**（編譯期零寫入依賴，顯式二次確認後按需開啟 M1.5，完整 **S01–S32** 安全對抗矩陣含 `window_close` 硬下限） |
+| **模型與費用** | 綁定 ChatGPT Pro / Business Premium | **雙欄大師模型中心 + 5 後端本地引擎** — 即時多模態（通義千問 / Gemini Live / OpenAI `gpt-realtime-2.1` / 豆包 / 自訂）、L1 決策、L2 視覺定位（AX/UIA + SoM + VLM）、L3 規劃，以及內建 / Ollama / LM Studio / Lemonade / oMLX |
+| **桌面技能生態** | 封閉工作流程 | **13 套官方簽章視覺技能**（[`dive.makeup/zh-tw/skills`](https://dive.makeup/zh-tw/skills)）— Apache-2.0、唯讀（`guide_only` / `L0`）、零腳本，支援離線 Ed25519 驗簽、`agentskills.io` `SKILL.md` 相容與 **錄製技能** |
+| **預設權限邊界** | 預設高權限桌面控制 | **M1 預設唯讀教學**（編譯期零寫入依賴，顯式二次確認開啟 M1.5，第三方雲端 AI 資料共用同意門禁，完整 **S01–S32** 安全矩陣） |
 | **開放 Agent 生態** | 封閉執行期 | **MCP 2.0（`stdio` + 本地回環 HTTP/SSE）**，支援先觀察後行動守衛、`<15ms` 搶占急停、LIFO 復原堆疊與 SQLite WAL VFS |
 
 ---
@@ -127,7 +130,20 @@
 
 ---
 
-## v0.5.3 核心升級
+## v0.6.0 核心升級
+
+`v0.6.0` 正式推出 **桌面技能生態（Desktop Skills）** 與 **[`dive.makeup/zh-tw/skills`](https://dive.makeup/zh-tw/skills)** 線上目錄 —— 提供 **13 套官方 Apache-2.0、唯讀（`guide_only` / `L0`）、零腳本視覺指引技能包**，配備離線 **Ed25519 密碼學簽章驗證**、**`agentskills.io` `SKILL.md` 相容** 與互動式 **錄製技能（Record a Skill）**，並完成面向 Mac App Store 與 Microsoft Store 的 **雙商店合規與通道隔離打包就緒**：
+
+| 能力支柱 | v0.6.0 已落地能力 |
+| :--- | :--- |
+| **桌面技能生態（[`dive.makeup/zh-tw/skills`](https://dive.makeup/zh-tw/skills)）** | **13 套官方 Apache-2.0、唯讀（`guide_only` / `L0`）、零腳本視覺指引技能包**：包含 6 套內建 Starter 技能與 7 套社群目錄技能，涵蓋 **Adobe Photoshop、Figma、Blender、DaVinci Resolve、OBS Studio、VS Code、Docker Desktop、GitHub Desktop、Proxmox VE、Cloudflare Dashboard、WordPress、Microsoft Excel 與 Finder / 檔案總管**；配套完整 **8 語系互動式 Web 技能目錄**與獨立詳情頁。 |
+| **離線 Ed25519 簽章與防回滾校驗** | 每次目錄發佈皆採用離線 **Ed25519 密碼學簽章**（`release.json.sig`）、單調防回滾 **`release_seq`**、撤銷清單校驗，並於安裝前執行 **記憶體內 SHA-256 驗證**，杜絕未簽章或遭竄改的技能包寫入磁碟。 |
+| **`SKILL.md` 相容、錄製技能與雙向步進** | 原生支援標準 **`agentskills.io` `SKILL.md` 相容回退**、雜湊綁定審批的互動式 **錄製技能（Record a Skill）** 草稿擷取，以及控制中心與 LiveBar 中的 **雙向步驟導覽（上一步 / 下一步 / 略過）與 Dry-Run 預覽**。 |
+| **雙商店合規與雲端 AI 同意門禁** | 新增顯式 **第三方雲端 AI 資料共用同意門禁**（支援一鍵撤銷；本地推論與離線沙盒豁免），並發佈零遙測 **[隱私政策](https://dive.makeup/privacy)** 與 **[支援中心](https://dive.makeup/support)**。 |
+| **通道隔離商店打包管線** | 嚴格隔離雙商店建置標籤：**`-tags=mygo_appstore,mas`**（Mac App Store，通過 **0-SPI 門禁**）與 **`-tags=msstore`**（Microsoft Store，內建 **PerMonitorV2 DPI 清單** 並通過 **WACK 24/24** 驗證管線）。 |
+
+<details>
+<summary><strong>v0.5.0 – v0.5.3 里程碑回顧（5 後端本地引擎、2× 縮放定位與 OS 安全強化）</strong></summary>
 
 `v0.5.3` 將統一本地引擎擴充為 **5 後端（`內建引擎 | Ollama | LM Studio | AMD Lemonade | Apple oMLX`）** 並貫通主互動、決策 L1、定位 L2、規劃 L3 與獨立語音 STT/TTS，新增 **2× 局部縮放定位與 Classic 唯讀 `inspect_roi` / `inspect_region`**、全面強化 **OS 安全、鎖定畫面偵測、Windows Unicode 路徑與家目錄脫敏**，並落地 **Qwen 單事務工具對帳、短語音防誤觸發確認與官方 Host KV 快取鍵**：
 
@@ -144,6 +160,8 @@
 | **縱深安全體系（S01–S32）** | 不可繞過的 **`window_close` 硬下限**、Broker 單一可信邊界熱鍵正規化、`<=150ms` 有界落穩校驗 `VerifyTargetPatchStable`，以及可選 `<=24px` 溫和滑鼠微抖動死區。 |
 | **原生多語系與互動控制** | 完整支援 8 種介面語言（簡體中文 / English / 繁體中文 / 日本語 / 한국어 / Deutsch / Español / Français）並預設跟隨系統語言；內建原生 `ui.ShortcutRecorder` 快捷鍵錄製與純按需檢查更新。 |
 | **開源程式碼簽章合規政策** | 正式發佈 **[程式碼簽章政策（CODE_SIGNING_POLICY.md）](docs/CODE_SIGNING_POLICY.md)**，macOS 正式版啟用 Apple Developer ID 簽章與官方公證。 |
+
+</details>
 
 ---
 
@@ -212,9 +230,9 @@ go build -o bin/ ./cmd/...
 ./scripts/check_third_party_licenses.sh
 
 # 本地建置可重現桌面安裝包
-VERSION=0.5.3 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.5.3 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.5.3 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.6.0 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.6.0 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.6.0 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -255,12 +273,27 @@ make visual-offline
 
 ---
 
+## 路線圖
+
+| 里程碑 | 狀態 | 核心目標 |
+| :--- | :--- | :--- |
+| **`v0.2` – `v0.5`** | 已發佈 | 多程序隔離（`ADR-0001`–`0006`）、M1 唯讀教學與 M1.5 `SafetyBroker`、四層模型中心、5 後端本地引擎、豆包/Responses、MCP 2.0、Linux M4 與 S01–S32 安全矩陣 |
+| **`v0.6.0`** | **已發佈（目前版本）** | **桌面技能生態**（`dive.makeup/zh-tw/skills`，13 套簽章 Apache-2.0 視覺技能、`SKILL.md` 相容、錄製技能）與 **雙商店合規打包**（雲端 AI 同意門禁、MAS 0-SPI 與 Microsoft Store WACK 24/24） |
+| **`v0.7`** | 規劃中 | 下一代視覺教學（`Ghost Cursor`、`Step Guide`、操作前後核驗、`Region Follow`）、任務級加密上下文記憶與緊湊懸浮球 LiveBar |
+| **`v0.8` – `v0.9`** | 規劃中 | **`Dive Runtime`** 無頭 Go SDK 與 **`Dive Benchmark`** 可重現公開評測基準 |
+| **`v1.0`** | 規劃中 | 全平台穩定性認證、第三方安全稽核與全通路商店/套件管理器分發 |
+
+---
+
 ## 架構決策與合規文件
 
 Dive Makeup 為 **100% 潔淨室（Clean-Room）** Apache-2.0 開源實作，不含任何 AGPL、GPL、未授權或閉源商業程式碼及素材。
 
+- [桌面技能目錄（`dive.makeup/zh-tw/skills`）](https://dive.makeup/zh-tw/skills)
+- [隱私政策（`dive.makeup/privacy`）](https://dive.makeup/privacy)
+- [支援中心（`dive.makeup/support`）](https://dive.makeup/support)
 - [Glacier 陶瓷與液態玻璃介面設計規範](docs/DESIGN.md)
-- [產品演進路線圖 Roadmap](docs/ROADMAP.md)
+- [產品演進路線圖 Roadmap（`v0.6.0` – `v1.0`）](docs/ROADMAP.md)
 - [ADR-0001：架構基線](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002：M1 唯讀隔離邊界](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003：M1.5 受控執行與 SafetyBroker](docs/adr/0003-m15-controlled-execution.md)
