@@ -22,11 +22,11 @@ import (
 )
 
 func TestResolveAppRevealPath(t *testing.T) {
-	got := resolveAppRevealPath("/Applications/Dive Makeup.app/Contents/MacOS/dive-launcher")
+	got := filepath.ToSlash(resolveAppRevealPath("/Applications/Dive Makeup.app/Contents/MacOS/dive-launcher"))
 	if got != "/Applications/Dive Makeup.app" {
 		t.Fatalf("expected enclosing .app bundle, got %q", got)
 	}
-	plain := resolveAppRevealPath("/usr/local/bin/dive-launcher")
+	plain := filepath.ToSlash(resolveAppRevealPath("/usr/local/bin/dive-launcher"))
 	if plain != "/usr/local/bin/dive-launcher" {
 		t.Fatalf("expected plain executable path when not in .app bundle, got %q", plain)
 	}
