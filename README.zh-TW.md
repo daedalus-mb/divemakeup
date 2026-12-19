@@ -24,7 +24,7 @@
 <p>
   <a href="#為什麼選擇-dive-makeup-作為-skydive-開源替代">Skydive 替代對比</a> ·
   <a href="#產品真實截圖">產品截圖</a> ·
-  <a href="#v052-核心升級">v0.5.2 升級亮點</a> ·
+  <a href="#v053-核心升級">v0.5.3 升級亮點</a> ·
   <a href="#下載與平台支援">下載安裝</a> ·
   <a href="#快速上手">快速上手</a> ·
   <a href="#多程序縱深隔離架構">架構與安全</a> ·
@@ -40,7 +40,7 @@
 
 如果您喜歡 **OpenAI Skydive** 的即時螢幕畫圈指引與語音桌面協作體驗，但希望在 **Windows 10/11**、**macOS 14+** 與 **Linux** 上開箱即用，或需要 **完全開源可稽核**、**自帶 API Key（BYOK）自由選模型** 與 **$0 內嵌本地模型教學**，**Dive Makeup** 正是為此潔淨室從零打造的 **Skydive 開源替代方案**：
 
-| 對比維度 | OpenAI Skydive（閉源商業版） | Dive Makeup v0.5.2（開源跨平台替代方案） |
+| 對比維度 | OpenAI Skydive（閉源商業版） | Dive Makeup v0.5.3（開源跨平台替代方案） |
 | :--- | :--- | :--- |
 | **系統支援** | 首發僅限 macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **開源與架構** | ChatGPT 內嵌閉源用戶端 | **100% 潔淨室 Apache-2.0** 純 Go + MyGo `v1.0.0-beta.14` 原生 GPU（約 30 MB 記憶體，零 Electron / WebView） |
@@ -77,8 +77,8 @@
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/zh-tw/control-center-local-engine.png" width="100%" alt="Dive Makeup 內嵌本地推理引擎（受控 llama-server + Qwen3-VL / Ollama）" />
-      <br /><sub><strong>內嵌本地推理引擎</strong> — 受控 <code>llama-server</code>（Thin / Bundled 雙包）+ 自動偵測本機 Ollama / LM Studio</sub>
+      <img src="./docs/screenshots/zh-tw/control-center-local-engine.png" width="100%" alt="Dive Makeup 5 後端本地推理引擎（內建 llama-server / Ollama / LM Studio / Lemonade / oMLX）" />
+      <br /><sub><strong>統一 5 後端本地推理引擎</strong> — 受控 <code>llama-server</code>（Thin / Bundled）+ 自動偵測 Ollama / LM Studio / AMD Lemonade / Apple oMLX</sub>
     </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/zh-tw/onboarding-practice.png" width="100%" alt="Dive Makeup 3 套內建離線沙盒" />
@@ -127,13 +127,15 @@
 
 ---
 
-## v0.5.2 核心升級
+## v0.5.3 核心升級
 
-`v0.5.1` 在 `v0.5.0` **雙欄大師模型工作室** 與 **內嵌本地大模型引擎**（Thin / Bundled 雙包）基礎上，新增 **豆包即時語音原生支援**、全鏈路 **OpenAI `/v1/responses`（強制 `store: false`）**、跨平台焦點與音訊韌性強化，以及 5 項純 Go **Voice UX 全雙工語音引擎**：
+`v0.5.3` 將統一本地引擎擴充為 **5 後端（`內建引擎 | Ollama | LM Studio | AMD Lemonade | Apple oMLX`）** 並貫通主互動、決策 L1、定位 L2、規劃 L3 與獨立語音 STT/TTS，新增 **2× 局部縮放定位與 Classic 唯讀 `inspect_roi` / `inspect_region`**、全面強化 **OS 安全、鎖定畫面偵測、Windows Unicode 路徑與家目錄脫敏**，並落地 **Qwen 單事務工具對帳、短語音防誤觸發確認與官方 Host KV 快取鍵**：
 
-| 能力支柱 | v0.5.0 – v0.5.2 已落地能力 |
+| 能力支柱 | v0.5.0 – v0.5.3 已落地能力 |
 | :--- | :--- |
-| **統一本地引擎、下載安全與視覺降噪（`v0.5.2`）** | 主模型與 L1/L2/L3 統一支援 **本地引擎（內建引擎 / Ollama / LM Studio）** 並嚴格隔離回環憑證；強化 HTTPS/443 CDN 白名單與啟動 SHA-256 校驗、以封閉錯誤碼 `local_llm_err:*` 杜絕預簽名 URL 洩漏；移除幻覺模型並統一兩級等高晶片與 16:10 多顯示器授權卡片。 |
+| **5 後端本地引擎：AMD Lemonade 與 Apple oMLX（`v0.5.3`）** | 統一支援 **`內建引擎 | Ollama | LM Studio | Lemonade（:13305 自動 /v1 -> /api/v1 回退）| oMLX（:8000）`**（含 Lemonade Whisper/Kokoro 與 OpenAI TTS 預設），本機連接埠隔離鑰匙串槽位絕不與雲端金鑰混用，並新增 `catalog-verify.yml` 下載直鏈巡檢。 |
+| **OS 安全、2× 縮放定位與語音協議加固（`v0.5.3`）** | macOS `primary+tab -> ctrl+tab`、`cmd/alt+tab` L3 + `NeedsHand` 強制審批、無座標捲動審批前權威解析、審批後嚴格新鮮度校驗、三態鎖定畫面/螢幕保護程式 fail-closed 偵測、游標閃爍過濾、Windows Unicode 短路徑降級與家目錄脫敏；2× 局部縮放與 Classic 唯讀 `inspect_roi` / `inspect_region` 確定性座標反映射；STT 靜音零合成注入、短語音入框確認（8 語種停止詞豁免）、Qwen 單事務工具對帳與多螢幕 LiveBar 視覺避讓。 |
+| **統一本地引擎、下載安全與視覺降噪（`v0.5.2`）** | 主模型與 L1/L2/L3 統一支援本地引擎並嚴格隔離回環憑證；強化 HTTPS/443 CDN 白名單與啟動 SHA-256 校驗、以封閉錯誤碼 `local_llm_err:*` 杜絕預簽名 URL 洩漏；移除幻覺模型並統一兩級等高晶片與 16:10 多顯示器授權卡片。 |
 | **豆包即時語音與 Responses API** | 新增 **`Doubao-Seed-Realtime-1.0`** 官方 JSON V3 即時主模型（與火山方舟 Ark 雙金鑰嚴格隔離、支援靜音保活提示）；全鏈路支援 **OpenAI `/v1/responses`**（強制 `store: false`）。 |
 | **純 Go Voice UX 全雙工引擎** | 統一 `MicArbiter` 與 Hands-Free 連續擷取、兩級閒置省 Token（60s 軟休眠 + 400ms Pre-roll 零丟首字喚醒、10m 硬逾時斷線）、實驗性 `CorrelatedEchoFilter`、四態 `TurnJudge`、零自由文本 `SessionLedger` + `PoliteScheduler` 與離線 `--replay-turns`。 |
 | **雙欄大師模型中心（Master-Detail）** | 左側清晰標註「必填主模型」與「可選增強角色（L1 決策 / L2 定位 / L3 規劃 / 語音 / 本地模型 / 金鑰庫）」；所有角色統一支援自訂模型名稱與草稿態一鍵連通性測試；內建免費額度與本地部署入口指引。 |
@@ -210,9 +212,9 @@ go build -o bin/ ./cmd/...
 ./scripts/check_third_party_licenses.sh
 
 # 本地建置可重現桌面安裝包
-VERSION=0.5.2 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.5.2 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.5.2 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.5.3 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.5.3 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.5.3 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>

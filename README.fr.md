@@ -24,7 +24,7 @@
 <p>
   <a href="#vous-cherchez-une-alternative-open-source-à-skydive">Alternative à Skydive</a> ·
   <a href="#captures-décran">Captures</a> ·
-  <a href="#nouveautés-de-la-v052">Nouveautés v0.5.2</a> ·
+  <a href="#nouveautés-de-la-v053">Nouveautés v0.5.3</a> ·
   <a href="#téléchargements-et-plateformes-prises-en-charge">Téléchargements</a> ·
   <a href="#démarrage-rapide">Démarrage rapide</a> ·
   <a href="#architecture-et-isolation">Architecture</a> ·
@@ -40,7 +40,7 @@
 
 Si vous appréciez l'annotation d'écran en direct et le guidage vocal initiés par **OpenAI Skydive**, mais que vous avez besoin de **Windows 10/11 et Linux**, de la **compatibilité macOS 14+**, d'une **auditabilité open-source totale** ou de **vos propres clés API (BYOK) et d'un tutorat local à 0 €**, **Dive Makeup** a été conçu from scratch en clean-room exactement pour cela :
 
-| Dimension | OpenAI Skydive (Propriétaire) | Dive Makeup v0.5.2 (Alternative Open-Source) |
+| Dimension | OpenAI Skydive (Propriétaire) | Dive Makeup v0.5.3 (Alternative Open-Source) |
 | :--- | :--- | :--- |
 | **Systèmes supportés** | macOS 26+ uniquement au lancement | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **Licence &amp; Runtime** | Compagnon fermé intégré à ChatGPT | **100 % Clean-Room Apache-2.0** Go pur + MyGo `v1.0.0-beta.14` Native GPU (~30 Mo RSS, zéro Electron/WebView) |
@@ -77,8 +77,8 @@ Toutes les captures ci-dessous proviennent directement de Dive Makeup exécuté 
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/fr/control-center-local-engine.png" width="100%" alt="Moteur LLM local intégré Dive Makeup (llama-server + Qwen3-VL / Ollama)" />
-      <br /><sub><strong>Moteur LLM local intégré</strong> — <code>llama-server</code> géré (Thin et Bundled) + détection auto Ollama / LM Studio</sub>
+      <img src="./docs/screenshots/fr/control-center-local-engine.png" width="100%" alt="Moteur local 5 backends Dive Makeup (Intégré, Ollama, LM Studio, Lemonade, oMLX)" />
+      <br /><sub><strong>Moteur local 5 backends</strong> — <code>llama-server</code> géré (Thin et Bundled) + Ollama / LM Studio / AMD Lemonade / Apple oMLX</sub>
     </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/fr/onboarding-practice.png" width="100%" alt="Bacs à sable hors-ligne intégrés Dive Makeup" />
@@ -127,13 +127,15 @@ Toutes les captures ci-dessous proviennent directement de Dive Makeup exécuté 
 
 ---
 
-## Nouveautés de la v0.5.2
+## Nouveautés de la v0.5.3
 
-`v0.5.1` enrichit le **Studio de modèles Master-Detail** et le **moteur LLM local embarqué** (Thin & Bundled) de la `v0.5.0` avec **Doubao-Seed-Realtime-1.0** natif, **OpenAI `/v1/responses` (`store: false`)**, le durcissement focus OS / WASAPI et un **moteur Voice UX full-duplex 100 % Go** :
+`v0.5.3` étend le moteur local unifié à **5 backends (`Intégré | Ollama | LM Studio | AMD Lemonade | Apple oMLX`)** sur le modèle principal, Décision L1, Grounding L2, Planificateur L3 et Voix STT/TTS, ajoute le **grounding zoom 2× et l'inspection lecture seule `inspect_roi` / `inspect_region`**, renforce la **sécurité OS, la détection d'écran verrouillé, les chemins Unicode Windows et l'anonymisation des chemins personnels**, et introduit la **réconciliation transactionnelle d'outils Qwen, la confirmation des énoncés courts et les clés KV-cache officielles** :
 
-| Pilier | Apports v0.5.0 – v0.5.2 |
+| Pilier | Apports v0.5.0 – v0.5.3 |
 | :--- | :--- |
-| **Moteur local unifié, CDN durci & UI épurée (`v0.5.2`)** | **Moteur local (Intégré / Ollama / LM Studio)** unifié pour le modèle principal et L1/L2/L3 avec isolation stricte des clés loopback ; liste blanche CDN HTTPS/443 durcie, vérification SHA-256 au démarrage et codes d'erreur fermés `local_llm_err:*` sans fuite d'URL ; catalogue vérifié unique, puces homogènes et cartes d'écran 16:10. |
+| **Moteur local 5 backends : AMD Lemonade &amp; Apple oMLX (`v0.5.3`)** | **`Intégré | Ollama | LM Studio | Lemonade (:13305, bascule auto /v1 -> /api/v1) | oMLX (:8000)`** unifié sur tous les rôles + préréglages Lemonade Whisper/Kokoro et OpenAI TTS, avec emplacements trousseau locaux isolés par port et contrôle périodique `catalog-verify.yml`. |
+| **Sécurité OS, Zoom 2× &amp; durcissement vocal (`v0.5.3`)** | macOS `primary+tab -> ctrl+tab`, plancher L3 + `NeedsHand` pour `cmd/alt+tab`, résolution autoritaire du scroll sans coordonnées avant approbation, fraîcheur stricte post-approbation, détection fail-closed 3 états verrouillage/économiseur (gardée par AST), filtre de scintillement du curseur, repli chemin court Unicode Windows et masquage du répertoire utilisateur ; zoom bilinéaire 2× (garde anti-bombe de décompression &amp; zones sensibles), `inspect_roi` / `inspect_region` à rétroprojection déterministe ; zéro prompt synthétique sur STT vide, confirmation optionnelle des phrases courtes (mots d'arrêt 8 langues exemptés), réconciliation Qwen et esquive visuelle multi-écrans de la LiveBar. |
+| **Moteur local unifié, CDN durci &amp; UI épurée (`v0.5.2`)** | Moteur local unifié pour le modèle principal et L1/L2/L3 avec isolation stricte des clés loopback ; liste blanche CDN HTTPS/443 durcie, vérification SHA-256 au démarrage et codes d'erreur fermés `local_llm_err:*` sans fuite d'URL ; catalogue vérifié unique, puces homogènes et cartes d'écran 16:10. |
 | **Doubao Realtime & Responses API** | Fournisseur natif **`Doubao-Seed-Realtime-1.0`** JSON V3 (isolation stricte des clés Volcengine Ark + signaux de coupure micro) et support complet **OpenAI `/v1/responses`** (`store: false`). |
 | **Moteur Voice UX Full-Duplex** | `MicArbiter` unifié + capture Hands-Free, veille 2 niveaux (veille douce 60s + Pre-roll 400ms / déconnexion 10m), `CorrelatedEchoFilter` opt-in, `TurnJudge` 4 états, `SessionLedger` zéro texte libre + `PoliteScheduler` et `--replay-turns` hors ligne. |
 | **Studio Master-Detail** | Distinction claire entre modèle principal requis et rôles optionnels (L1 / L2 / L3 / Voix / Local / Clés), saisie de modèle personnalisé partout et guide intégré des offres gratuites. |
@@ -195,9 +197,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.5.2 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.5.2 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.5.2 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.5.3 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.5.3 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.5.3 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>

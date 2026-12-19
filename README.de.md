@@ -24,7 +24,7 @@
 <p>
   <a href="#auf-der-suche-nach-einer-open-source-skydive-alternative">Skydive-Vergleich</a> ·
   <a href="#produkt-screenshots">Screenshots</a> ·
-  <a href="#neu-in-v052">Neu in v0.5.2</a> ·
+  <a href="#neu-in-v053">Neu in v0.5.3</a> ·
   <a href="#downloads--plattformunterstützung">Downloads</a> ·
   <a href="#schnellstart">Schnellstart</a> ·
   <a href="#architektur--mehrprozess-isolation">Architektur</a> ·
@@ -40,7 +40,7 @@
 
 Wenn Sie den Live-Bildschirm-Annotations- und Sprach-Workflow von **OpenAI Skydive** schätzen, aber **Windows 10/11- &amp; Linux-Unterstützung**, **macOS 14+-Kompatibilität**, **vollständige Open-Source-Prüfbarkeit** oder **BYOK (eigene API-Keys) &amp; lokale 0-€-Modelle** benötigen, wurde **Dive Makeup** sauber von Grund auf genau dafür entwickelt:
 
-| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.5.2 (Open-Source-Alternative) |
+| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.5.3 (Open-Source-Alternative) |
 | :--- | :--- | :--- |
 | **Betriebssysteme** | Zum Start nur macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **Lizenz &amp; Laufzeit** | Geschlossener Client in ChatGPT | **100 % Clean-Room Apache-2.0**, reines Go + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RAM, kein Electron/WebView) |
@@ -77,8 +77,8 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup nativ auf macOS 14 Son
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/de/control-center-local-engine.png" width="100%" alt="Dive Makeup Integrierte lokale LLM-Engine (llama-server + Qwen3-VL / Ollama)" />
-      <br /><sub><strong>Integrierte lokale LLM-Engine</strong> — Verwalteter <code>llama-server</code> (Thin &amp; Bundled) + Ollama / LM Studio Auto-Erkennung</sub>
+      <img src="./docs/screenshots/de/control-center-local-engine.png" width="100%" alt="Dive Makeup 5-Backend lokale Engine (Integriert, Ollama, LM Studio, Lemonade, oMLX)" />
+      <br /><sub><strong>5-Backend lokale Engine</strong> — Verwalteter <code>llama-server</code> (Thin &amp; Bundled) + Ollama / LM Studio / AMD Lemonade / Apple oMLX</sub>
     </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/de/onboarding-practice.png" width="100%" alt="Dive Makeup Offline-Sandboxes" />
@@ -127,13 +127,15 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup nativ auf macOS 14 Son
 
 ---
 
-## Neu in v0.5.2
+## Neu in v0.5.3
 
-`v0.5.1` erweitert das `v0.5.0` **Zweispalten-Master-Detail-Modellstudio** und die **integrierte lokale LLM-Engine** (Thin & Bundled) um natives **Doubao-Seed-Realtime-1.0**, **OpenAI `/v1/responses` (`store: false`)**, gehärtete OS-Fokus-/WASAPI-Wiederherstellung sowie eine 5-teilige Pure-Go **Voice-UX-Vollduplex-Engine**:
+`v0.5.3` erweitert die einheitliche lokale Engine auf **5 Backends (`Integriert | Ollama | LM Studio | AMD Lemonade | Apple oMLX`)** über Primärmodell, L1-Entscheidung, L2-Grounding, L3-Planer und Sprache (STT/TTS), ergänzt **2×-Zoom-Grounding &amp; schreibgeschütztes Classic `inspect_roi` / `inspect_region`**, härtet **OS-Sicherheit, Bildschirmsperren-Erkennung, Windows-Unicode-Pfade &amp; Home-Pfad-Schwärzung** und liefert **Qwen-Einzeltransaktions-Tool-Abgleich, Kurzaussagen-Bestätigung &amp; offizielle KV-Cache-Keys**:
 
-| Säule | Funktionen in v0.5.0 – v0.5.2 |
+| Säule | Funktionen in v0.5.0 – v0.5.3 |
 | :--- | :--- |
-| **Einheitliche lokale Engine, CDN-Härtung & UI-Feinschliff (`v0.5.2`)** | **Lokale Engine (Integriert / Ollama / LM Studio)** als erstklassige Option für Primärmodell & L1/L2/L3 mit strikter Loopback-Schlüsselisolation; gehärtete HTTPS/443-CDN-Allowlist, SHA-256-Prüfung beim Start und geschlossene `local_llm_err:*`-Fehlercodes ohne URL-Lecks; verifizierter Einzelquellen-Modellkatalog, einheitliche 2-Stufen-Chip-Höhen und 16:10-Displaykarten. |
+| **5-Backend lokale Engine: AMD Lemonade &amp; Apple oMLX (`v0.5.3`)** | Einheitliches **`Integriert | Ollama | LM Studio | Lemonade (:13305, automatischer /v1 -> /api/v1-Fallback) | oMLX (:8000)`** in allen Rollen inkl. Lemonade Whisper/Kokoro- und OpenAI-TTS-Presets, isolierte portgebundene lokale Keychain-Slots und geplante Download-Prüfung (`catalog-verify.yml`). |
+| **OS-Sicherheit, 2×-Zoom-Grounding &amp; Sprach-Härtung (`v0.5.3`)** | macOS `primary+tab -> ctrl+tab`, `cmd/alt+tab` L3 + `NeedsHand`-Freigabepflicht, autoritative Auflösung koordinatenloser Scrolls vor Freigabe, strikte Post-Approval-Frische, Fail-Closed-3-Zustands-Sperr-/Bildschirmschoner-Erkennung (AST-gesichert), Caret-Flimmerfilter, Windows-Unicode-Kurzpfad &amp; Home-Pfad-Schwärzung; 2×-Zoom-Grounding (DecodeConfig-Bombenschutz + Sensitive-Rect-Schutz), Classic `inspect_roi` / `inspect_region` mit deterministischer Rückprojektion; null synthetische Prompts bei leerer STT, opt-in Kurzaussagen-Bestätigung (8-Sprachen-Stoppwort-Ausnahme), Qwen-Tool-Abgleich &amp; Multi-Monitor-LiveBar-Ausweichen. |
+| **Einheitliche lokale Engine, CDN-Härtung &amp; UI-Feinschliff (`v0.5.2`)** | Lokale Engine als erstklassige Option für Primärmodell &amp; L1/L2/L3 mit strikter Loopback-Schlüsselisolation; gehärtete HTTPS/443-CDN-Allowlist, SHA-256-Prüfung beim Start und geschlossene `local_llm_err:*`-Fehlercodes ohne URL-Lecks; verifizierter Einzelquellen-Modellkatalog, einheitliche 2-Stufen-Chip-Höhen und 16:10-Displaykarten. |
 | **Doubao Realtime & Responses API** | Natives **`Doubao-Seed-Realtime-1.0`** JSON-V3-WebSocket-Backend (strikt von Volcengine Ark isolierte Keys + Mute-Hints) und durchgängiges **OpenAI `/v1/responses`** (`store: false`). |
 | **Pure-Go Voice-UX-Engine** | Einheitlicher `MicArbiter` + Hands-Free-Streaming, zweistufiger Idle-Schutz (60s Soft-Sleep + 400ms Pre-Roll / 10m Hard-Disconnect), experimenteller `CorrelatedEchoFilter`, 4-Zustands-`TurnJudge`, freitextfreies `SessionLedger` + `PoliteScheduler` und Offline-`--replay-turns`. |
 | **Master-Detail-Modellstudio** | Klare Kennzeichnung von Pflicht-Hauptmodell und optionalen Rollen (L1 / L2 / L3 / Sprache / Lokal / Schlüsseltresor), eigene Modellnamen in allen Rollen und direkter Einstieg zum Gratis-Modell-Guide. |
@@ -195,9 +197,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.5.2 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.5.2 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.5.2 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.5.3 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.5.3 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.5.3 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>

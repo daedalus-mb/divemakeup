@@ -224,6 +224,11 @@ func TestExportAllLangsShowcaseScreenshots(t *testing.T) {
 			OllamaModels:      []string{"qwen3-vl:4b", "gemma4:e4b"},
 			LMStudioReachable: true,
 			LMStudioModels:    []string{"qwen3-vl-4b-instruct"},
+			LemonadeReachable: true,
+			LemonadeBaseURL:   "http://127.0.0.1:13305/api/v1",
+			LemonadeModels:    []string{"Qwen3-VL-4B-GGUF", "Whisper-Tiny"},
+			OMLXReachable:     true,
+			OMLXModels:        []string{"mlx-community/Qwen3-VL-4B-4bit"},
 		})
 		st.LocalLLM.OnDownloadModel = func(_ context.Context, _ string, _ bool) (LocalLLMSnapshot, error) {
 			return LocalLLMSnapshot{}, nil
@@ -280,7 +285,7 @@ func TestExportAllLangsShowcaseScreenshots(t *testing.T) {
 
 		// Replay Timeline
 		repStore := NewReplayStore()
-		repStore.Load("task-v052-1", item.repTitle, []ReplayStep{
+		repStore.Load("task-v053-1", item.repTitle, []ReplayStep{
 			{
 				Seq: 1, ActionID: "a1", ActionKind: "annotate", Summary: item.repSum,
 				Outcome: "verified", Verified: true, LatencyMS: 16.2,
@@ -295,7 +300,7 @@ func TestExportAllLangsShowcaseScreenshots(t *testing.T) {
 		})
 		repState := NewReplayUIState(langSig, repStore)
 		repState.Theme.Set(ThemeLight)
-		repState.TaskHeader.Set(item.repTitle + " (v0.5.2)")
+		repState.TaskHeader.Set(item.repTitle + " (v0.5.3)")
 		repState.ExclusionVerifier = func() bool { return true }
 		repState.OnSuspendSharing = func(string) bool { return true }
 		repState.RefreshFromStore()

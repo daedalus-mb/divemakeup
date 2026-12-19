@@ -24,7 +24,7 @@
 <p>
   <a href="#buscas-una-alternativa-open-source-a-skydive">Alternativa a Skydive</a> ·
   <a href="#capturas-del-producto">Capturas</a> ·
-  <a href="#novedades-en-v052">Novedades v0.5.2</a> ·
+  <a href="#novedades-en-v053">Novedades v0.5.3</a> ·
   <a href="#descargas-y-plataformas-compatibles">Descargas</a> ·
   <a href="#inicio-rápido">Inicio rápido</a> ·
   <a href="#arquitectura-y-aislamiento">Arquitectura</a> ·
@@ -40,7 +40,7 @@
 
 Si te gusta el flujo de anotación de pantalla en vivo y guía por voz impulsado por **OpenAI Skydive**, pero necesitas **soporte para Windows 10/11 y Linux**, **compatibilidad con macOS 14+**, **auditabilidad open-source total** o **traer tus propios modelos (BYOK) y tutoría local de $0**, **Dive Makeup** está construido desde cero exactamente para ese propósito:
 
-| Dimensión | OpenAI Skydive (Propietario) | Dive Makeup v0.5.2 (Alternativa Open-Source) |
+| Dimensión | OpenAI Skydive (Propietario) | Dive Makeup v0.5.3 (Alternativa Open-Source) |
 | :--- | :--- | :--- |
 | **Sistemas soportados** | Solo macOS 26+ en el lanzamiento | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **Licencia y runtime** | Cliente cerrado dentro de ChatGPT | **100 % Clean-Room Apache-2.0** Go puro + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RSS, sin Electron/WebView) |
@@ -77,8 +77,8 @@ Todas las capturas siguientes fueron tomadas directamente de Dive Makeup ejecut�
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/es/control-center-local-engine.png" width="100%" alt="Motor LLM local integrado en Dive Makeup (llama-server + Qwen3-VL / Ollama)" />
-      <br /><sub><strong>Motor LLM local integrado</strong> — <code>llama-server</code> gestionado (Thin y Bundled) + detección automática de Ollama / LM Studio</sub>
+      <img src="./docs/screenshots/es/control-center-local-engine.png" width="100%" alt="Motor local de 5 backends en Dive Makeup (Integrado, Ollama, LM Studio, Lemonade, oMLX)" />
+      <br /><sub><strong>Motor local de 5 backends</strong> — <code>llama-server</code> gestionado (Thin y Bundled) + Ollama / LM Studio / AMD Lemonade / Apple oMLX</sub>
     </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/es/onboarding-practice.png" width="100%" alt="Sandboxes offline integrados en Dive Makeup" />
@@ -127,13 +127,15 @@ Todas las capturas siguientes fueron tomadas directamente de Dive Makeup ejecut�
 
 ---
 
-## Novedades en v0.5.2
+## Novedades en v0.5.3
 
-`v0.5.1` amplía el **Estudio de Modelos Master-Detail** y el **motor LLM local integrado** (Thin y Bundled) de `v0.5.0` con **Doubao-Seed-Realtime-1.0** nativo, **OpenAI `/v1/responses` (`store: false`)**, recuperación robusta de foco/WASAPI y un **motor Voice UX full-duplex en Go puro**:
+`v0.5.3` amplía el motor local unificado a **5 backends (`Integrado | Ollama | LM Studio | AMD Lemonade | Apple oMLX`)** en modelo principal, Decisión L1, Grounding L2, Planificador L3 y Voz STT/TTS, añade **grounding con zoom 2× e inspección de solo lectura `inspect_roi` / `inspect_region`**, refuerza la **seguridad del SO, detección de pantalla bloqueada, rutas Unicode en Windows y anonimización de rutas personales**, e incorpora **reconciliación transaccional de herramientas en Qwen, confirmación opcional de frases cortas y claves KV-cache en hosts oficiales**:
 
-| Pilar | Capacidades en v0.5.0 – v0.5.2 |
+| Pilar | Capacidades en v0.5.0 – v0.5.3 |
 | :--- | :--- |
-| **Motor local unificado, descargas CDN endurecidas y UI limpia (`v0.5.2`)** | **Motor local (Integrado / Ollama / LM Studio)** unificado en modelo principal y L1/L2/L3 con aislamiento estricto de credenciales loopback; lista blanca CDN HTTPS/443 endurecida, verificación SHA-256 al iniciar y códigos cerrados `local_llm_err:*` sin fuga de URLs firmadas; catálogo verificado único, chips de altura uniforme y tarjetas de pantalla 16:10. |
+| **Motor local de 5 backends: AMD Lemonade y Apple oMLX (`v0.5.3`)** | **`Integrado | Ollama | LM Studio | Lemonade (:13305, fallback automático /v1 -> /api/v1) | oMLX (:8000)`** unificado en todos los roles + presets Lemonade Whisper/Kokoro y OpenAI TTS, con ranuras aisladas por puerto en el llavero del SO y monitoreo periódico `catalog-verify.yml`. |
+| **Seguridad SO, Zoom 2× y endurecimiento de voz (`v0.5.3`)** | macOS `primary+tab -> ctrl+tab`, `cmd/alt+tab` con piso L3 + `NeedsHand`, resolución autoritativa de scroll sin coordenadas previa a aprobación, frescura estricta post-aprobación, detección fail-closed de bloqueo/salvapantallas en 3 estados (protegida por AST), filtro de parpadeo de cursor, rutas cortas Unicode en Windows y anonimización de rutas personales; zoom bilineal 2× (protección contra bombas de descompresión y áreas sensibles), `inspect_roi` / `inspect_region` con reproyección determinista; cero prompts sintéticos en STT vacío, confirmación opcional de frases cortas (exención de palabras de parada en 8 idiomas), reconciliación Qwen y evasión visual multimonitor de LiveBar. |
+| **Motor local unificado, descargas CDN endurecidas y UI limpia (`v0.5.2`)** | Motor local unificado en modelo principal y L1/L2/L3 con aislamiento estricto de credenciales loopback; lista blanca CDN HTTPS/443 endurecida, verificación SHA-256 al iniciar y códigos cerrados `local_llm_err:*` sin fuga de URLs firmadas; catálogo verificado único, chips de altura uniforme y tarjetas de pantalla 16:10. |
 | **Doubao Realtime y Responses API** | Proveedor nativo **`Doubao-Seed-Realtime-1.0`** JSON V3 (claves aisladas de Volcengine Ark + avisos de silencio) y soporte completo de **OpenAI `/v1/responses`** con `store: false`. |
 | **Motor Voice UX Full-Duplex** | `MicArbiter` unificado + captura Hands-Free, ahorro en 2 niveles (suspensión suave 60s + Pre-roll 400ms / desconexión 10m), `CorrelatedEchoFilter` opt-in, `TurnJudge` de 4 estados, `SessionLedger` sin texto libre + `PoliteScheduler` y `--replay-turns` offline. |
 | **Estudio Master-Detail** | Distinción clara entre el modelo principal obligatorio y roles opcionales (L1 / L2 / L3 / Voz / Motor local / Claves), modelos personalizados en cada rol y guía de tiers gratuitos. |
@@ -195,9 +197,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.5.2 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.5.2 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.5.2 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.5.3 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.5.3 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.5.3 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>

@@ -24,7 +24,7 @@
 <p>
   <a href="#오픈소스-skydive-대안을-찾고-계신가요">Skydive 비교</a> ·
   <a href="#제품-스크린샷">스크린샷</a> ·
-  <a href="#v052-주요-업데이트">v0.5.2 새 기능</a> ·
+  <a href="#v053-주요-업데이트">v0.5.3 새 기능</a> ·
   <a href="#다운로드-및-지원-플랫폼">다운로드</a> ·
   <a href="#빠른-시작">빠른 시작</a> ·
   <a href="#멀티프로세스-심층-격리-아키텍처">아키텍처</a> ·
@@ -40,7 +40,7 @@
 
 **OpenAI Skydive**가 선보인 실시간 화면 주석과 음성 데스크톱 가이드 워크플로를 좋아하지만 **Windows 10/11 및 Linux 지원**, **macOS 14+ 호환성**, **완전한 오픈소스 감사 가능성**, 또는 **BYOK(개인 API 키 사용) 및 내장 로컬 모델 기반 $0 튜터링**이 필요하다면 **Dive Makeup**이 바로 그 목적을 위해 클린룸 방식으로 처음부터 설계된 대안입니다.
 
-| 비교 항목 | OpenAI Skydive (독점 소프트웨어) | Dive Makeup v0.5.2 (오픈소스 대안) |
+| 비교 항목 | OpenAI Skydive (독점 소프트웨어) | Dive Makeup v0.5.3 (오픈소스 대안) |
 | :--- | :--- | :--- |
 | **지원 OS** | 출시 기준 macOS 26+ 전용 | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **라이선스 및 런타임** | ChatGPT 내장 클로즈드 클라이언트 | **100% 클린룸 Apache-2.0** 순수 Go + MyGo `v1.0.0-beta.14` 네이티브 GPU (~30 MB RSS, Electron/WebView 없음) |
@@ -77,8 +77,8 @@
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/ko/control-center-local-engine.png" width="100%" alt="Dive Makeup 내장 로컬 LLM 엔진 (llama-server + Qwen3-VL / Ollama)" />
-      <br /><sub><strong>내장 로컬 LLM 엔진</strong> — 관리형 <code>llama-server</code> (Thin / Bundled) + Ollama / LM Studio 자동 감지</sub>
+      <img src="./docs/screenshots/ko/control-center-local-engine.png" width="100%" alt="Dive Makeup 5백엔드 로컬 엔진 (내장 llama-server / Ollama / LM Studio / Lemonade / oMLX)" />
+      <br /><sub><strong>통합 5백엔드 로컬 엔진</strong> — 관리형 <code>llama-server</code> (Thin / Bundled) + Ollama / LM Studio / AMD Lemonade / Apple oMLX</sub>
     </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/ko/onboarding-practice.png" width="100%" alt="Dive Makeup 오프라인 연습 샌드박스" />
@@ -127,13 +127,15 @@
 
 ---
 
-## v0.5.2 주요 업데이트
+## v0.5.3 주요 업데이트
 
-`v0.5.1`은 `v0.5.0`의 **2단 Master-Detail 모델 스튜디오**와 **내장 로컬 LLM 엔진**(Thin / Bundled)에 더해, 네이티브 **Doubao-Seed-Realtime-1.0**, **OpenAI `/v1/responses` (`store: false`)**, OS 포커스/WASAPI 복구 강화 및 5대 순수 Go **Voice UX 전이중 엔진**을 제공합니다:
+`v0.5.3`은 통합 로컬 엔진을 **5백엔드(`내장 | Ollama | LM Studio | AMD Lemonade | Apple oMLX`)** 로 확장하여 기본 모델·L1 의사결정·L2 그라운딩·L3 플래너·독립 STT/TTS 전반에 연결하고, **2× 줌 그라운딩 및 읽기 전용 Classic `inspect_roi` / `inspect_region`**, **OS 안전·잠금 화면 감지·Windows Unicode 경로/홈 경로 마스킹**, **Qwen 단일 트랜잭션 도구 조정·짧은 발화 오작동 확인·공식 호스트 KV 캐시 키**를 제공합니다:
 
-| 핵심 축 | v0.5.0 – v0.5.2 구현 사항 |
+| 핵심 축 | v0.5.0 – v0.5.3 구현 사항 |
 | :--- | :--- |
-| **통합 로컬 엔진 · CDN 보안 · UI 정돈 (`v0.5.2`)** | 기본 모델과 L1/L2/L3 전반에 **로컬 엔진(내장 / Ollama / LM Studio)** 을 통합하고 루프백 자격 증명을 엄격 격리; HTTPS/443 CDN 리다이렉트 허용 목록 · 실행 시 SHA-256 검증 · 폐쇄형 오류 코드 `local_llm_err:*`(서명 URL 누출 차단) 적용; 검증된 단일 모델 카탈로그, 균일한 2단계 칩 높이, 16:10 디스플레이 승인 카드 리디자인 완료. |
+| **5백엔드 로컬 엔진: AMD Lemonade & Apple oMLX (`v0.5.3`)** | **`내장 | Ollama | LM Studio | Lemonade(:13305, /v1 -> /api/v1 자동 폴백) | oMLX(:8000)`** 를 전 역할 및 Lemonade Whisper/Kokoro · OpenAI TTS 프리셋으로 통합 지원; 포트별 격리 로컬 키체인 슬롯(헤드리스 Linux 우아한 폴백)과 정기 CDN 링크 점검 `catalog-verify.yml` 추가. |
+| **OS 보안 · 2× 줌 그라운딩 · 음성 프로토콜 강화 (`v0.5.3`)** | macOS `primary+tab -> ctrl+tab`, `cmd/alt+tab` L3 + `NeedsHand` 승인 하한, 무좌표 스크롤 승인 전 권위 해결, 승인 후 관찰 신선도 검증, 3상태 잠금/화면 보호기 fail-closed 감지(AST 보호), 캐럿 깜빡임 필터, Windows Unicode 단축 경로 및 홈 경로 마스킹; 2× 줌 크롭(압축 폭탄 방어 + 민감 영역 fail-closed) 및 Classic `inspect_roi` / `inspect_region` 결정적 좌표 역투영; 무음 STT 합성 프롬프트 차단, 짧은 발화 확인 토글(8개 언어 중지 명령 예외), Qwen 단일 트랜잭션 도구 조정, 멀티모니터 일괄 LiveBar 시각 회피 구현. |
+| **통합 로컬 엔진 · CDN 보안 · UI 정돈 (`v0.5.2`)** | 기본 모델과 L1/L2/L3 전반에 로컬 엔진을 통합하고 루프백 자격 증명을 엄격 격리; HTTPS/443 CDN 리다이렉트 허용 목록 · 실행 시 SHA-256 검증 · 폐쇄형 오류 코드 `local_llm_err:*`(서명 URL 누출 차단) 적용; 검증된 단일 모델 카탈로그, 균일한 2단계 칩 높이, 16:10 디스플레이 승인 카드 리디자인 완료. |
 | **Doubao 실시간 & Responses API** | **`Doubao-Seed-Realtime-1.0`** 공식 JSON V3 실시간 어댑터(Volcengine Ark 키 완전 분리·음소거 힌트 지원) 및 **OpenAI `/v1/responses`**(`store: false` 강제) 전 구간 지원. |
 | **순수 Go Voice UX 전이중 엔진** | 통합 `MicArbiter` + Hands-Free 연속 캡처, 2단계 유휴 절전(60초 소프트 슬립 + 400ms Pre-roll / 10분 자동 종료), 실험적 `CorrelatedEchoFilter`, 4상태 `TurnJudge`, 자유 텍스트 제로 `SessionLedger` + `PoliteScheduler`, 오프라인 `--replay-turns` 평가. |
 | **Master-Detail 모델 스튜디오** | 필수 기본 모델과 선택적 확장 역할(L1 의사결정 / L2 그라운딩 / L3 플래너 / 음성 / 로컬 엔진 / 키 보관함)을 명확히 구분하고, 모든 역할에서 사용자 정의 모델 입력과 무료 모델 가이드를 제공합니다. |
@@ -198,9 +200,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.5.2 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.5.2 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.5.2 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.5.3 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.5.3 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.5.3 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
