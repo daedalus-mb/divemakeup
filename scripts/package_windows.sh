@@ -113,6 +113,9 @@ import sys, xml.etree.ElementTree as ET
 src, dst, pub, ver, arch = sys.argv[1:6]
 ET.register_namespace("", "http://schemas.microsoft.com/appx/manifest/foundation/windows10")
 ET.register_namespace("uap", "http://schemas.microsoft.com/appx/manifest/uap/windows10")
+ET.register_namespace("uap5", "http://schemas.microsoft.com/appx/manifest/uap/windows10/5")
+ET.register_namespace("uap10", "http://schemas.microsoft.com/appx/manifest/uap/windows10/10")
+ET.register_namespace("desktop", "http://schemas.microsoft.com/appx/manifest/desktop/windows10")
 ET.register_namespace("rescap", "http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities")
 tree = ET.parse(src)
 root = tree.getroot()

@@ -1,0 +1,221 @@
+name: Store Candidate Packages (Manual Only — No Auto Upload)
+
+# STRICTLY manual workflow_dispatch candidate builder.
+# NEVER uploads to App Store Connect, NEVER runs altool --upload-app,
+# NEVER submits to Microsoft Partner Center.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Store release version (strict X.Y.Z with major >= 1, e.g. 1.0.0)"
+        required: true
+        default: "1.0.0"
+      mas_build_number:
+        description: "Mac App Store monotonic positive integer CFBundleVersion (e.g. 1)"
+        required: true
+        default: "1"
+      build_mas:
+        description: "Build Mac App Store Universal A1 candidate (.pkg)"
+        required: false
+        type: boolean
+        default: true
+      build_msstore:
+        description: "Build Microsoft Store unsigned dual-arch candidate (.msix + .msixbundle)"
+        required: false
+        type: boolean
+        default: true
+      require_mas_signing:
+        description: "Fail closed if Apple Distribution + 3rd Party Mac Developer Installer secrets are missing"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify-store-gates:
+    name: Verify Security, Isolation & 0-SPI Store Gates
+    runs-on: ubuntu-24.04
+    env:
+      TMPDIR: /tmp
+    outputs:
+      version: ${{ steps.val.outputs.version }}
+      mas_build_number: ${{ steps.val.outputs.mas_build_number }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.27.5
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: true
+
+      - name: Validate store version & build number
+        id: val
+        env:
+          INPUT_VER: ${{ inputs.version }}
+          INPUT_BUILD: ${{ inputs.mas_build_number }}
+        run: |
+          VER="${INPUT_VER#v}"
+          if [[ ! "$VER" =~ ^[1-9][0-9]*\.[0-9]+\.[0-9]+$ ]]; then
+            echo "FAIL: store version '$VER' must be strict X.Y.Z with major >= 1 (e.g. 1.0.0)" >&2
+            exit 1
+          fi
+          if [[ ! "$INPUT_BUILD" =~ ^[1-9][0-9]*$ ]]; then
+            echo "FAIL: mas_build_number '$INPUT_BUILD' must be a positive integer" >&2
+            exit 1
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "mas_build_number=${INPUT_BUILD}" >> "$GITHUB_OUTPUT"
+
+      - name: Run full check_gates.sh (incl. Gate 7 Store + 0-SPI checks)
+        run: |
+          GO_BIN="$(command -v go)"
+          export GO_BIN
+          ./scripts/check_gates.sh
+
+  package-mas-candidate:
+    name: Build MAS Universal Candidate (.pkg — No Upload)
+    needs: verify-store-gates
+    if: ${{ inputs.build_mas }}
+    runs-on: macos-15
+    environment: store-candidates
+    env:
+      TMPDIR: /tmp
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.27.5
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: true
+
+      - name: Import MAS Apple Distribution & Installer certificates (optional)
+        env:
+          APP_P12_B64: ${{ secrets.APPLE_MAS_APP_P12_B64 }}
+          APP_P12_PASS: ${{ secrets.APPLE_MAS_APP_P12_PASSWORD }}
+          INST_P12_B64: ${{ secrets.APPLE_MAS_INSTALLER_P12_B64 }}
+          INST_P12_PASS: ${{ secrets.APPLE_MAS_INSTALLER_P12_PASSWORD }}
+          PROFILE_B64: ${{ secrets.APPLE_MAS_PROVISIONING_PROFILE_B64 }}
+          REQUIRE_SIGN: ${{ inputs.require_mas_signing }}
+        run: |
+          if [[ -z "$APP_P12_B64" || -z "$INST_P12_B64" || -z "$PROFILE_B64" ]]; then
+            if [[ "$REQUIRE_SIGN" == "true" ]]; then
+              echo "FAIL: require_mas_signing=true but MAS certificate/profile secrets are missing" >&2
+              exit 1
+            fi
+            echo "MAS distribution secrets not configured; producing ad-hoc dry-run MAS candidate."
+            exit 0
+          fi
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+          KEYCHAIN_PATH="$RUNNER_TEMP/divemakeup-mas.keychain-db"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          for pair in "app:$APP_P12_B64:$APP_P12_PASS" "inst:$INST_P12_B64:$INST_P12_PASS"; do
+            tag="${pair%%:*}"
+            rest="${pair#*:}"
+            b64="${rest%%:*}"
+            pw="${rest#*:}"
+            p12="$RUNNER_TEMP/mas-${tag}.p12"
+            if ! printf '%s' "$b64" | base64 --decode > "$p12" 2>/dev/null; then
+              printf '%s' "$b64" | base64 -D > "$p12"
+            fi
+            chmod 0600 "$p12"
+            security import "$p12" -k "$KEYCHAIN_PATH" -P "$pw" -T /usr/bin/codesign -T /usr/bin/productbuild -T /usr/bin/security -f pkcs12
+            rm -f "$p12"
+          done
+
+          security list-keychain -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          security default-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH" >/dev/null
+
+          APP_ID="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk -F '"' '/Apple Distribution:/ { print $2; exit }')"
+          INST_ID="$(security find-identity -v "$KEYCHAIN_PATH" | awk -F '"' '/3rd Party Mac Developer Installer:/ { print $2; exit }')"
+          if [[ -z "$APP_ID" || -z "$INST_ID" ]]; then
+            echo "FAIL: missing Apple Distribution or 3rd Party Mac Developer Installer identity in keychain" >&2
+            exit 1
+          fi
+
+          PROF_PATH="$RUNNER_TEMP/mas.provisionprofile"
+          if ! printf '%s' "$PROFILE_B64" | base64 --decode > "$PROF_PATH" 2>/dev/null; then
+            printf '%s' "$PROFILE_B64" | base64 -D > "$PROF_PATH"
+          fi
+          chmod 0644 "$PROF_PATH"
+
+          echo "APPLE_MAS_SIGNING_IDENTITY=$APP_ID" >> "$GITHUB_ENV"
+          echo "APPLE_MAS_INSTALLER_IDENTITY=$INST_ID" >> "$GITHUB_ENV"
+          echo "APPLE_SIGNING_KEYCHAIN=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          echo "APPLE_PROVISIONING_PROFILE=$PROF_PATH" >> "$GITHUB_ENV"
+
+      - name: Package Universal MAS candidate (0-SPI gated, no notarytool, no upload)
+        env:
+          VERSION: ${{ needs.verify-store-gates.outputs.version }}
+          BUILD_NUMBER: ${{ needs.verify-store-gates.outputs.mas_build_number }}
+          REQUIRE_SIGNING: ${{ inputs.require_mas_signing && '1' || '0' }}
+        run: |
+          GO_BIN="$(command -v go)"
+          export GO_BIN
+          OUT_DIR="dist-mas" ./scripts/package_macos_mas.sh
+
+      - name: Cleanup temporary MAS keychain & profile
+        if: always()
+        run: |
+          security default-keychain -d user -s login.keychain-db 2>/dev/null || true
+          security list-keychain -d user -s login.keychain-db 2>/dev/null || true
+          security delete-keychain "$RUNNER_TEMP/divemakeup-mas.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/mas-app.p12" "$RUNNER_TEMP/mas-inst.p12" "$RUNNER_TEMP/mas.provisionprofile"
+
+      - name: Upload MAS candidate artifact (for manual review & TestFlight validation)
+        uses: actions/upload-artifact@v4
+        with:
+          name: divemakeup-mas-candidate-${{ needs.verify-store-gates.outputs.version }}-b${{ needs.verify-store-gates.outputs.mas_build_number }}
+          path: dist-mas/*
+          if-no-files-found: error
+
+  package-msstore-candidate:
+    name: Build Microsoft Store Unsigned Candidate (.msix + .msixbundle — No Upload)
+    needs: verify-store-gates
+    if: ${{ inputs.build_msstore }}
+    runs-on: windows-latest
+    environment: store-candidates
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.27.5
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: true
+
+      - name: Run native Windows store-tag tests (-tags=msstore)
+        shell: pwsh
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: "0"
+        run: go test -tags="msstore" -count=1 ./internal/buildflags ./internal/config ./internal/media/speech ./internal/launcher
+
+      - name: Package unsigned dual-arch Store MSIX & MSIXBUNDLE
+        shell: pwsh
+        env:
+          STORE_VERSION: ${{ needs.verify-store-gates.outputs.version }}
+        run: |
+          ./scripts/package_windows_store.ps1 `
+            -Version $env:STORE_VERSION `
+            -Architectures @("amd64", "arm64") `
+            -OutDir "dist-msstore" `
+            -GoBin "go"
+
+      - name: Upload Microsoft Store unsigned candidate artifact (for WACK & manual Partner Center upload)
+        uses: actions/upload-artifact@v4
+        with:
+          name: divemakeup-msstore-candidate-${{ needs.verify-store-gates.outputs.version }}
+          path: dist-msstore/*
+          if-no-files-found: error

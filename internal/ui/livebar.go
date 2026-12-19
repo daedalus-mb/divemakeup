@@ -7,6 +7,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/web-casa/divemakeup/internal/buildflags"
 	"github.com/web-casa/divemakeup/internal/control"
 )
 
@@ -15,6 +16,7 @@ const (
 	liveBarCompactH     = 66 // 6px soft shadow breathing + 54px crisp single-row Liquid Glass capsule + 6px
 	liveBarBannerExtraH = 78
 	liveBarConsentH     = 160 // Fits Consent title + 2-line warning + 2 action buttons + card padding & shadow
+	liveBarAIConsentH   = 236 // Fits Third-Party AI Consent title + provider + data list + body + privacy link + Agree/Cancel
 	liveBarTranscriptH  = 54
 )
 
@@ -35,6 +37,7 @@ type LiveBarState struct {
 	ExecMode            *ui.Signal[bool]
 	ExecStarting        *ui.Signal[bool]
 	ConsentPending      *ui.Signal[bool]
+	AIConsentPending    *ui.Signal[*[]ThirdPartyAIProviderInfo]
 	ExecStatusHint      *ui.Signal[string]
 	TranscriptText      *ui.Signal[string]
 	OnTogglePTT         func(listening bool)
@@ -50,6 +53,9 @@ type LiveBarState struct {
 	OnDesiredHeight     func(height int)
 	OnConfirmEnableExec func()
 	OnDisableExec       func()
+	OnAgreeAIConsent    func(providerIDs []string)
+	OnCancelAIConsent   func()
+	OnOpenURL           func(url string)
 	OnLangChange        func(lang Language)
 	OnInterrupt         func()
 	OnStop              func()
@@ -83,6 +89,7 @@ func NewLiveBarStateWithLang(langSig *ui.Signal[Language], initialEpoch uint64) 
 		ExecMode:          ui.NewSignal(false),
 		ExecStarting:      ui.NewSignal(false),
 		ConsentPending:    ui.NewSignal(false),
+		AIConsentPending:  ui.NewSignal[*[]ThirdPartyAIProviderInfo](nil),
 		ExecStatusHint:    ui.NewSignal(""),
 		TranscriptText:    ui.NewSignal(""),
 	}
@@ -161,6 +168,19 @@ func (st *LiveBarState) SetTranscript(text string) {
 	st.TranscriptText.Set(clean)
 }
 
+// SetAIConsentPending updates the pending third-party AI data-sharing consent providers on the UI thread.
+func (st *LiveBarState) SetAIConsentPending(providers []ThirdPartyAIProviderInfo) {
+	if st == nil || st.AIConsentPending == nil {
+		return
+	}
+	if len(providers) == 0 {
+		st.AIConsentPending.Set(nil)
+		return
+	}
+	cp := append([]ThirdPartyAIProviderInfo(nil), providers...)
+	st.AIConsentPending.Set(&cp)
+}
+
 // DesiredHeight computes the exact tight window height for visible LiveBar layers so transparent
 // areas below the capsule NEVER create an invisible click-intercepting hole (Audit P0-10).
 func (st *LiveBarState) DesiredHeight() int {
@@ -168,9 +188,14 @@ func (st *LiveBarState) DesiredHeight() int {
 	if st.TranscriptText != nil && strings.TrimSpace(st.TranscriptText.Get()) != "" {
 		h += liveBarTranscriptH
 	}
-	if st.ConsentPending.Get() && !st.ExecMode.Get() {
+	if st.AIConsentPending != nil {
+		if ptr := st.AIConsentPending.Get(); ptr != nil && len(*ptr) > 0 {
+			h += liveBarAIConsentH
+		}
+	}
+	if !buildflags.DisableControlledExecution && st.ConsentPending.Get() && !st.ExecMode.Get() {
 		h += liveBarConsentH
-	} else if strings.TrimSpace(st.ExecStatusHint.Get()) != "" {
+	} else if !buildflags.DisableControlledExecution && strings.TrimSpace(st.ExecStatusHint.Get()) != "" {
 		h += liveBarBannerExtraH
 	}
 	if iss := st.ActiveIssue.Get(); iss != nil {
@@ -184,7 +209,7 @@ func (st *LiveBarState) DesiredHeight() int {
 		if st.Phase.Get() == control.SessionPhaseActive {
 			rows++
 		}
-		if st.LauncherConnected != nil && st.LauncherConnected.Get() {
+		if !buildflags.DisableControlledExecution && st.LauncherConnected != nil && st.LauncherConnected.Get() {
 			rows++
 			dividers++
 		}
@@ -406,6 +431,15 @@ func RenderLiveBar(state *LiveBarState) {
 	reduceFn := func() bool {
 		return state.ReduceMotion != nil && state.ReduceMotion.Get()
 	}
+	openURL := func(target string) {
+		if state.OnOpenURL != nil {
+			state.OnOpenURL(target)
+			return
+		}
+		if ctx != nil {
+			ctx.OpenURL(target)
+		}
+	}
 
 	ui.Column().Style(liveBarContainer).Children(func() {
 		// 1. Primary Single-Row Liquid Glass Capsule (54px tall, full pill).
@@ -585,8 +619,64 @@ func RenderLiveBar(state *LiveBarState) {
 			})
 		})
 
-		// 3. Two-Step Controlled Execution Consent / Status Hint Card.
+		// 2b. Per-Provider Third-Party AI Data Sharing Consent Card (Apple 5.1.2(i) & MS Store 10.5).
 		ui.Dynamic(func() {
+			if state.AIConsentPending == nil {
+				return
+			}
+			ptr := state.AIConsentPending.Get()
+			if ptr == nil || len(*ptr) == 0 {
+				return
+			}
+			pending := append([]ThirdPartyAIProviderInfo(nil), (*ptr)...)
+			lang := state.Lang.Get()
+			provLine := storeLabel(lang, "ai_consent_provider_prefix") + FormatConsentProviderNames(pending)
+			dataLine := storeLabel(lang, "ai_consent_data_prefix") + FormatConsentDataSummary(lang, pending)
+			ui.Column().Style(liveBarFloatingCard).Material(glacierGlassMaterial(false)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Icon(iconShield).Style(s.Width(15), s.Height(15), s.TextColor(tokAccent))
+					ui.Text(storeLabel(lang, "ai_consent_title")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.Grow(1))
+				})
+				ui.Text(provLine).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokAccentInk))
+				ui.Text(dataLine).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary))
+				ui.Text(storeLabel(lang, "ai_consent_body")).Style(s.FontSize(11.5), s.TextColor(tokInkSecondary))
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+					ui.Row().Style(styleTextLinkBtn).Label(storeLabel(lang, "about_privacy_btn")).OnClick(func() {
+						openURL(PrivacyPolicyURL)
+					}).Children(func() {
+						ui.Icon(iconExternalLink).Style(s.Width(12), s.Height(12), s.TextColor(tokAccentInk))
+						ui.Text(storeLabel(lang, "about_privacy_btn")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokAccentInk))
+					})
+					ui.Spacer()
+					ui.Row().Style(styleGhostPillBtn).Label(storeLabel(lang, "ai_consent_cancel")).OnClick(func() {
+						state.SetAIConsentPending(nil)
+						if state.OnCancelAIConsent != nil {
+							state.OnCancelAIConsent()
+						}
+					}).Children(func() {
+						ui.Text(storeLabel(lang, "ai_consent_cancel")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary))
+					})
+					ui.Row().Style(stylePrimaryPillBtn).Label(storeLabel(lang, "ai_consent_agree")).OnClick(func() {
+						ids := make([]string, 0, len(pending))
+						for _, p := range pending {
+							ids = append(ids, p.ID)
+						}
+						state.SetAIConsentPending(nil)
+						if state.OnAgreeAIConsent != nil {
+							state.OnAgreeAIConsent(ids)
+						}
+					}).Children(func() {
+						ui.Text(storeLabel(lang, "ai_consent_agree")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
+					})
+				})
+			})
+		})
+
+		// 3. Two-Step Controlled Execution Consent / Status Hint Card (hidden on MAS store builds).
+		ui.Dynamic(func() {
+			if buildflags.DisableControlledExecution {
+				return
+			}
 			c := copyFor(state.Lang.Get())
 			if state.ConsentPending.Get() && !state.ExecMode.Get() {
 				ui.Column().Style(liveBarFloatingCard).Material(glacierGlassMaterial(false)).Children(func() {
@@ -660,6 +750,9 @@ func RenderLiveBar(state *LiveBarState) {
 							continue
 						}
 						lbl := a.Label(langStr)
+						if a.Kind == control.ActionRestartAfterTCC && buildflags.DisableSelfRelaunch {
+							lbl = tccRestartButtonLabel(state.Lang.Get(), true)
+						}
 						if a.Primary {
 							ui.Row().Style(stylePrimaryPillBtn).Label(lbl).OnClick(func() {
 								if state.OnIssueAction != nil {
@@ -718,7 +811,7 @@ func RenderLiveBar(state *LiveBarState) {
 					if state.Phase.Get() == control.SessionPhaseActive {
 						menuItem(iconPause, c.Interrupt, tokInkSecondary, state.OnInterrupt)
 					}
-					if state.LauncherConnected.Get() {
+					if !buildflags.DisableControlledExecution && state.LauncherConnected.Get() {
 						renderGlacierDivider()
 						if state.ExecMode.Get() {
 							menuItem(iconZap, c.SwitchToTutor, tokStatusWarnFg, state.OnDisableExec)

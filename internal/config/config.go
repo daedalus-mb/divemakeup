@@ -29,14 +29,16 @@ const (
 	MinJPEGBytes        = 24 * 1024
 	MaxJPEGBytesCeiling = 2 * 1024 * 1024
 
-	maxExtraKeywords     = 64
-	maxExtraKeywordLen   = 64
-	maxAuthorizedDispIDs = 32
-	maxDisplayIDLen      = 128
-	maxWorkspaceIDLen    = 128
-	maxModelNameLen      = 128
-	maxCustomURLLen      = 512
-	defaultTogglePTTSecs = 45
+	maxExtraKeywords            = 64
+	maxExtraKeywordLen          = 64
+	maxConsentedAIProviders     = 64
+	maxConsentedAIProviderIDLen = 128
+	maxAuthorizedDispIDs        = 32
+	maxDisplayIDLen             = 128
+	maxWorkspaceIDLen           = 128
+	maxModelNameLen             = 128
+	maxCustomURLLen             = 512
+	defaultTogglePTTSecs        = 45
 )
 
 var (
@@ -313,7 +315,72 @@ type PrivacyConfig struct {
 	ProtectTerminals           bool     `json:"protect_terminals"`
 	HideWindowsFromScreenShare bool     `json:"hide_windows_from_screen_share,omitempty"`
 	ExtraBlockedKeywords       []string `json:"extra_blocked_keywords,omitempty"`
+	ConsentedAIProviders       []string `json:"consented_ai_providers,omitempty"`
 	MaxJPEGBytes               int      `json:"max_jpeg_bytes"`
+}
+
+// NormalizeAIProviderConsentID canonicalizes a persisted third-party AI provider consent key
+// (lowercase, trimmed, bounded length, zero whitespace or control characters). Returns "" if invalid.
+func NormalizeAIProviderConsentID(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" || len(s) > maxConsentedAIProviderIDLen {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch <= 0x20 || ch == 0x7f {
+			return ""
+		}
+	}
+	return s
+}
+
+// HasConsentedAIProvider reports whether the user has explicitly granted data-sharing consent
+// for the given remote third-party AI provider identifier.
+func (p PrivacyConfig) HasConsentedAIProvider(providerID string) bool {
+	norm := NormalizeAIProviderConsentID(providerID)
+	if norm == "" {
+		return false
+	}
+	for _, existing := range p.ConsentedAIProviders {
+		if NormalizeAIProviderConsentID(existing) == norm {
+			return true
+		}
+	}
+	return false
+}
+
+// GrantAIProviderConsent records explicit user consent for a third-party AI provider identifier
+// in a deduplicated, bounded list. Returns true if newly recorded (false if invalid, already present,
+// or list capacity is reached).
+func (p *PrivacyConfig) GrantAIProviderConsent(providerID string) bool {
+	if p == nil {
+		return false
+	}
+	norm := NormalizeAIProviderConsentID(providerID)
+	if norm == "" {
+		return false
+	}
+	if p.HasConsentedAIProvider(norm) {
+		return false
+	}
+	if len(p.ConsentedAIProviders) >= maxConsentedAIProviders {
+		return false
+	}
+	p.ConsentedAIProviders = append(p.ConsentedAIProviders, norm)
+	slices.Sort(p.ConsentedAIProviders)
+	return true
+}
+
+// RevokeAllAIProviderConsent clears all persisted third-party AI data-sharing consents and returns
+// the number of previously consented provider entries removed.
+func (p *PrivacyConfig) RevokeAllAIProviderConsent() int {
+	if p == nil {
+		return 0
+	}
+	n := len(p.ConsentedAIProviders)
+	p.ConsentedAIProviders = nil
+	return n
 }
 
 // BudgetConfig controls user-visible BYOK spending guardrails (separate from provider context limits).
@@ -643,6 +710,7 @@ func (c Config) Clone() Config {
 	out := c
 	out.Share.AuthorizedDisplayIDs = slices.Clone(c.Share.AuthorizedDisplayIDs)
 	out.Privacy.ExtraBlockedKeywords = slices.Clone(c.Privacy.ExtraBlockedKeywords)
+	out.Privacy.ConsentedAIProviders = slices.Clone(c.Privacy.ConsentedAIProviders)
 	out.Audio.PreRollMillis = cloneIntPtr(c.Audio.PreRollMillis)
 	out.Budget.IdleSleepSeconds = cloneIntPtr(c.Budget.IdleSleepSeconds)
 	out.Budget.IdleTimeoutMinutes = cloneIntPtr(c.Budget.IdleTimeoutMinutes)
@@ -812,6 +880,14 @@ func (c Config) Validate() error {
 		t := strings.TrimSpace(kw)
 		if t == "" || len(t) > maxExtraKeywordLen {
 			return fmt.Errorf("%w: invalid extra_blocked_keyword length", ErrInvalidConfig)
+		}
+	}
+	if len(c.Privacy.ConsentedAIProviders) > maxConsentedAIProviders {
+		return fmt.Errorf("%w: too many consented_ai_providers (max %d)", ErrInvalidConfig, maxConsentedAIProviders)
+	}
+	for _, pid := range c.Privacy.ConsentedAIProviders {
+		if NormalizeAIProviderConsentID(pid) == "" {
+			return fmt.Errorf("%w: invalid consented_ai_provider entry", ErrInvalidConfig)
 		}
 	}
 

@@ -714,10 +714,51 @@ func main() {
 		img  image.Image
 	}{
 		{"icon-1024.png", renderSquareIcon(1024, true)},
+		// Base Windows MSIX tiles (1x fallbacks)
 		{"StoreLogo.png", renderSquareIcon(50, false)},
 		{"Square44x44Logo.png", renderSquareIcon(44, false)},
 		{"Square150x150Logo.png", renderSquareIcon(150, false)},
 		{"Wide310x150Logo.png", renderWideTile(310, 150)},
+		// Multi-scale StoreLogo (100/125/150/200/400)
+		{"StoreLogo.scale-100.png", renderSquareIcon(50, false)},
+		{"StoreLogo.scale-125.png", renderSquareIcon(63, false)},
+		{"StoreLogo.scale-150.png", renderSquareIcon(75, false)},
+		{"StoreLogo.scale-200.png", renderSquareIcon(100, false)},
+		{"StoreLogo.scale-400.png", renderSquareIcon(200, false)},
+		// Multi-scale Square44x44Logo (100/125/150/200/400)
+		{"Square44x44Logo.scale-100.png", renderSquareIcon(44, false)},
+		{"Square44x44Logo.scale-125.png", renderSquareIcon(55, false)},
+		{"Square44x44Logo.scale-150.png", renderSquareIcon(66, false)},
+		{"Square44x44Logo.scale-200.png", renderSquareIcon(88, false)},
+		{"Square44x44Logo.scale-400.png", renderSquareIcon(176, false)},
+		// Targetsize + altform-unplated + altform-lightunplated Windows 11 taskbar/Start icons
+		{"Square44x44Logo.targetsize-16.png", renderSquareIcon(16, false)},
+		{"Square44x44Logo.targetsize-24.png", renderSquareIcon(24, false)},
+		{"Square44x44Logo.targetsize-32.png", renderSquareIcon(32, false)},
+		{"Square44x44Logo.targetsize-48.png", renderSquareIcon(48, false)},
+		{"Square44x44Logo.targetsize-256.png", renderSquareIcon(256, false)},
+		{"Square44x44Logo.targetsize-16_altform-unplated.png", renderSquareIcon(16, true)},
+		{"Square44x44Logo.targetsize-24_altform-unplated.png", renderSquareIcon(24, true)},
+		{"Square44x44Logo.targetsize-32_altform-unplated.png", renderSquareIcon(32, true)},
+		{"Square44x44Logo.targetsize-48_altform-unplated.png", renderSquareIcon(48, true)},
+		{"Square44x44Logo.targetsize-256_altform-unplated.png", renderSquareIcon(256, true)},
+		{"Square44x44Logo.targetsize-16_altform-lightunplated.png", renderSquareIcon(16, true)},
+		{"Square44x44Logo.targetsize-24_altform-lightunplated.png", renderSquareIcon(24, true)},
+		{"Square44x44Logo.targetsize-32_altform-lightunplated.png", renderSquareIcon(32, true)},
+		{"Square44x44Logo.targetsize-48_altform-lightunplated.png", renderSquareIcon(48, true)},
+		{"Square44x44Logo.targetsize-256_altform-lightunplated.png", renderSquareIcon(256, true)},
+		// Multi-scale Square150x150Logo (100/125/150/200/400)
+		{"Square150x150Logo.scale-100.png", renderSquareIcon(150, false)},
+		{"Square150x150Logo.scale-125.png", renderSquareIcon(188, false)},
+		{"Square150x150Logo.scale-150.png", renderSquareIcon(225, false)},
+		{"Square150x150Logo.scale-200.png", renderSquareIcon(300, false)},
+		{"Square150x150Logo.scale-400.png", renderSquareIcon(600, false)},
+		// Multi-scale Wide310x150Logo (100/125/150/200/400)
+		{"Wide310x150Logo.scale-100.png", renderWideTile(310, 150)},
+		{"Wide310x150Logo.scale-125.png", renderWideTile(388, 188)},
+		{"Wide310x150Logo.scale-150.png", renderWideTile(465, 225)},
+		{"Wide310x150Logo.scale-200.png", renderWideTile(620, 300)},
+		{"Wide310x150Logo.scale-400.png", renderWideTile(1240, 600)},
 	}
 	for _, t := range targets {
 		p := filepath.Join(outDir, t.name)

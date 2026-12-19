@@ -1,0 +1,2 @@
+"NSScreenCaptureUsageDescription" = "Dive Makeup beobachtet nur ausdrücklich freigegebene Bildschirme für visuelles Echtzeit-Tutoring und schreibgeschützte Bildschirmmarkierungen. Offline-Sandboxes funktionieren ohne Bildschirmaufnahme-Berechtigung.";
+"NSMicrophoneUsageDescription" = "Dive Makeup nutzt das Mikrofon nur bei gedrückter Sprechtaste oder explizit aktiviertem Freisprechmodus. Texteingabe und Offline-Sandboxes funktionieren ohne Mikrofonzugriff.";

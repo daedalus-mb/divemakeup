@@ -122,15 +122,16 @@ type ProviderBuilder func(policy config.SessionPolicy, secrets config.SecretRead
 
 // SessionCoreCallbacks bridges pure-Go SessionCore state transitions onto UI dispatchers or tests.
 type SessionCoreCallbacks struct {
-	OnIssue           func(iss control.Issue)
-	OnIssueCleared    func()
-	OnPhaseChanged    func(phase control.SessionPhase, epoch uint64)
-	OnPTTChanged      func(active bool, source PTTSource)
-	OnTranscriptDelta func(epoch uint64, turnID, text string)
-	OnTranscriptDone  func(epoch uint64, turnID, text string)
-	OnShortUtterance  func(transcript string)
-	OnEmptyUtterance  func()
-	OnSandboxVerified func(res tutor.SandboxResult)
+	OnIssue             func(iss control.Issue)
+	OnIssueCleared      func()
+	OnPhaseChanged      func(phase control.SessionPhase, epoch uint64)
+	OnPTTChanged        func(active bool, source PTTSource)
+	OnTranscriptDelta   func(epoch uint64, turnID, text string)
+	OnTranscriptDone    func(epoch uint64, turnID, text string)
+	OnShortUtterance    func(transcript string)
+	OnEmptyUtterance    func()
+	OnSandboxVerified   func(res tutor.SandboxResult)
+	OnAIConsentRequired func(missing []ThirdPartyAIProviderInfo)
 }
 
 // SessionCoreOptions configures the pure-Go, zero-MyGo M1 Tutor session orchestrator.
@@ -805,6 +806,64 @@ func (c *SessionCore) SaveTheme(theme string) error {
 	c.cfg = next
 	c.opMu.Unlock()
 	return nil
+}
+
+// GrantThirdPartyAIConsents records explicit user data-sharing consent for the specified remote
+// third-party AI provider IDs and persists config.json atomically.
+func (c *SessionCore) GrantThirdPartyAIConsents(providerIDs []string) error {
+	c.opMu.Lock()
+	if c.closed {
+		c.opMu.Unlock()
+		return errors.New("session: core closed")
+	}
+	next := c.cfg.Clone()
+	for _, id := range providerIDs {
+		next.Privacy.GrantAIProviderConsent(id)
+	}
+	if err := next.Validate(); err != nil {
+		c.opMu.Unlock()
+		return err
+	}
+	if c.cfgStore != nil {
+		if err := c.cfgStore.Save(next); err != nil {
+			c.opMu.Unlock()
+			return err
+		}
+	}
+	c.cfg = next
+	c.opMu.Unlock()
+	return nil
+}
+
+// RevokeAllThirdPartyAIConsents clears all persisted third-party AI data-sharing consents,
+// persists config.json atomically, and immediately stops any active live session that relies on
+// a remote third-party cloud provider (offline sandboxes and local loopback sessions stay unaffected).
+func (c *SessionCore) RevokeAllThirdPartyAIConsents() (int, error) {
+	c.opMu.Lock()
+	if c.closed {
+		c.opMu.Unlock()
+		return 0, errors.New("session: core closed")
+	}
+	next := c.cfg.Clone()
+	removed := next.Privacy.RevokeAllAIProviderConsent()
+	if err := next.Validate(); err != nil {
+		c.opMu.Unlock()
+		return 0, err
+	}
+	if c.cfgStore != nil {
+		if err := c.cfgStore.Save(next); err != nil {
+			c.opMu.Unlock()
+			return 0, err
+		}
+	}
+	c.cfg = next
+	shouldStopLive := c.activeEngine != nil && c.activeSandboxID == "" && len(RequiredThirdPartyAIProviders(next)) > 0
+	c.opMu.Unlock()
+
+	if shouldStopLive {
+		c.StopSession(control.StopSourceSettingsChange, "third-party AI consent revoked")
+	}
+	return removed, nil
 }
 
 // IsLiveSharingActive reports whether a live desktop screen-sharing session (NOT an offline sandbox)
@@ -1753,6 +1812,12 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 	if err := cfg.Validate(); err != nil {
 		c.emitIssue(control.ClassifyError(err))
 		return err
+	}
+	if missing := MissingThirdPartyAIConsents(cfg); len(missing) > 0 {
+		if c.cb.OnAIConsentRequired != nil {
+			c.cb.OnAIConsentRequired(missing)
+		}
+		return ErrThirdPartyAIConsentRequired
 	}
 
 	var secretReader config.SecretReader

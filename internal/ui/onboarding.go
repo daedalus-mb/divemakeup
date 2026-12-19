@@ -9,6 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/web-casa/divemakeup/internal/buildflags"
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/control"
 	"github.com/web-casa/divemakeup/internal/engine/tutor"
@@ -383,12 +384,13 @@ func RenderOnboarding(state *OnboardingUIState) {
 									ui.Text(c.OnbRecheckBtn).Style(s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
 								})
 								if showRestart {
-									ui.Row().Style(stylePrimaryPillBtn).Label(c.OnbRestartBtn).OnClick(func() {
+									restartLbl := tccRestartButtonLabel(lang, buildflags.DisableSelfRelaunch)
+									ui.Row().Style(stylePrimaryPillBtn).Label(restartLbl).OnClick(func() {
 										if state.OnRestartAfterTCC != nil {
 											state.OnRestartAfterTCC()
 										}
 									}).Children(func() {
-										ui.Text(c.OnbRestartBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+										ui.Text(restartLbl).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
 									})
 									ui.Row().Style(styleTextLinkBtn).Label(c.OnbNextBtn).OnClick(func() {
 										if state.OnContinuePerms != nil {

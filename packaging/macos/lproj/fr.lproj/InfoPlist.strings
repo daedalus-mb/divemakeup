@@ -1,0 +1,2 @@
+"NSScreenCaptureUsageDescription" = "Dive Makeup observe uniquement les écrans que vous autorisez explicitement pour fournir un guidage visuel en temps réel et des annotations en lecture seule. Les bacs à sable hors ligne fonctionnent sans autorisation d'enregistrement d'écran.";
+"NSMicrophoneUsageDescription" = "Dive Makeup utilise le microphone uniquement lorsque vous maintenez le bouton Parler ou activez explicitement le mode vocal mains libres. La saisie de texte et les bacs à sable hors ligne fonctionnent sans accès au microphone.";

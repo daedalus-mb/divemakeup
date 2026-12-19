@@ -67,6 +67,12 @@ func TestNoCJKLeakInNonZHLocales(t *testing.T) {
 		if h := unsavedKeyDraftHint(lang); containsHan(h) {
 			t.Errorf("unsavedKeyDraftHint(%s) leaked CJK/Han: %q", lang, h)
 		}
+		for k := range storeDict {
+			val := storeLabel(lang, k)
+			if containsHan(val) {
+				t.Errorf("storeLabel(%s, %q) leaked CJK/Han text: %q", lang, k, val)
+			}
+		}
 	}
 
 	// 3. Audit profileLabel, v030Label, v041Text, and modelsV042Label keys.

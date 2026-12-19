@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/web-casa/divemakeup/internal/buildflags"
 )
 
 func TestSTTAndTTSEndToEnd(t *testing.T) {
@@ -127,6 +129,12 @@ func TestSecretPathProxyBlocksCSRFAndForwardsAuthorizedLoopback(t *testing.T) {
 	defer upstream.Close()
 
 	proxy, err := StartSecretPathProxy(upstream.URL)
+	if buildflags.DisableLocalLoopbackProxy {
+		if !errors.Is(err, ErrLoopbackProxyDisabled) {
+			t.Fatalf("expected ErrLoopbackProxyDisabled when DisableLocalLoopbackProxy=true, got proxy=%v err=%v", proxy, err)
+		}
+		return
+	}
 	if err != nil {
 		t.Fatalf("StartSecretPathProxy: %v", err)
 	}

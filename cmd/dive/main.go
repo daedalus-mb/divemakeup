@@ -8,10 +8,12 @@ import (
 	"os"
 	"time"
 
+	"github.com/web-casa/divemakeup/internal/platform/observe"
 	"github.com/web-casa/divemakeup/internal/ui"
 )
 
 func main() {
+	observe.SyncDarwinSandboxEnv()
 	langFlag := flag.String("lang", "", "Optional UI language override: system, zh, en, zh-TW, ja, de, ko, es, or fr (empty follows saved config / OS locale)")
 	configFlag := flag.String("config", "", "Optional path to config.json")
 	afterTCCFlag := flag.Bool("after-tcc-restart", false, "Resume macOS onboarding after Screen Recording TCC relaunch (UI resume only)")

@@ -1,0 +1,2 @@
+"NSScreenCaptureUsageDescription" = "Dive Makeup 仅观察您明确勾选授权的显示器，用于提供实时视觉引导与只读屏幕标注；离线练习沙盒无需录屏权限即可使用。";
+"NSMicrophoneUsageDescription" = "Dive Makeup 仅在您按住说话或主动开启免提语音引导时使用麦克风；文字输入与离线练习沙盒无需麦克风权限。";

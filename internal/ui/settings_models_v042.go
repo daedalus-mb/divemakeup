@@ -11,6 +11,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/web-casa/divemakeup/internal/buildflags"
 	"github.com/web-casa/divemakeup/internal/config"
 )
 
@@ -1438,13 +1439,17 @@ func localRuntimeShortLabel(lang Language, mode config.LocalRuntimeMode) string 
 }
 
 func localRuntimeOptions(lang Language) []struct{ Value, Label string } {
-	return []struct{ Value, Label string }{
-		{string(config.LocalRuntimeEmbedded), v050Label(lang, "local_rt_embedded")},
-		{string(config.LocalRuntimeOllama), v050Label(lang, "local_rt_ollama")},
-		{string(config.LocalRuntimeLMStudio), v050Label(lang, "local_rt_lmstudio")},
-		{string(config.LocalRuntimeLemonade), v050Label(lang, "local_rt_lemonade")},
-		{string(config.LocalRuntimeOMLX), v050Label(lang, "local_rt_omlx")},
+	opts := make([]struct{ Value, Label string }, 0, 5)
+	if !buildflags.IsMAS() {
+		opts = append(opts, struct{ Value, Label string }{string(config.LocalRuntimeEmbedded), v050Label(lang, "local_rt_embedded")})
 	}
+	opts = append(opts,
+		struct{ Value, Label string }{string(config.LocalRuntimeOllama), v050Label(lang, "local_rt_ollama")},
+		struct{ Value, Label string }{string(config.LocalRuntimeLMStudio), v050Label(lang, "local_rt_lmstudio")},
+		struct{ Value, Label string }{string(config.LocalRuntimeLemonade), v050Label(lang, "local_rt_lemonade")},
+		struct{ Value, Label string }{string(config.LocalRuntimeOMLX), v050Label(lang, "local_rt_omlx")},
+	)
+	return opts
 }
 
 // renderLocalRuntimeSegmented renders all 5 unified local backends in a wrap-safe, uniform-height
@@ -2233,11 +2238,20 @@ func renderGroundingDetailPane(ctx *ui.Context, state *SettingsState, lang Langu
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 			ui.Text(v030Label(lang, "grounding_mode")).Style(styleBodyLabel)
 			ui.Spacer()
-			renderCompactSegmentedControl([]struct{ Value, Label string }{
+			groundingOpts := []struct{ Value, Label string }{
 				{string(config.GroundingModeAXOnly), "OS AX"},
 				{string(config.GroundingModeAXThenVLM), "AX + VLM"},
 				{string(config.GroundingModeVLMOnly), v050Label(lang, "grounding_mode_vlm_only")},
-			}, state.V030.GroundingMode.Get(), func(val string) {
+			}
+			curGrdMode := state.V030.GroundingMode.Get()
+			if buildflags.DisableControlledExecution {
+				// MAS App Sandbox blocks cross-process AXUIElement IPC (AXError=-25204); expose only VLM vision grounding.
+				groundingOpts = []struct{ Value, Label string }{
+					{string(config.GroundingModeVLMOnly), v050Label(lang, "grounding_mode_vlm_only")},
+				}
+				curGrdMode = string(config.GroundingModeVLMOnly)
+			}
+			renderCompactSegmentedControl(groundingOpts, curGrdMode, func(val string) {
 				state.V030.GroundingMode.Set(val)
 			})
 		})
@@ -2900,7 +2914,20 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 				})
 			})
 
-			if !config.HasCuratedLlamaRuntime(runtime.GOOS, runtime.GOARCH) && !snap.RuntimeInstalled {
+			if buildflags.DisableExternalRuntimeDownload && !snap.RuntimeInstalled {
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Padding(s.Pad(10, 12)),
+					s.Radius(10),
+					s.Background(tokAccentSoft),
+					s.BorderWidth(1),
+					s.BorderColor(tokBorder),
+					s.Gap(4),
+				).Children(func() {
+					ui.Text(storeLabel(lang, "local_store_guide_title")).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(tokAccentInk))
+					ui.Text(storeLabel(lang, "local_store_guide_desc")).Style(s.FontSize(11.5), s.TextColor(tokInkSecondary))
+				})
+			} else if !config.HasCuratedLlamaRuntime(runtime.GOOS, runtime.GOARCH) && !snap.RuntimeInstalled {
 				ui.Text(v050Label(lang, "local_intel_mac_hint")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokStatusWarnFg))
 			} else if !snap.LauncherConnected {
 				ui.Text(v050Label(lang, "local_no_launcher")).Style(styleMutedCaption)
@@ -3003,7 +3030,7 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 							}
 							ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
 						})
-					} else if sec.OnDownloadModel != nil {
+					} else if sec.OnDownloadModel != nil && (!buildflags.DisableExternalRuntimeDownload || snap.RuntimeInstalled) {
 						ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_download_btn") + " " + sp.ID).Disabled(snap.DownloadingID != "").OnClick(func() {
 							if snap.DownloadingID != "" || sec.Busy.Get() {
 								return

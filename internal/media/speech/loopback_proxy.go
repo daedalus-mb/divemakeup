@@ -14,8 +14,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/web-casa/divemakeup/internal/buildflags"
 	"github.com/web-casa/divemakeup/internal/config"
 )
+
+// ErrLoopbackProxyDisabled indicates local loopback TCP proxying is disabled on sandboxed store channels (e.g. MAS without network.server).
+var ErrLoopbackProxyDisabled = errors.New("secret-path proxy: disabled in store sandbox build")
 
 // SecretPathProxy wraps a local loopback inference daemon (whisper-server / Kokoro / Piper / L2 sidecar)
 // behind an ephemeral 127.0.0.1:0 reverse proxy guarded by a 16-byte in-memory random hex secret path
@@ -32,6 +36,9 @@ type SecretPathProxy struct {
 
 // StartSecretPathProxy launches a hardened loopback reverse proxy forwarding to upstreamLoopbackURL.
 func StartSecretPathProxy(upstreamLoopbackURL string) (*SecretPathProxy, error) {
+	if buildflags.DisableLocalLoopbackProxy {
+		return nil, ErrLoopbackProxyDisabled
+	}
 	norm, err := config.VerifyCustomHTTPEndpoint(upstreamLoopbackURL)
 	if err != nil {
 		return nil, fmt.Errorf("secret-path proxy: %w", err)

@@ -1,0 +1,2 @@
+"NSScreenCaptureUsageDescription" = "Dive Makeup은 사용자가 명시적으로 허용한 디스플레이만 관찰하여 실시간 시각 튜터링과 읽기 전용 화면 주석을 제공합니다. 오프라인 연습 샌드박스는 화면 기록 권한 없이도 사용할 수 있습니다.";
+"NSMicrophoneUsageDescription" = "Dive Makeup은 길게 눌러 말하기를 누르거나 핸즈프리 음성 안내를 명시적으로 켠 경우에만 마이크를 사용합니다. 텍스트 입력과 오프라인 샌드박스는 마이크 권한 없이 동작합니다.";

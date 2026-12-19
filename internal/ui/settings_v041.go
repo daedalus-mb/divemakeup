@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/web-casa/divemakeup/internal/buildflags"
 	"github.com/web-casa/divemakeup/internal/config"
 )
 
@@ -358,11 +359,38 @@ func renderInteractiveShortcutsCard(state *SettingsState, c Copy) {
 }
 
 func renderAboutUpdateCard(ctx *ui.Context, state *SettingsState, openURL func(string)) {
+	renderAboutUpdateCardForChannel(ctx, state, openURL, buildflags.Channel, buildflags.DisableSelfUpdate, buildflags.StoreListingURL)
+}
+
+func renderAboutUpdateCardForChannel(ctx *ui.Context, state *SettingsState, openURL func(string), channel string, disableSelfUpdate bool, storeListingURL string) {
+	lang := state.Lang.Get()
+	if disableSelfUpdate {
+		descKey := "store_updates_desc_mas"
+		if channel == buildflags.ChannelMSStore {
+			descKey = "store_updates_desc_msstore"
+		}
+		ui.Column().Style(styleCard).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(12)).Children(func() {
+				ui.Column().Style(style.Gap(4), style.Grow(1)).Children(func() {
+					ui.Text(storeLabel(lang, "store_updates_title")).Style(style.FontSize(16), style.FontWeight(style.Semibold), style.TextColor(tokInkPrimary))
+					ui.Text(storeLabel(lang, descKey)).Style(styleBodySub)
+				})
+				if storeListingURL != "" && openURL != nil {
+					storeBtn := storeLabel(lang, "store_updates_open_msstore")
+					ui.Row().Style(styleGhostPillBtn, style.NoShrink(true)).Label(storeBtn).OnClick(func() {
+						openURL(storeListingURL)
+					}).Children(func() {
+						ui.Text(storeBtn).Style(style.FontSize(13), style.FontWeight(style.Medium), style.TextColor(tokInkPrimary), style.NoWrap(true))
+					})
+				}
+			})
+		})
+		return
+	}
 	sec := state.V041
 	if sec == nil {
 		return
 	}
-	lang := state.Lang.Get()
 	title := v041Text(lang, "updates_title")
 	desc := v041Text(lang, "updates_desc")
 	btnLabel := v041Text(lang, "check_updates")

@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/web-casa/divemakeup/internal/buildflags"
 	"github.com/web-casa/divemakeup/internal/config"
 )
 
@@ -152,9 +153,13 @@ func NewLocalLLMUISection(cfg config.Config) *LocalLLMUISection {
 		OMLXBaseURL:     cfg.LocalLLM.EffectiveOMLXBaseURL(),
 	}
 	hasCustomPaths := strings.TrimSpace(cfg.LocalLLM.CustomGGUFPath) != "" || strings.TrimSpace(cfg.LocalLLM.CustomMMProjPath) != ""
+	initMode := cfg.LocalLLM.EffectiveRuntimeMode()
+	if buildflags.IsMAS() && initMode == config.LocalRuntimeEmbedded {
+		initMode = config.LocalRuntimeOllama
+	}
 	return &LocalLLMUISection{
 		Enabled:          ui.NewSignal(cfg.LocalLLM.Enabled),
-		RuntimeMode:      ui.NewSignal(string(cfg.LocalLLM.EffectiveRuntimeMode())),
+		RuntimeMode:      ui.NewSignal(string(initMode)),
 		ActiveModelID:    ui.NewSignal(cfg.LocalLLM.EffectiveModelID()),
 		OllamaModel:      ui.NewSignal(strings.TrimSpace(cfg.LocalLLM.OllamaModel)),
 		LMStudioModel:    ui.NewSignal(strings.TrimSpace(cfg.LocalLLM.LMStudioModel)),
@@ -185,7 +190,11 @@ func (sec *LocalLLMUISection) SyncFromConfig(cfg config.Config) {
 	// Advance snapGen so any in-flight probe started before this config sync cannot overwrite LemonadeBaseURL or Snapshot (Pi B P2-4).
 	sec.snapGen.Add(1)
 	sec.Enabled.Set(cfg.LocalLLM.Enabled)
-	sec.RuntimeMode.Set(string(cfg.LocalLLM.EffectiveRuntimeMode()))
+	syncMode := cfg.LocalLLM.EffectiveRuntimeMode()
+	if buildflags.IsMAS() && syncMode == config.LocalRuntimeEmbedded {
+		syncMode = config.LocalRuntimeOllama
+	}
+	sec.RuntimeMode.Set(string(syncMode))
 	sec.ActiveModelID.Set(cfg.LocalLLM.EffectiveModelID())
 	if sec.OllamaModel != nil {
 		sec.OllamaModel.Set(strings.TrimSpace(cfg.LocalLLM.OllamaModel))
@@ -439,6 +448,8 @@ func normalizeClosedLocalErrorCode(raw string) string {
 		return "local_llm_err:download_in_progress"
 	case strings.Contains(low, "local_llm_err:manager_closed"):
 		return "local_llm_err:manager_closed"
+	case strings.Contains(low, "local_llm_err:store_external_binary_disabled"):
+		return "local_llm_err:store_external_binary_disabled"
 	default:
 		return "local_llm_err:internal"
 	}
@@ -481,6 +492,8 @@ func localizeLocalLLMError(lang Language, raw string) string {
 		return v050Label(lang, "local_err_start_failed")
 	case "local_llm_err:download_in_progress":
 		return v050Label(lang, "local_err_download_busy")
+	case "local_llm_err:store_external_binary_disabled":
+		return storeLabel(lang, "local_err_store_disabled")
 	default:
 		return v050Label(lang, "local_err_generic")
 	}

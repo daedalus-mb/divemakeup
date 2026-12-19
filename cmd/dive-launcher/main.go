@@ -15,6 +15,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/engine/tutor"
 	"github.com/web-casa/divemakeup/internal/launcher"
+	"github.com/web-casa/divemakeup/internal/platform/observe"
 )
 
 // filterLaunchArgs strips legacy macOS LaunchServices process serial number flags (-psn_*)
@@ -36,6 +37,7 @@ func filterLaunchArgs(args []string) []string {
 //   - Controlled execution (dive-broker + persistent dive-approval + dive-supervisor) starts ONLY
 //     after explicit in-UI double-confirmation consent (or explicit --accept-execution-consent).
 func main() {
+	observe.SyncDarwinSandboxEnv()
 	os.Exit(run())
 }
 

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/web-casa/divemakeup/internal/buildflags"
 )
 
 func TestV052SingleSourceOfTruthCatalogAndSafeQwenMigration(t *testing.T) {
@@ -143,6 +145,12 @@ func TestV052LocalLLMPerBackendModelsAndProfileDetectionCompatibility(t *testing
 
 func TestV052UpdateCheckClosedErrorSanitization(t *testing.T) {
 	res := CheckLatestReleaseWithTransport(context.Background(), "0.5.2", true, "https://evil.example/latest?token=secret123", nil)
+	if buildflags.DisableSelfUpdate {
+		if res.Error != ErrSelfUpdateDisabled.Error() {
+			t.Fatalf("expected ErrSelfUpdateDisabled on store build, got %q", res.Error)
+		}
+		return
+	}
 	if res.Error != "update_err:disallowed_url" || strings.Contains(res.Error, "secret123") || strings.Contains(res.Error, "evil.example") {
 		t.Fatalf("expected closed update_err:disallowed_url without URL leakage, got %q", res.Error)
 	}

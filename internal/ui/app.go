@@ -19,6 +19,7 @@ import (
 	mygoui "github.com/egoist/mygo/ui"
 
 	mygoadapter "github.com/web-casa/divemakeup/internal/adapters/mygo"
+	"github.com/web-casa/divemakeup/internal/buildflags"
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/control"
 	"github.com/web-casa/divemakeup/internal/domain"
@@ -661,6 +662,16 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 					}
 				})
 			},
+			OnAIConsentRequired: func(missing []ThirdPartyAIProviderInfo) {
+				app.Dispatcher.Post(WindowRoleLiveBar, func() {
+					if app.LiveBar != nil {
+						app.LiveBar.SetAIConsentPending(missing)
+					}
+					if app.Settings != nil && app.Settings.OnShowLiveBar != nil {
+						app.Settings.OnShowLiveBar()
+					}
+				})
+			},
 		},
 	})
 	app.Core = core
@@ -807,6 +818,29 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 				app.Logger.Warn("start live session failed", "err", err)
 			}
 		}()
+	}
+	lb.OnAgreeAIConsent = func(providerIDs []string) {
+		go func(ids []string) {
+			if err := app.Core.GrantThirdPartyAIConsents(ids); err != nil {
+				app.Logger.Warn("persist third-party AI consent failed", "err", err)
+				return
+			}
+			consented := app.Core.Config().Privacy.ConsentedAIProviders
+			app.Dispatcher.Post(WindowRoleSettings, func() {
+				if app.Settings != nil {
+					app.Settings.SetConsentedAIProviders(consented)
+					if app.Settings.AIConsentRevokeMsg != nil {
+						app.Settings.AIConsentRevokeMsg.Set("")
+					}
+				}
+			})
+			if err := app.Core.StartLiveSession(context.Background()); err != nil {
+				app.Logger.Warn("start live session after AI consent failed", "err", err)
+			}
+		}(append([]string(nil), providerIDs...))
+	}
+	lb.OnCancelAIConsent = func() {
+		app.Logger.Info("user declined third-party AI data sharing consent; no remote data transmitted")
 	}
 	lb.OnInterrupt = func() {
 		rep := app.Core.InterruptReply(control.StopSourceLiveBarButton, "user clicked Interrupt in LiveBar")
@@ -983,6 +1017,17 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 	if !opts.SmokeExit {
 		app.Settings.refreshAllKeyStatuses()
 	}
+	app.Settings.OnRevokeAIConsents = func() (int, error) {
+		n, err := app.Core.RevokeAllThirdPartyAIConsents()
+		if err == nil {
+			app.Dispatcher.Post(WindowRoleLiveBar, func() {
+				if app.LiveBar != nil {
+					app.LiveBar.SetAIConsentPending(nil)
+				}
+			})
+		}
+		return n, err
+	}
 	app.Settings.OnSaveConfig = func(cfg config.Config) error {
 		_, _, err := app.Core.SaveConfig(cfg)
 		if err == nil {
@@ -1035,6 +1080,9 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 			lc := app.launcherClient
 			app.ipcMu.Unlock()
 			if lc == nil {
+				if buildflags.DisableExternalRuntimeDownload {
+					return LocalLLMSnapshot{PackageFlavor: "thin"}, errors.New("local_llm_err:store_external_binary_disabled")
+				}
 				return LocalLLMSnapshot{PackageFlavor: "thin"}, errors.New("dive-launcher is required to download managed local models")
 			}
 			st, err := lc.LocalLLMDownload(ctx, modelID, useMirror)
@@ -2284,8 +2332,14 @@ func (a *DesktopApp) Run() error {
 			case control.ActionRestartAfterTCC:
 				// Audit P0-1 & P1-2: Explicit user clicks on "Restart to Apply" persist pending_tcc_restart
 				// without permanent single-use lockout, and preserve user flags cleanly on Relaunch.
+				// Inside macOS App Sandbox (MAS-12), /usr/bin/open -n self-relaunch is unreliable;
+				// cleanly quit so the user can reopen Dive Makeup from Applications.
 				if a.Core.PrepareManualTCCRestart() {
-					mygo.App.Relaunch(a.relaunchArgs()...)
+					if buildflags.DisableSelfRelaunch {
+						mygo.App.Quit()
+					} else {
+						mygo.App.Relaunch(a.relaunchArgs()...)
+					}
 				}
 			case control.ActionOpenSettings, control.ActionSwitchProvider:
 				openSettings()
@@ -2537,6 +2591,10 @@ func (a *DesktopApp) Run() error {
 
 		// Wire two-step user consent mode switching strictly through dive-launcher's local control socket (ADR-0004).
 		a.LiveBar.OnConfirmEnableExec = func() {
+			if buildflags.DisableControlledExecution {
+				a.LiveBar.SetExecMode(false, "")
+				return
+			}
 			a.ipcMu.Lock()
 			lc := a.launcherClient
 			a.ipcMu.Unlock()

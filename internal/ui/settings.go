@@ -16,6 +16,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/web-casa/divemakeup/internal/buildflags"
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/engine/tutor"
@@ -188,6 +189,8 @@ type SettingsState struct {
 	ToggleMaxSecs        *ui.Signal[string]
 	ProtectTerminal      *ui.Signal[bool]
 	HideFromScreenShare  *ui.Signal[bool]
+	ConsentedAIProviders *ui.Signal[*[]string]
+	AIConsentRevokeMsg   *ui.Signal[string]
 	MaxSessionMin        *ui.Signal[string]
 	SoftCostUSD          *ui.Signal[string]
 	HardCostUSD          *ui.Signal[string]
@@ -233,6 +236,7 @@ type SettingsState struct {
 	OnOpenReplay                      func()
 	OnBuildSupportReport              func() (string, error)
 	OnExportSupportReport             func() (string, string, error)
+	OnRevokeAIConsents                func() (int, error)
 	OnOpenURL                         func(url string)
 	OnClose                           func()
 	OnContext                         func(ctx *ui.Context)
@@ -401,6 +405,8 @@ func NewSettingsState(langSig *ui.Signal[Language], initialCfg config.Config, ke
 		ToggleMaxSecs:           ui.NewSignal(strconv.Itoa(cfg.Audio.MaxTogglePTTDurationSec)),
 		ProtectTerminal:         ui.NewSignal(cfg.Privacy.ProtectTerminals),
 		HideFromScreenShare:     ui.NewSignal(cfg.Privacy.HideWindowsFromScreenShare),
+		ConsentedAIProviders:    newStringSliceSignal(cfg.Privacy.ConsentedAIProviders),
+		AIConsentRevokeMsg:      ui.NewSignal(""),
 		MaxSessionMin:           ui.NewSignal(strconv.Itoa(cfg.Budget.MaxSessionMinutes)),
 		SoftCostUSD:             ui.NewSignal(fmt.Sprintf("%.2f", cfg.Budget.SoftCostWarningUSD)),
 		HardCostUSD:             ui.NewSignal(fmt.Sprintf("%.2f", cfg.Budget.HardCostLimitUSD)),
@@ -434,6 +440,24 @@ func (st *SettingsState) SetCompletedSandboxes(ids []string) {
 	}
 	cp := slices.Clone(ids)
 	st.CompletedSandboxes.Set(&cp)
+}
+
+func newStringSliceSignal(vals []string) *ui.Signal[*[]string] {
+	cp := slices.Clone(vals)
+	return ui.NewSignal(&cp)
+}
+
+// SetConsentedAIProviders updates the displayed third-party AI consent list on the UI thread
+// and keeps st.baseCfg aligned so saving unrelated settings never overwrites consent state.
+func (st *SettingsState) SetConsentedAIProviders(ids []string) {
+	if st == nil {
+		return
+	}
+	cp := slices.Clone(ids)
+	st.baseCfg.Privacy.ConsentedAIProviders = slices.Clone(ids)
+	if st.ConsentedAIProviders != nil {
+		st.ConsentedAIProviders.Set(&cp)
+	}
 }
 
 // ClearDraft immediately clears any unsaved API key draft, invalidates in-flight probes,
@@ -842,6 +866,10 @@ func (st *SettingsState) syncFromConfigCore(cfg config.Config, keyConfigured boo
 	st.ProtectTerminal.Set(clean.Privacy.ProtectTerminals)
 	if st.HideFromScreenShare != nil {
 		st.HideFromScreenShare.Set(clean.Privacy.HideWindowsFromScreenShare)
+	}
+	st.SetConsentedAIProviders(clean.Privacy.ConsentedAIProviders)
+	if st.AIConsentRevokeMsg != nil {
+		st.AIConsentRevokeMsg.Set("")
 	}
 	st.MaxSessionMin.Set(strconv.Itoa(clean.Budget.MaxSessionMinutes))
 	st.SoftCostUSD.Set(fmt.Sprintf("%.2f", clean.Budget.SoftCostWarningUSD))
@@ -1339,6 +1367,13 @@ func (st *SettingsState) BuildConfig() (config.Config, error) {
 	cfg.Privacy.ProtectTerminals = st.ProtectTerminal.Get()
 	if st.HideFromScreenShare != nil {
 		cfg.Privacy.HideWindowsFromScreenShare = st.HideFromScreenShare.Get()
+	}
+	if st.ConsentedAIProviders != nil {
+		if ptr := st.ConsentedAIProviders.Get(); ptr != nil {
+			cfg.Privacy.ConsentedAIProviders = slices.Clone(*ptr)
+		} else {
+			cfg.Privacy.ConsentedAIProviders = nil
+		}
 	}
 	mins, err := strconv.Atoi(strings.TrimSpace(st.MaxSessionMin.Get()))
 	if err != nil {
@@ -1960,7 +1995,7 @@ func RenderSettings(state *SettingsState) {
 								case TabVoice:
 									renderVoiceTab(state, c)
 								case TabPrivacyBudget:
-									renderPrivacyBudgetTab(state, c)
+									renderPrivacyBudgetTab(state, c, openURL)
 								case TabPracticeReplay:
 									renderPracticeReplayTab(state, lang, c)
 								case TabAbout:
@@ -2357,6 +2392,38 @@ func renderAboutTab(ctx *ui.Context, state *SettingsState, c Copy, reduceFn func
 				ui.Text(c.AboutOpenGitHubBtn).Style(s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
 			})
 		})
+
+		renderGlacierDivider()
+
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+			renderIconTile(iconShield, tokStatusOKBg, tokStatusOKFg)
+			ui.Column().Style(s.Gap(2), s.Grow(1)).Children(func() {
+				ui.Text(storeLabel(state.Lang.Get(), "about_privacy_label")).Style(styleBodyLabel)
+				ui.Text(PrivacyPolicyURL).Style(styleMutedCaption)
+			})
+			ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(storeLabel(state.Lang.Get(), "about_privacy_btn")).OnClick(func() {
+				openURL(PrivacyPolicyURL)
+			}).Children(func() {
+				ui.Icon(iconExternalLink).Style(s.Width(13), s.Height(13), s.TextColor(tokInkSecondary))
+				ui.Text(storeLabel(state.Lang.Get(), "about_privacy_btn")).Style(s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+			})
+		})
+
+		renderGlacierDivider()
+
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+			renderIconTile(iconGlobe, tokSurfaceSubtle, tokInkSecondary)
+			ui.Column().Style(s.Gap(2), s.Grow(1)).Children(func() {
+				ui.Text(storeLabel(state.Lang.Get(), "about_support_label")).Style(styleBodyLabel)
+				ui.Text(SupportURL).Style(styleMutedCaption)
+			})
+			ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(storeLabel(state.Lang.Get(), "about_support_btn")).OnClick(func() {
+				openURL(SupportURL)
+			}).Children(func() {
+				ui.Icon(iconExternalLink).Style(s.Width(13), s.Height(13), s.TextColor(tokInkSecondary))
+				ui.Text(storeLabel(state.Lang.Get(), "about_support_btn")).Style(s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+			})
+		})
 	})
 
 	// Opt-In Software Updates Card
@@ -2521,12 +2588,13 @@ func renderScreenPermsTab(state *SettingsState, lang Language, c Copy) {
 			})
 			ui.Spacer()
 			if showRestart {
-				ui.Row().Style(stylePrimaryPillBtn).Label(c.OnbRestartBtn).OnClick(func() {
+				restartLbl := tccRestartButtonLabel(lang, buildflags.DisableSelfRelaunch)
+				ui.Row().Style(stylePrimaryPillBtn).Label(restartLbl).OnClick(func() {
 					if state.OnRestartAfterTCC != nil {
 						state.OnRestartAfterTCC()
 					}
 				}).Children(func() {
-					ui.Text(c.OnbRestartBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+					ui.Text(restartLbl).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
 				})
 			}
 			if !srNotRequired {
@@ -2774,7 +2842,8 @@ func renderVoiceTab(state *SettingsState, c Copy) {
 	})
 }
 
-func renderPrivacyBudgetTab(state *SettingsState, c Copy) {
+func renderPrivacyBudgetTab(state *SettingsState, c Copy, openURL func(string)) {
+	lang := state.Lang.Get()
 	ui.Text(c.SettingsPrivacySec).Style(stylePageTitle)
 
 	// Privacy Protection Card
@@ -2787,7 +2856,7 @@ func renderPrivacyBudgetTab(state *SettingsState, c Copy) {
 
 		if state.HideFromScreenShare != nil && runtime.GOOS != "linux" {
 			renderGlacierDivider()
-			stealthTitle, stealthDesc := hideFromScreenShareCopy(state.Lang.Get())
+			stealthTitle, stealthDesc := hideFromScreenShareCopy(lang)
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
 				ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(0)).Children(func() {
 					ui.Text(stealthTitle).Style(styleBodyLabel)
@@ -2802,6 +2871,71 @@ func renderPrivacyBudgetTab(state *SettingsState, c Copy) {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
 			renderIconTile(iconShield, tokStatusOKBg, tokStatusOKFg)
 			ui.Text(c.SettingsHardFloor).Style(s.FontSize(14), s.TextColor(tokInkSecondary), s.Grow(1))
+		})
+	})
+
+	// Third-Party Cloud AI Data Sharing Consents & One-Click Revocation Card (Apple 5.1.2(i) & MS Store 10.5)
+	ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+			renderIconTile(iconShield, tokAccentSoft, tokAccent)
+			ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Text(storeLabel(lang, "privacy_ai_consent_title")).Style(styleBodyLabel)
+				ui.Text(storeLabel(lang, "privacy_ai_consent_desc")).Style(styleMutedCaption)
+			})
+		})
+
+		ui.Dynamic(func() {
+			curLang := state.Lang.Get()
+			var consented []string
+			if state.ConsentedAIProviders != nil {
+				if ptr := state.ConsentedAIProviders.Get(); ptr != nil {
+					consented = *ptr
+				}
+			}
+			if len(consented) == 0 {
+				ui.Text(storeLabel(curLang, "privacy_ai_consent_none")).Style(styleMutedCaption)
+			} else {
+				names := make([]string, 0, len(consented))
+				for _, id := range consented {
+					names = append(names, ConsentProviderDisplayName(id))
+				}
+				ui.Text(storeLabel(curLang, "privacy_ai_consent_authorized_prefix")+strings.Join(names, ", ")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary))
+			}
+
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+				revokeLbl := storeLabel(curLang, "privacy_ai_consent_revoke_btn")
+				ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(revokeLbl).Disabled(len(consented) == 0).OnClick(func() {
+					if len(consented) == 0 {
+						return
+					}
+					if state.OnRevokeAIConsents != nil {
+						if _, err := state.OnRevokeAIConsents(); err != nil {
+							state.setFeedback(localizedSettingsError(curLang, err), true)
+							return
+						}
+					}
+					state.SetConsentedAIProviders(nil)
+					if state.AIConsentRevokeMsg != nil {
+						state.AIConsentRevokeMsg.Set(storeLabel(curLang, "privacy_ai_consent_revoked_msg"))
+					}
+				}).Children(func() {
+					ui.Text(revokeLbl).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(tokStatusDangerFg), s.NoWrap(true))
+				})
+				if openURL != nil {
+					ui.Row().Style(styleTextLinkBtn, s.NoShrink(true)).Label(storeLabel(curLang, "about_privacy_btn")).OnClick(func() {
+						openURL(PrivacyPolicyURL)
+					}).Children(func() {
+						ui.Icon(iconExternalLink).Style(s.Width(12), s.Height(12), s.TextColor(tokAccentInk))
+						ui.Text(storeLabel(curLang, "about_privacy_btn")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokAccentInk), s.NoWrap(true))
+					})
+				}
+			})
+
+			if state.AIConsentRevokeMsg != nil {
+				if msg := strings.TrimSpace(state.AIConsentRevokeMsg.Get()); msg != "" {
+					ui.Text(msg).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokStatusOKFg))
+				}
+			}
 		})
 	})
 

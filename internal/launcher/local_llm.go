@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/web-casa/divemakeup/internal/buildflags"
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/ipc"
 )
@@ -32,25 +33,26 @@ import (
 // Closed error sentinels for LocalLLMManager (Codex P1-6: never expose raw URLs, presigned query
 // parameters, filesystem paths, or raw child stderr across IPC or UI status fields).
 var (
-	errLocalDisallowedHost      = errors.New("local_llm: disallowed download host")
-	errLocalTooManyRedirects    = errors.New("local_llm: too many HTTP redirects")
-	errLocalSHA256Required      = errors.New("local_llm: missing 64-hex SHA-256 digest")
-	errLocalSHA256Mismatch      = errors.New("local_llm: SHA-256 mismatch")
-	errLocalSymlinkBlocked      = errors.New("local_llm: symlink path blocked")
-	errLocalUnsupportedPlatform = errors.New("local_llm: unsupported platform for prebuilt runtime")
-	errLocalRuntimeMissing      = errors.New("local_llm: runtime binary missing")
-	errLocalUnknownModel        = errors.New("local_llm: unknown model")
-	errLocalModelNotDownloaded  = errors.New("local_llm: model not downloaded")
-	errLocalInvalidAccelerator  = errors.New("local_llm: invalid accelerator")
-	errLocalInvalidGGUFPath     = errors.New("local_llm: invalid gguf path")
-	errLocalPortUnavailable     = errors.New("local_llm: loopback port unavailable")
-	errLocalProcessStartFailed  = errors.New("local_llm: process start failed")
-	errLocalProcessExited       = errors.New("local_llm: process exited prematurely")
-	errLocalHealthTimeout       = errors.New("local_llm: health check timed out")
-	errLocalTokenPersistFailed  = errors.New("local_llm: token persist failed")
-	errLocalManagerClosed       = errors.New("local_llm: manager closed")
-	errLocalDownloadInProgress  = errors.New("local_llm: download already in progress")
-	errLocalDiskIO              = errors.New("local_llm: local file IO failed")
+	errLocalDisallowedHost              = errors.New("local_llm: disallowed download host")
+	errLocalTooManyRedirects            = errors.New("local_llm: too many HTTP redirects")
+	errLocalSHA256Required              = errors.New("local_llm: missing 64-hex SHA-256 digest")
+	errLocalSHA256Mismatch              = errors.New("local_llm: SHA-256 mismatch")
+	errLocalSymlinkBlocked              = errors.New("local_llm: symlink path blocked")
+	errLocalUnsupportedPlatform         = errors.New("local_llm: unsupported platform for prebuilt runtime")
+	errLocalRuntimeMissing              = errors.New("local_llm: runtime binary missing")
+	errLocalUnknownModel                = errors.New("local_llm: unknown model")
+	errLocalModelNotDownloaded          = errors.New("local_llm: model not downloaded")
+	errLocalInvalidAccelerator          = errors.New("local_llm: invalid accelerator")
+	errLocalInvalidGGUFPath             = errors.New("local_llm: invalid gguf path")
+	errLocalPortUnavailable             = errors.New("local_llm: loopback port unavailable")
+	errLocalProcessStartFailed          = errors.New("local_llm: process start failed")
+	errLocalProcessExited               = errors.New("local_llm: process exited prematurely")
+	errLocalHealthTimeout               = errors.New("local_llm: health check timed out")
+	errLocalTokenPersistFailed          = errors.New("local_llm: token persist failed")
+	errLocalManagerClosed               = errors.New("local_llm: manager closed")
+	errLocalDownloadInProgress          = errors.New("local_llm: download already in progress")
+	errLocalDiskIO                      = errors.New("local_llm: local file IO failed")
+	errLocalStoreExternalBinaryDisabled = errors.New("local_llm: external runtime binary download disabled in store build")
 )
 
 type localHTTPStatusError struct {
@@ -114,6 +116,8 @@ func classifyLocalLLMError(err error) string {
 		return "local_llm_err:download_in_progress"
 	case errors.Is(err, errLocalDiskIO):
 		return "local_llm_err:disk_io"
+	case errors.Is(err, errLocalStoreExternalBinaryDisabled):
+		return "local_llm_err:store_external_binary_disabled"
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) {
@@ -461,6 +465,14 @@ func (m *LocalLLMManager) StartDownload(modelID string, useMirror bool) (ipc.Loc
 	if !isValidSHA256Hex(spec.GGUFSHA256) || (spec.MMProjFile != "" && !isValidSHA256Hex(spec.MMProjSHA256)) {
 		return m.Status(), errors.New(classifyLocalLLMError(errLocalSHA256Required))
 	}
+	// Store Strategy A (Apple 2.4.5(iv)/2.5.2 & Microsoft Store 10.2.7):
+	// When external runtime binary downloads are disabled and no statically bundled llama-server
+	// binary is present, reject downloading/extracting external executables fail-closed.
+	if buildflags.DisableExternalRuntimeDownload {
+		if rtBin, _ := m.resolveRuntimeBinary(); rtBin == "" {
+			return m.Status(), errors.New(classifyLocalLLMError(errLocalStoreExternalBinaryDisabled))
+		}
+	}
 	modelsDir := filepath.Join(m.cacheDir, "models")
 	// Pi P2-4: reject symlink cacheDir/modelsDir BEFORE MkdirAll so we never create dirs through symlinks.
 	if err := ensureNonSymlinkIfExists(m.cacheDir); err != nil {
@@ -566,6 +578,9 @@ func (m *LocalLLMManager) runDownloadPipeline(ctx context.Context, spec config.L
 
 	// 1. On Thin installs lacking a local llama-server binary, automatically fetch & verify pinned MIT runtime.
 	if rtBin, _ := m.resolveRuntimeBinary(); rtBin == "" {
+		if buildflags.DisableExternalRuntimeDownload {
+			return errLocalStoreExternalBinaryDisabled
+		}
 		rtSpec, supported := config.CuratedLlamaRuntime(runtime.GOOS, runtime.GOARCH)
 		if !supported {
 			return errLocalUnsupportedPlatform

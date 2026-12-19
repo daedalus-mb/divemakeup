@@ -1,0 +1,34 @@
+Dive Makeup — Privacy & Data Disclosure Summary
+===============================================
+
+Website:        https://dive.makeup
+Privacy Policy: https://dive.makeup/privacy
+Support:        https://dive.makeup/support
+Source Code:    https://github.com/web-casa/divemakeup (Apache-2.0)
+
+1. Zero Developer Telemetry & No Dive Makeup Cloud Account
+   Dive Makeup runs locally on your device. It requires no Dive Makeup account
+   and transmits zero analytics, crash telemetry, screenshots, or audio to Dive
+   Makeup / WebCasa servers.
+
+2. Offline Sandboxes & Local Loopback Inference
+   All 3 built-in practice sandboxes (flyer_annotate, guide_finder, mock_form)
+   run 100% offline with zero network traffic. Local inference connections to
+   Ollama, LM Studio, Apple oMLX, or AMD Lemonade Server remain strictly on
+   local loopback (127.0.0.1 / localhost / ::1).
+
+3. Explicit Per-Provider Consent for Optional Third-Party Cloud AI (BYOK)
+   When you optionally configure a Bring-Your-Own-Key (BYOK) third-party cloud
+   AI provider (e.g., Alibaba Cloud Qwen, Google Gemini, OpenAI, ByteDance
+   Doubao, DeepSeek, Anthropic Claude, OpenRouter, Groq, SiliconFlow,
+   Cloudflare Workers AI, or a custom remote endpoint), Dive Makeup displays an
+   explicit data-sharing consent prompt naming the provider and data types
+   (privacy-filtered screen captures, optional microphone audio, and text
+   prompts) before sending any data. You can revoke all third-party AI consents
+   at any time in Control Center -> Privacy & Budget.
+
+4. Non-Disableable Privacy Hard Floors & OS Credential Storage
+   Password managers, OS lock/authentication screens, and macOS Secure Input
+   contexts automatically trigger an immediate Safety Pause. API keys are
+   stored exclusively in your OS credential store (macOS Keychain / Windows
+   Credential Manager) and never written to config.json.

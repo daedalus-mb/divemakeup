@@ -88,7 +88,7 @@ check_forbidden_deps() {
 
 # Positive allowlist check for ADR-0002 / ADR-0004 read-only cmd/dive internal packages.
 # internal/ipc is permitted transitively ONLY via AST-audited internal/uiclient (direct imports of internal/ipc by cmd/dive or internal/ui are strictly forbidden below).
-M1_DIVE_ALLOWLIST_RE='^github\.com/web-casa/divemakeup/internal/(domain|dsl|control|decision|config|media|ui|uiclient|ipc|telemetry|ports|privacy|platform/observe|engine/tutor|engine/realtime|adapters/realtime/(qwen|gemini|openai|doubao|custom|mock)|adapters/mygo)($|/)'
+M1_DIVE_ALLOWLIST_RE='^github\.com/web-casa/divemakeup/internal/(buildflags|domain|dsl|control|decision|config|media|ui|uiclient|ipc|telemetry|ports|privacy|platform/observe|engine/tutor|engine/realtime|adapters/realtime/(qwen|gemini|openai|doubao|custom|mock)|adapters/mygo)($|/)'
 
 check_dive_allowlist_selftest() {
   local bad_pkgs=(
@@ -141,6 +141,7 @@ check_dive_allowlist_selftest
 echo "PASS: Gate 2b/2c/2d AST & ADR-0002 M1 allowlist self-tests passed."
 
 ZERO_MYGO_PKGS=(
+  ./internal/buildflags/...
   ./internal/domain/...
   ./internal/dsl/...
   ./internal/ports/...
@@ -210,6 +211,7 @@ check_internal_pkg_coverage() {
 check_internal_pkg_coverage
 
 PURE_CORE_PATTERNS=(
+  ./internal/buildflags/...
   ./internal/dsl/...
   ./internal/control/...
   ./internal/decision/...
@@ -360,4 +362,56 @@ CGO_ENABLED=1 "$GO_BIN" test -race -count=1 ./...
 echo "=== Gate 6: go vet ==="
 "$GO_BIN" vet ./...
 
-echo "=== ALL M0-M3 + ADR-0004 GATES (0-6 + 2b/2c/2d/2e) PASSED ==="
+echo "=== Gate 7: Store channel verification (-tags=mygo_appstore,mas 0-SPI + -tags=msstore + mutual-exclusion) ==="
+if CGO_ENABLED=0 "$GO_BIN" build -tags="mas,msstore" ./internal/buildflags >/dev/null 2>&1; then
+  echo "FAIL [Gate7-Mutex]: combining mas and msstore build tags MUST fail compilation" >&2
+  exit 1
+fi
+for mas_arch in arm64 amd64; do
+  echo "  -> checking MAS build & 0-SPI byte-scan for darwin/${mas_arch} (-tags=mygo_appstore,mas)"
+  (
+    export GOOS=darwin GOARCH="$mas_arch" CGO_ENABLED=0
+    check_forbidden_deps "Gate7-MAS-Gate1:darwin/${mas_arch}" '^github\.com/egoist/mygo($|/)' -tags="mygo_appstore,mas" "${ZERO_MYGO_PKGS[@]}"
+    check_forbidden_deps "Gate7-MAS-Gate2:darwin/${mas_arch}" '^(github\.com/web-casa/divemakeup/internal/(broker|input|executor|store|mcpserver|launcher|platform/takeover)|modernc\.org/sqlite)($|/)' -tags="mygo_appstore,mas" ./cmd/dive
+    mas_out="${BUILD_DIR}/mas-darwin-${mas_arch}"
+    mkdir -p "$mas_out"
+    "$GO_BIN" build -trimpath -tags="mygo_appstore,mas" -o "${mas_out}/dive" ./cmd/dive
+    GO_BIN="$GO_BIN" python3 - "${mas_out}/dive" <<'PY'
+import os, re, subprocess, sys
+go_bin = os.environ["GO_BIN"]
+mygo_dir = subprocess.check_output([go_bin, "list", "-m", "-f", "{{.Dir}}", "github.com/egoist/mygo"], text=True).strip()
+spi_names = re.findall(r'=\s*"([^"]+)"', open(os.path.join(mygo_dir, "internal/darwin/spi.go"), encoding="utf-8").read())
+extra = [
+    "CGSMainConnectionID", "SLSMainConnectionID", "CGSSet", "SLSSet",
+    "CGSGet", "SLSGet", "SkyLight", "PrivateFrameworks", "_cornerMask",
+    "NSViewCornerRadii", "CGWindowListCreateImage", "CGDisplayCreateImage",
+]
+blob = open(sys.argv[1], "rb").read()
+hits = [n for n in spi_names + extra if n.encode("utf-8") in blob]
+if hits:
+    print(f"FAIL [Gate7-MAS-SPI]: {len(hits)} private/forbidden SPI hits in {sys.argv[1]}: {hits[:10]}", file=sys.stderr)
+    sys.exit(1)
+print(f"     0-SPI verified ({len(spi_names) + len(extra)} symbols scanned, 0 hits)")
+PY
+  )
+done
+for ms_arch in amd64 arm64; do
+  echo "  -> checking Microsoft Store build for windows/${ms_arch} (-tags=msstore)"
+  (
+    export GOOS=windows GOARCH="$ms_arch" CGO_ENABLED=0
+    check_forbidden_deps "Gate7-MSStore-Gate1:windows/${ms_arch}" '^github\.com/egoist/mygo($|/)' -tags="msstore" "${ZERO_MYGO_PKGS[@]}"
+    check_forbidden_deps "Gate7-MSStore-Gate2:windows/${ms_arch}" '^(github\.com/web-casa/divemakeup/internal/(broker|input|executor|store|mcpserver|launcher|platform/takeover)|modernc\.org/sqlite)($|/)' -tags="msstore" ./cmd/dive
+    check_forbidden_deps "Gate7-MSStore-Gate2e:windows/${ms_arch}" '^(github\.com/web-casa/divemakeup/internal/(broker|input|executor|store|platform/takeover)|modernc\.org/sqlite)($|/)' -tags="msstore" ./cmd/dive-launcher ./internal/launcher/... ./cmd/dive-runtime ./cmd/dive-mcp ./internal/engine/classic/... ./internal/mcpserver/...
+    check_forbidden_deps "Gate7-MSStore-Gate3:windows/${ms_arch}" '^(github\.com/web-casa/divemakeup/internal/(dsl|ui|uiclient|launcher|broker|ports|privacy|platform|executor|store|mcpserver)|modernc\.org/sqlite)($|/)' -tags="msstore" ./cmd/dive-approval
+    ms_out="${BUILD_DIR}/msstore-windows-${ms_arch}"
+    mkdir -p "$ms_out"
+    "$GO_BIN" build -trimpath -tags="msstore" -ldflags="-H=windowsgui" -o "${ms_out}/" ./cmd/dive ./cmd/dive-approval ./cmd/dive-launcher
+    "$GO_BIN" build -trimpath -tags="msstore" -o "${ms_out}/" ./cmd/dive-broker ./cmd/dive-supervisor ./cmd/dive-runtime ./cmd/dive-mcp
+  )
+done
+echo "  -> running store-channel unit tests (-tags=mas and -tags=msstore)"
+CGO_ENABLED=0 "$GO_BIN" test -tags="mas" -count=1 ./internal/buildflags ./internal/config ./internal/media/speech ./internal/launcher
+CGO_ENABLED=0 "$GO_BIN" test -tags="msstore" -count=1 ./internal/buildflags ./internal/config ./internal/media/speech ./internal/launcher
+echo "PASS: Store channel builds, 0-SPI scan, mutual-exclusion, and store unit tests passed."
+
+echo "=== ALL M0-M3 + ADR-0004 + STORE GATES (0-7 + 2b/2c/2d/2e) PASSED ==="

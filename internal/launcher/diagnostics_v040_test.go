@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/web-casa/divemakeup/internal/buildflags"
 	"github.com/web-casa/divemakeup/internal/config"
 )
 
@@ -43,6 +44,14 @@ func TestCheckLatestReleaseOptIn(t *testing.T) {
 			Body:       io.NopCloser(strings.NewReader(`{"tag_name":"v0.4.1","html_url":"https://github.com/web-casa/divemakeup/releases/tag/v0.4.1"}`)),
 		}, nil
 	})
+
+	if buildflags.DisableSelfUpdate {
+		disabled := checkLatestReleaseWithTransport(context.Background(), "1.0.0", true, config.OfficialReleaseAPIURL, rt)
+		if disabled.Checked || disabled.UpdateAvail || disabled.Error != config.ErrSelfUpdateDisabled.Error() {
+			t.Fatalf("expected ErrSelfUpdateDisabled on store build, got %+v", disabled)
+		}
+		return
+	}
 
 	off := checkLatestReleaseWithTransport(context.Background(), "0.4.0", false, config.OfficialReleaseAPIURL, rt)
 	if off.Checked || off.UpdateAvail {

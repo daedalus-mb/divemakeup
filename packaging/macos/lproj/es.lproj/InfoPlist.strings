@@ -1,0 +1,2 @@
+"NSScreenCaptureUsageDescription" = "Dive Makeup observa únicamente las pantallas que autorices explícitamente para ofrecer tutoría visual en tiempo real y anotaciones de solo lectura. Los entornos de práctica sin conexión funcionan sin permiso de grabación de pantalla.";
+"NSMicrophoneUsageDescription" = "Dive Makeup usa el micrófono solo cuando mantienes pulsado para hablar o activas explícitamente la guía por voz manos libres. La entrada de texto y los entornos sin conexión funcionan sin acceso al micrófono.";

@@ -1,0 +1,2 @@
+"NSScreenCaptureUsageDescription" = "Dive Makeup 僅觀察您明確勾選授權的顯示器，用於提供即時視覺引導與唯讀螢幕標註；離線練習沙盒無需螢幕錄製權限即可使用。";
+"NSMicrophoneUsageDescription" = "Dive Makeup 僅在您按住說話或主動開啟免持語音引導時使用麥克風；文字輸入與離線練習沙盒無需麥克風權限。";

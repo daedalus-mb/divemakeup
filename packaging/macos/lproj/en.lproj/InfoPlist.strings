@@ -1,0 +1,2 @@
+"NSScreenCaptureUsageDescription" = "Dive Makeup observes only the displays you explicitly authorize to provide real-time visual tutoring and read-only screen annotations. Offline practice sandboxes work without screen recording access.";
+"NSMicrophoneUsageDescription" = "Dive Makeup uses your microphone only when you press Hold-to-Talk or explicitly enable hands-free voice tutoring. Text input and offline sandboxes work without microphone access.";

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/web-casa/divemakeup/internal/buildflags"
 )
 
 const (
@@ -29,6 +31,8 @@ var (
 	ErrInvalidSemver = errors.New("config: malformed semver")
 	// ErrDisallowedReleaseURL indicates a release API or HTML URL violated the strict official allowlist.
 	ErrDisallowedReleaseURL = errors.New("config: release URL outside official GitHub allowlist")
+	// ErrSelfUpdateDisabled indicates in-app GitHub Releases update checks are disabled on store channels (MAS / Microsoft Store).
+	ErrSelfUpdateDisabled = errors.New("config: self-update check disabled in store build")
 )
 
 // ReleaseCheckResult describes a strictly read-only, opt-in GitHub Release check outcome.
@@ -213,6 +217,10 @@ func CheckLatestReleaseOptIn(ctx context.Context, currentVersion string, optIn b
 func CheckLatestReleaseWithTransport(ctx context.Context, currentVersion string, optIn bool, apiURL string, transport http.RoundTripper) ReleaseCheckResult {
 	cur := strings.TrimPrefix(strings.TrimSpace(currentVersion), "v")
 	res := ReleaseCheckResult{CurrentVersion: cur}
+	if buildflags.DisableSelfUpdate {
+		res.Error = ErrSelfUpdateDisabled.Error()
+		return res
+	}
 	if !optIn {
 		return res
 	}

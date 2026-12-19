@@ -45,14 +45,16 @@ var forbiddenSymbols = map[string]struct{}{
 
 // Strict positive allowlist for dynamic native libraries/procs/symbols/selectors in read-only observe packages.
 var allowedNativeSymbols = map[string]struct{}{
-	// macOS Frameworks
+	// macOS Frameworks & read-only libSystem environment inspection (MAS-01)
 	"/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics":               {},
 	"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation":           {},
 	"/System/Library/Frameworks/Foundation.framework/Foundation":                   {},
 	"/System/Library/Frameworks/Carbon.framework/Carbon":                           {},
 	"/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit":       {},
 	"/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices": {},
+	"/usr/lib/libSystem.B.dylib":                                                   {},
 	// macOS read-only C symbols
+	"getenv":                                 {},
 	"CGGetActiveDisplayList":                 {},
 	"CGMainDisplayID":                        {},
 	"CGDisplayBounds":                        {},

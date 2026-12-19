@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/web-casa/divemakeup/internal/buildflags"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -84,6 +86,15 @@ func TestCheckLatestReleaseWithTransport_OptInAndErrorDistinction(t *testing.T) 
 			Body:       io.NopCloser(strings.NewReader(`{"tag_name":"v0.4.2","html_url":"https://github.com/web-casa/divemakeup/releases/tag/v0.4.2"}`)),
 		}, nil
 	})
+
+	// Store builds (MAS / Microsoft Store) MUST disable self-update checks without touching transport.
+	if buildflags.DisableSelfUpdate {
+		res := CheckLatestReleaseWithTransport(context.Background(), "1.0.0", true, OfficialReleaseAPIURL, rt)
+		if called || res.Checked || res.UpdateAvail || res.Error != ErrSelfUpdateDisabled.Error() {
+			t.Fatalf("expected ErrSelfUpdateDisabled without network call on store build, got called=%v res=%+v", called, res)
+		}
+		return
+	}
 
 	// optIn=false must NEVER make a network call.
 	res := CheckLatestReleaseWithTransport(context.Background(), "0.4.1", false, OfficialReleaseAPIURL, rt)
