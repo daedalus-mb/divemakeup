@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -45,6 +46,15 @@ var (
 
 	// ErrDryRunIncomplete refuses marking a skill verified before all dry-run steps pass.
 	ErrDryRunIncomplete = errors.New("skills: dry-run verification has not passed all steps")
+
+	// ErrDraftApprovalMismatch indicates the approved SHA-256 does not match the immutable rendered draft snapshot.
+	ErrDraftApprovalMismatch = errors.New("skills: approved draft hash does not match rendered markdown")
+
+	// ErrSkillAlreadyExists refuses overwriting an existing skill directory when allowOverwrite is false.
+	ErrSkillAlreadyExists = errors.New("skills: skill directory already exists")
+
+	// ErrFallbackNotAnchorVerifiable refuses promoting an anchorless standard fallback skill to anchor-verified status.
+	ErrFallbackNotAnchorVerifiable = errors.New("skills: standard fallback skill has no screen anchors and cannot be marked anchor-verified")
 
 	emailPIIRe = regexp.MustCompile(`\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`)
 	jwtPIIRe   = regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b`)
@@ -803,6 +813,85 @@ func RenderSkillMarkdown(draft RecordedSkillDraft) (string, error) {
 	return rendered, nil
 }
 
+// ApprovedDraftSnapshot binds an immutable RecordedSkillDraft copy to the exact rendered
+// SKILL.md bytes and SHA-256 digest shown to the user during Phase C human review.
+type ApprovedDraftSnapshot struct {
+	Draft          RecordedSkillDraft
+	MarkdownBytes  []byte
+	MarkdownSHA256 string
+}
+
+// BuildApprovedDraftSnapshot forces Unverified=true, deep-copies draft slices, renders
+// deterministic SKILL.md bytes, and computes its SHA-256 digest for hash-bound approval.
+func BuildApprovedDraftSnapshot(draft RecordedSkillDraft) (ApprovedDraftSnapshot, error) {
+	cp := cloneRecordedSkillDraft(draft)
+	cp.Unverified = true
+	rendered, err := RenderSkillMarkdown(cp)
+	if err != nil {
+		return ApprovedDraftSnapshot{}, err
+	}
+	mdBytes := []byte(rendered)
+	return ApprovedDraftSnapshot{
+		Draft:          cp,
+		MarkdownBytes:  mdBytes,
+		MarkdownSHA256: sha256Hex(mdBytes),
+	}, nil
+}
+
+// SaveApprovedRecordedSkill writes the exact snap.MarkdownBytes to <skillsRootDir>/<name>/SKILL.md
+// ONLY when approvedSHA256 and the live hash of snap.MarkdownBytes both match snap.MarkdownSHA256,
+// re-validates via ParseSkillMarkdown, and refuses overwriting existing directories when !allowOverwrite.
+func SaveApprovedRecordedSkill(skillsRootDir string, snap ApprovedDraftSnapshot, approvedSHA256 string, allowOverwrite bool) (string, error) {
+	want := strings.TrimSpace(approvedSHA256)
+	if want == "" || !strings.EqualFold(want, snap.MarkdownSHA256) {
+		return "", ErrDraftApprovalMismatch
+	}
+	if len(snap.MarkdownBytes) == 0 || !strings.EqualFold(sha256Hex(snap.MarkdownBytes), snap.MarkdownSHA256) {
+		return "", ErrDraftApprovalMismatch
+	}
+	if !isValidSlug(snap.Draft.Name, MaxSkillNameLen) {
+		return "", fmt.Errorf("%w: invalid skill name %q", ErrInvalidSkill, snap.Draft.Name)
+	}
+	doc, err := ParseSkillMarkdown(snap.MarkdownBytes, TrustUserLocal)
+	if err != nil {
+		return "", err
+	}
+	if doc.Name != snap.Draft.Name {
+		return "", fmt.Errorf("%w: rendered SKILL.md name %q != draft name %q", ErrDirNameMismatch, doc.Name, snap.Draft.Name)
+	}
+	cleanRoot, err := checkSafeNoSymlinkPath(skillsRootDir)
+	if err != nil {
+		return "", err
+	}
+	if !allowOverwrite {
+		targetDir := filepath.Join(cleanRoot, snap.Draft.Name)
+		if info, serr := os.Lstat(targetDir); serr == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return "", fmt.Errorf("%w: %s", ErrSymlinkForbidden, snap.Draft.Name)
+			}
+			return "", fmt.Errorf("%w: %s", ErrSkillAlreadyExists, snap.Draft.Name)
+		} else if !errors.Is(serr, os.ErrNotExist) {
+			return "", serr
+		}
+	}
+	relFile := snap.Draft.Name + "/SKILL.md"
+	if err := atomicWriteInRoot0600(cleanRoot, relFile, snap.MarkdownBytes); err != nil {
+		return "", err
+	}
+	return filepath.Join(cleanRoot, snap.Draft.Name, "SKILL.md"), nil
+}
+
+func cloneRecordedSkillDraft(d RecordedSkillDraft) RecordedSkillDraft {
+	cp := d
+	cp.OS = append([]string(nil), d.OS...)
+	cp.TargetApp.BundleIDs = append([]string(nil), d.TargetApp.BundleIDs...)
+	cp.TargetApp.Executables = append([]string(nil), d.TargetApp.Executables...)
+	cp.TargetApp.WMClasses = append([]string(nil), d.TargetApp.WMClasses...)
+	cp.TargetApp.TitlePatterns = append([]string(nil), d.TargetApp.TitlePatterns...)
+	cp.Steps = append([]RecordedStepDraft(nil), d.Steps...)
+	return cp
+}
+
 // SaveRecordedSkill atomically persists a human-approved recorded skill to
 // <skillsRootDir>/<draft.Name>/SKILL.md with 0700 dir / 0600 file permissions and zero symlinks.
 // Refuses fail-closed whenever humanApproved == false!
@@ -810,23 +899,11 @@ func SaveRecordedSkill(skillsRootDir string, draft RecordedSkillDraft, humanAppr
 	if !humanApproved {
 		return "", ErrHumanApprovalRequired
 	}
-	if !isValidSlug(draft.Name, MaxSkillNameLen) {
-		return "", fmt.Errorf("%w: invalid skill name %q", ErrInvalidSkill, draft.Name)
-	}
-	draft.Unverified = true // Newly saved skills ALWAYS remain unverified until Phase D dry-run succeeds.
-	rendered, err := RenderSkillMarkdown(draft)
+	snap, err := BuildApprovedDraftSnapshot(draft)
 	if err != nil {
 		return "", err
 	}
-	cleanRoot, err := checkSafeNoSymlinkPath(skillsRootDir)
-	if err != nil {
-		return "", err
-	}
-	relFile := draft.Name + "/SKILL.md"
-	if err := atomicWriteInRoot0600(cleanRoot, relFile, []byte(rendered)); err != nil {
-		return "", err
-	}
-	return filepath.Join(cleanRoot, draft.Name, "SKILL.md"), nil
+	return SaveApprovedRecordedSkill(skillsRootDir, snap, snap.MarkdownSHA256, true)
 }
 
 // --- Phase D: GuideMode Dry-Run Verification ---
@@ -842,7 +919,9 @@ type DryRunStepReport struct {
 
 // DryRunVerifier wraps a strictly read-only M1 SkillSession to verify a newly recorded or
 // downloaded skill end-to-end before marking it verified in .local-state.json.
+// Lock ordering: stepMu MUST always be acquired before mu.
 type DryRunVerifier struct {
+	stepMu       sync.Mutex
 	mu           sync.Mutex
 	session      *SkillSession
 	testedSHA256 string
@@ -863,38 +942,125 @@ func StartDryRunGuide(doc *SkillDocument, opts SessionOptions) (*DryRunVerifier,
 	}, nil
 }
 
-// VerifyCurrentStep tests anchor resolution AND postcondition advancement for the current step.
+// Session returns the underlying strictly read-only SkillSession.
+func (v *DryRunVerifier) Session() *SkillSession {
+	return v.session
+}
+
+// StepBack moves the dry-run verifier back one step and clears recorded verification reports
+// for the target step and all subsequent steps so they must be re-verified.
+func (v *DryRunVerifier) StepBack() (StepSnapshot, bool) {
+	v.stepMu.Lock()
+	defer v.stepMu.Unlock()
+	snap, ok := v.session.StepBack()
+	if ok {
+		v.mu.Lock()
+		for i := snap.StepIndex; i < len(v.reports); i++ {
+			v.reports[i] = DryRunStepReport{}
+		}
+		v.mu.Unlock()
+	}
+	return snap, ok
+}
+
+// VerifyCurrentStep serializes anchor resolution AND postcondition advancement for the current step
+// so concurrent polls, manual confirmations, and StepBack calls can never interleave.
 func (v *DryRunVerifier) VerifyCurrentStep(ctx context.Context, obs StepObservation) (DryRunStepReport, StepAdvanceResult, error) {
-	snap := v.session.Snapshot()
-	if snap.Completed || snap.Aborted {
+	v.stepMu.Lock()
+	defer v.stepMu.Unlock()
+
+	startSnap := v.session.Snapshot()
+	if startSnap.Completed || startSnap.Aborted {
 		return DryRunStepReport{}, StepAdvanceResult{}, ErrSkillCompleted
 	}
+
+	if v.session.Document().IsStandardFallback() {
+		if err := v.session.EvaluatePrecondition(obs.ActiveWindow); err != nil {
+			adv := StepAdvanceResult{
+				Advanced:       false,
+				CompletedIndex: -1,
+				NextIndex:      startSnap.StepIndex,
+				PrivacyBlocked: errors.Is(err, ErrSensitiveWindowBlocked),
+				Reason:         "privacy_blocked",
+			}
+			return DryRunStepReport{}, adv, err
+		}
+		if !obs.ManualConfirm {
+			rep := DryRunStepReport{
+				StepIndex:    startSnap.StepIndex,
+				StepID:       startSnap.StepID,
+				AnchorSource: "manual_walkthrough",
+				Passed:       false,
+				Reason:       "waiting_manual_confirm",
+			}
+			adv := StepAdvanceResult{
+				Advanced:       false,
+				CompletedIndex: -1,
+				NextIndex:      startSnap.StepIndex,
+				Reason:         "waiting_manual_confirm",
+			}
+			return rep, adv, nil
+		}
+		adv, err := v.session.AdvanceWithObservation(obs)
+		if err != nil {
+			return DryRunStepReport{}, adv, err
+		}
+		rep := DryRunStepReport{
+			StepIndex:    startSnap.StepIndex,
+			StepID:       startSnap.StepID,
+			AnchorSource: "manual_walkthrough",
+			Passed:       adv.Advanced,
+			Reason:       adv.Reason,
+		}
+		v.mu.Lock()
+		if startSnap.StepIndex >= 0 && startSnap.StepIndex < len(v.reports) {
+			v.reports[startSnap.StepIndex] = rep
+		}
+		v.mu.Unlock()
+		return rep, adv, nil
+	}
+
 	_, anchorSource, err := v.session.ResolveCurrentStepAnchor(ctx, obs)
 	if err != nil {
-		return DryRunStepReport{}, StepAdvanceResult{}, err
+		adv := StepAdvanceResult{
+			Advanced:       false,
+			CompletedIndex: -1,
+			NextIndex:      startSnap.StepIndex,
+			PrivacyBlocked: errors.Is(err, ErrSensitiveWindowBlocked),
+			Reason:         "anchor_resolution_failed",
+		}
+		return DryRunStepReport{}, adv, err
+	}
+	// Ensure step did not shift before advancing.
+	if curSnap := v.session.Snapshot(); curSnap.Completed || curSnap.Aborted || curSnap.StepIndex != startSnap.StepIndex {
+		return DryRunStepReport{}, StepAdvanceResult{}, ErrSkillCompleted
 	}
 	adv, err := v.session.AdvanceWithObservation(obs)
 	if err != nil {
 		return DryRunStepReport{}, adv, err
 	}
 	rep := DryRunStepReport{
-		StepIndex:    snap.StepIndex,
-		StepID:       snap.StepID,
+		StepIndex:    startSnap.StepIndex,
+		StepID:       startSnap.StepID,
 		AnchorSource: anchorSource,
 		Passed:       adv.Advanced,
 		Reason:       adv.Reason,
 	}
 	v.mu.Lock()
-	if snap.StepIndex >= 0 && snap.StepIndex < len(v.reports) {
-		v.reports[snap.StepIndex] = rep
+	if startSnap.StepIndex >= 0 && startSnap.StepIndex < len(v.reports) {
+		v.reports[startSnap.StepIndex] = rep
 	}
 	v.mu.Unlock()
 	return rep, adv, nil
 }
 
-// CompleteAndMarkVerified confirms all steps passed dry-run verification and records verified
+// CompleteAndMarkVerified confirms all anchored steps passed dry-run verification and records verified
 // metadata in reg's .local-state.json (preserving SKILL.md SHA-256 unchanged).
+// Anchorless standard fallback skills return ErrFallbackNotAnchorVerifiable and are never marked anchor-verified.
 func (v *DryRunVerifier) CompleteAndMarkVerified(reg *Registry, appVersion string) ([]DryRunStepReport, error) {
+	v.stepMu.Lock()
+	defer v.stepMu.Unlock()
+
 	snap := v.session.Snapshot()
 	v.mu.Lock()
 	reps := append([]DryRunStepReport(nil), v.reports...)
@@ -902,8 +1068,11 @@ func (v *DryRunVerifier) CompleteAndMarkVerified(reg *Registry, appVersion strin
 	if !snap.Completed {
 		return reps, ErrDryRunIncomplete
 	}
+	if v.session.Document().IsStandardFallback() {
+		return reps, ErrFallbackNotAnchorVerifiable
+	}
 	for _, r := range reps {
-		if !r.Passed || r.AnchorSource == "" {
+		if !r.Passed || r.AnchorSource == "" || r.AnchorSource == "manual_walkthrough" {
 			return reps, ErrDryRunIncomplete
 		}
 	}

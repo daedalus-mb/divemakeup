@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -18,6 +19,7 @@ const (
 	liveBarConsentH     = 160 // Fits Consent title + 2-line warning + 2 action buttons + card padding & shadow
 	liveBarAIConsentH   = 236 // Fits Third-Party AI Consent title + provider + data list + body + privacy link + Agree/Cancel
 	liveBarTranscriptH  = 54
+	liveBarSkillGuideH  = 52 // 44px compact active skill strip + 8px container gap
 )
 
 // LiveBarState holds reactive Signals for Dive Makeup's single-row Liquid Glass floating capsule.
@@ -40,6 +42,9 @@ type LiveBarState struct {
 	AIConsentPending    *ui.Signal[*[]ThirdPartyAIProviderInfo]
 	ExecStatusHint      *ui.Signal[string]
 	TranscriptText      *ui.Signal[string]
+	ActiveSkill         *ui.Signal[*SkillRunStatus]
+	OnSkillNextStep     func()
+	OnSkillStop         func()
 	OnTogglePTT         func(listening bool)
 	OnAbortPTT          func()
 	OnOpenInput         func()
@@ -92,6 +97,7 @@ func NewLiveBarStateWithLang(langSig *ui.Signal[Language], initialEpoch uint64) 
 		AIConsentPending:  ui.NewSignal[*[]ThirdPartyAIProviderInfo](nil),
 		ExecStatusHint:    ui.NewSignal(""),
 		TranscriptText:    ui.NewSignal(""),
+		ActiveSkill:       ui.NewSignal[*SkillRunStatus](nil),
 	}
 }
 
@@ -181,10 +187,27 @@ func (st *LiveBarState) SetAIConsentPending(providers []ThirdPartyAIProviderInfo
 	st.AIConsentPending.Set(&cp)
 }
 
+// SetActiveSkill updates the compact active Desktop Skill guide strip on the LiveBar UI thread
+// using a defensive struct copy so signals never share mutable pointers across windows.
+func (st *LiveBarState) SetActiveSkill(run *SkillRunStatus) {
+	if st == nil || st.ActiveSkill == nil {
+		return
+	}
+	if run == nil {
+		st.ActiveSkill.Set(nil)
+		return
+	}
+	cp := *run
+	st.ActiveSkill.Set(&cp)
+}
+
 // DesiredHeight computes the exact tight window height for visible LiveBar layers so transparent
 // areas below the capsule NEVER create an invisible click-intercepting hole (Audit P0-10).
 func (st *LiveBarState) DesiredHeight() int {
 	h := liveBarCompactH
+	if st.ActiveSkill != nil && st.ActiveSkill.Get() != nil {
+		h += liveBarSkillGuideH
+	}
 	if st.TranscriptText != nil && strings.TrimSpace(st.TranscriptText.Get()) != "" {
 		h += liveBarTranscriptH
 	}
@@ -363,6 +386,18 @@ var (
 		s.Gap(10),
 		s.Align(s.Center),
 		s.Radius(16),
+		s.Background(tokGlassSurface),
+		s.BorderWidth(1),
+		s.BorderColor(tokBorder),
+		s.Shadow(shadowCard, shadowGlassRim),
+	)
+	liveBarSkillStrip = s.Of(
+		s.Width(s.Fill),
+		s.Height(44),
+		s.Padding(s.Pad(0, 12)),
+		s.Gap(8),
+		s.Align(s.Center),
+		s.Radius(14),
 		s.Background(tokGlassSurface),
 		s.BorderWidth(1),
 		s.BorderColor(tokBorder),
@@ -589,6 +624,57 @@ func RenderLiveBar(state *LiveBarState) {
 				}
 			}).Children(func() {
 				ui.Icon(iconMore).Style(s.Width(16), s.Height(16), s.TextColor(tokInkSecondary))
+			})
+		})
+
+		// 1b. Compact Active Desktop Skill Guide Strip (44px + 8px gap == liveBarSkillGuideH).
+		ui.Dynamic(func() {
+			if state.ActiveSkill == nil {
+				return
+			}
+			run := state.ActiveSkill.Get()
+			if run == nil {
+				return
+			}
+			lang := state.Lang.Get()
+			stepNum := run.StepIndex + 1
+			if run.TotalSteps > 0 && stepNum > run.TotalSteps {
+				stepNum = run.TotalSteps
+			}
+			title := strings.TrimSpace(run.StepTitle)
+			if title == "" {
+				title = run.SkillName
+			}
+			stepLine := fmt.Sprintf(skillsLabel(lang, "livebar_step_fmt"), stepNum, run.TotalSteps, title)
+			nextLbl := skillsLabel(lang, "livebar_next_btn")
+			stopLbl := skillsLabel(lang, "livebar_stop_btn")
+			stopAriaLbl := skillsLabel(lang, "stop_guide_btn")
+			ui.Row().Style(liveBarSkillStrip).Material(glacierGlassMaterial(false)).Children(func() {
+				ui.Icon(iconLayers).Style(s.Width(14), s.Height(14), s.TextColor(tokAccent), s.NoShrink(true))
+				ui.Text(stepLine).Style(
+					s.FontSize(12.5),
+					s.FontWeight(s.Medium),
+					s.TextColor(tokInkPrimary),
+					s.Grow(1),
+					s.MinWidth(0),
+					s.MaxLines(1),
+				)
+				ui.Row().Style(stylePrimaryPillBtn, s.Padding(s.Pad(5, 11)), s.NoShrink(true)).Label(nextLbl).OnClick(func() {
+					if state.OnSkillNextStep != nil {
+						state.OnSkillNextStep()
+					}
+				}).Children(func() {
+					ui.Text(nextLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+				})
+				ui.Row().Style(styleDangerPillBtn, s.Padding(s.Pad(5, 10)), s.NoShrink(true)).Label(stopAriaLbl).OnClick(func() {
+					if state.OnSkillStop != nil {
+						state.OnSkillStop()
+						return
+					}
+					state.SetActiveSkill(nil)
+				}).Children(func() {
+					ui.Text(stopLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokStatusDangerFg), s.NoWrap(true))
+				})
 			})
 		})
 

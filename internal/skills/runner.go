@@ -91,6 +91,8 @@ type StepSnapshot struct {
 	EffectiveMode         ExecutionMode `json:"effective_mode"`
 	DowngradedToGuideOnly bool          `json:"downgraded_to_guide_only"`
 	SkillTaint            bool          `json:"skill_taint"`
+	StandardFallback      bool          `json:"standard_fallback,omitempty"`
+	CanGoBack             bool          `json:"can_go_back"`
 	Completed             bool          `json:"completed"`
 	Aborted               bool          `json:"aborted"`
 	AbortReason           string        `json:"abort_reason,omitempty"`
@@ -164,6 +166,13 @@ func NewSkillSession(doc *SkillDocument, opts SessionOptions) (*SkillSession, er
 
 	effective := cp.Desktop.ExecutionMode
 	downgraded := false
+	if cp.standardFallback {
+		// Standard fallback skills are strictly read-only, L0, manual-confirm, and tainted.
+		if cp.Desktop.ExecutionMode != ExecModeGuideOnly || cp.Desktop.RiskCeiling != RiskL0 || len(cp.Desktop.Apps) != 0 {
+			return nil, fmt.Errorf("%w: standard fallback invariant violated", ErrInvalidSkill)
+		}
+		effective = ExecModeGuideOnly
+	}
 	if cp.Trust == TrustWorkspaceUntrusted && effective != ExecModeGuideOnly {
 		effective = ExecModeGuideOnly
 		downgraded = true
@@ -184,12 +193,17 @@ func NewSkillSession(doc *SkillDocument, opts SessionOptions) (*SkillSession, er
 	}
 	pol := privacy.MergeWithDefaults(opts.PrivacyPolicy)
 
+	skillTaint := IsSkillTainted(cp)
+	if cp.standardFallback {
+		skillTaint = true
+	}
+
 	return &SkillSession{
 		doc:                   cp,
 		m1Only:                opts.M1Only,
 		effectiveMode:         effective,
 		downgradedToGuideOnly: downgraded,
-		skillTaint:            IsSkillTainted(cp),
+		skillTaint:            skillTaint,
 		privacyPolicy:         pol,
 		vlm:                   opts.VLM,
 		nowFn:                 nowFn,
@@ -231,6 +245,10 @@ func (s *SkillSession) SkillTaint() bool {
 func (s *SkillSession) Snapshot() StepSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.snapshotLocked()
+}
+
+func (s *SkillSession) snapshotLocked() StepSnapshot {
 	snap := StepSnapshot{
 		SkillName:             s.doc.Name,
 		StepIndex:             s.currentStep,
@@ -238,6 +256,8 @@ func (s *SkillSession) Snapshot() StepSnapshot {
 		EffectiveMode:         s.effectiveMode,
 		DowngradedToGuideOnly: s.downgradedToGuideOnly,
 		SkillTaint:            s.skillTaint,
+		StandardFallback:      s.doc.standardFallback,
+		CanGoBack:             !s.completed && !s.aborted && s.currentStep > 0,
 		Completed:             s.completed,
 		Aborted:               s.aborted,
 		AbortReason:           s.abortReason,
@@ -252,6 +272,64 @@ func (s *SkillSession) Snapshot() StepSnapshot {
 		snap.CueColor = st.VisualCue.Color
 	}
 	return snap
+}
+
+// StepBack moves the active session back one step while resetting per-step settle tracking.
+// Returns (currentSnapshot, false) if already at step 0, completed, or aborted.
+func (s *SkillSession) StepBack() (StepSnapshot, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.completed || s.aborted || s.currentStep <= 0 {
+		return s.snapshotLocked(), false
+	}
+	s.currentStep--
+	s.settleStepIdx = -1
+	s.settleSince = time.Time{}
+	s.lastSettleImg = nil
+	return s.snapshotLocked(), true
+}
+
+// ManualSkipStep explicitly advances the current step in read-only guide mode WITHOUT producing
+// verification evidence. Still enforces the hard privacy floor and active-app match precondition
+// fail-closed.
+func (s *SkillSession) ManualSkipStep(win domain.WindowIdentity) (StepAdvanceResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.completed || s.aborted || s.currentStep >= len(s.doc.Desktop.Steps) {
+		return StepAdvanceResult{}, ErrSkillCompleted
+	}
+	step := s.doc.Desktop.Steps[s.currentStep]
+	if cls := s.privacyPolicy.ClassifyWindow(win); cls.Matched {
+		return StepAdvanceResult{
+			Advanced:       false,
+			PrivacyBlocked: true,
+			Reason:         cls.ReasonCode,
+		}, fmt.Errorf("%w (%s)", ErrSensitiveWindowBlocked, cls.ReasonCode)
+	}
+	if err := s.evaluatePreconditionLocked(step, win); err != nil {
+		return StepAdvanceResult{
+			Advanced:       false,
+			CompletedIndex: -1,
+			NextIndex:      s.currentStep,
+			Reason:         "active_app_mismatch",
+		}, err
+	}
+	completedIdx := s.currentStep
+	s.currentStep++
+	s.settleStepIdx = -1
+	s.settleSince = time.Time{}
+	s.lastSettleImg = nil
+	allDone := s.currentStep >= len(s.doc.Desktop.Steps)
+	if allDone {
+		s.completed = true
+	}
+	return StepAdvanceResult{
+		Advanced:       true,
+		CompletedIndex: completedIdx,
+		NextIndex:      s.currentStep,
+		AllDone:        allDone,
+		Reason:         "manual_skip_unverified",
+	}, nil
 }
 
 // Abort terminates the session cleanly with a closed reason code.
@@ -277,8 +355,13 @@ func (s *SkillSession) evaluatePreconditionLocked(step SkillStep, win domain.Win
 	if cls := s.privacyPolicy.ClassifyWindow(win); cls.Matched {
 		return fmt.Errorf("%w (%s)", ErrSensitiveWindowBlocked, cls.ReasonCode)
 	}
-	if step.Precondition.ActiveAppMatch && !MatchesAnyApp(s.doc.Desktop.Apps, win) {
-		return ErrActiveAppMismatch
+	if step.Precondition.ActiveAppMatch {
+		if strings.TrimSpace(win.AppID) == "" && strings.TrimSpace(win.Title) == "" && !win.Bounds.Valid() {
+			return ErrActiveAppMismatch
+		}
+		if !MatchesAnyApp(s.doc.Desktop.Apps, win) {
+			return ErrActiveAppMismatch
+		}
 	}
 	return nil
 }

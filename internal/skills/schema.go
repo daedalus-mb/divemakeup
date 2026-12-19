@@ -184,13 +184,21 @@ type SkillDocument struct {
 	Desktop DiveDesktopSpec `json:"dive_desktop"`
 
 	// Markdown body & verified provenance metadata.
-	BodyMarkdown  string    `json:"body_markdown,omitempty"`
-	Trust         TrustTier `json:"trust"`
-	SourcePath    string    `json:"source_path,omitempty"`
-	SourceSHA256  string    `json:"source_sha256,omitempty"`
-	HasScriptsDir bool      `json:"has_scripts_dir"`
-	Unverified    bool      `json:"unverified"`
-	Warnings      []string  `json:"warnings,omitempty"`
+	BodyMarkdown     string    `json:"body_markdown,omitempty"`
+	Trust            TrustTier `json:"trust"`
+	SourcePath       string    `json:"source_path,omitempty"`
+	SourceSHA256     string    `json:"source_sha256,omitempty"`
+	HasScriptsDir    bool      `json:"has_scripts_dir"`
+	Unverified       bool      `json:"unverified"`
+	Warnings         []string  `json:"warnings,omitempty"`
+	standardFallback bool
+}
+
+// IsStandardFallback reports whether this document was synthesized from a standard
+// agentskills.io SKILL.md without an explicit dive_desktop extension.
+// Because standardFallback is unexported, external callers cannot forge fallback mode.
+func (d *SkillDocument) IsStandardFallback() bool {
+	return d != nil && d.standardFallback
 }
 
 // DiveDesktopSpec defines the strict Dive Makeup desktop schema embedded under dive_desktop.
@@ -442,17 +450,34 @@ func (d *SkillDocument) Validate() error {
 		seenOS[norm] = struct{}{}
 	}
 
-	if len(spec.Apps) == 0 || len(spec.Apps) > MaxAppsPerSkill {
-		return fmt.Errorf("%w: dive_desktop.apps must contain 1..%d rules", ErrInvalidSkill, MaxAppsPerSkill)
-	}
-	for i, app := range spec.Apps {
-		if err := validateAppRule(i, app); err != nil {
+	if d.standardFallback {
+		if spec.ExecutionMode != ExecModeGuideOnly {
+			return fmt.Errorf("%w: standard fallback skill must use execution_mode guide_only", ErrInvalidSkill)
+		}
+		if spec.RiskCeiling != RiskL0 {
+			return fmt.Errorf("%w: standard fallback skill must declare risk_ceiling L0", ErrInvalidSkill)
+		}
+		if spec.SensitivePolicy != SensitiveDefaultHardFloor {
+			return fmt.Errorf("%w: standard fallback skill must use sensitive_policy default_hard_floor", ErrInvalidSkill)
+		}
+		if len(spec.Apps) != 0 {
+			return fmt.Errorf("%w: standard fallback skill must not declare apps", ErrInvalidSkill)
+		}
+		if err := validateFallbackCapabilities(spec.RequiredCapabilities); err != nil {
 			return err
 		}
-	}
-
-	if err := validateCapabilities(spec.ExecutionMode, spec.RequiredCapabilities); err != nil {
-		return err
+	} else {
+		if len(spec.Apps) == 0 || len(spec.Apps) > MaxAppsPerSkill {
+			return fmt.Errorf("%w: dive_desktop.apps must contain 1..%d rules", ErrInvalidSkill, MaxAppsPerSkill)
+		}
+		for i, app := range spec.Apps {
+			if err := validateAppRule(i, app); err != nil {
+				return err
+			}
+		}
+		if err := validateCapabilities(spec.ExecutionMode, spec.RequiredCapabilities); err != nil {
+			return err
+		}
 	}
 
 	switch spec.RiskCeiling {
@@ -485,7 +510,7 @@ func (d *SkillDocument) Validate() error {
 	}
 	seenStepIDs := make(map[string]struct{}, len(spec.Steps))
 	for i, step := range spec.Steps {
-		if err := validateStep(i, step, spec.ExecutionMode, seenStepIDs); err != nil {
+		if err := validateStep(i, step, spec.ExecutionMode, d.standardFallback, seenStepIDs); err != nil {
 			return err
 		}
 	}
@@ -537,6 +562,23 @@ func validateAppRule(idx int, app AppMatchRule) error {
 	}
 	if err := checkSafeText("apps.version_range", app.VersionRange); err != nil {
 		return err
+	}
+	return nil
+}
+
+func validateFallbackCapabilities(caps []Capability) error {
+	if len(caps) == 0 {
+		return fmt.Errorf("%w: standard fallback required_capabilities must include screen_read", ErrInvalidSkill)
+	}
+	seen := make(map[Capability]struct{}, len(caps))
+	for _, c := range caps {
+		if c != CapScreenRead {
+			return fmt.Errorf("%w: standard fallback skill only permits screen_read capability (got %q)", ErrInvalidSkill, c)
+		}
+		if _, dup := seen[c]; dup {
+			return fmt.Errorf("%w: duplicate capability %q", ErrInvalidSkill, c)
+		}
+		seen[c] = struct{}{}
 	}
 	return nil
 }
@@ -613,7 +655,7 @@ func validateParameter(idx int, p SkillParameter, seen map[string]struct{}) erro
 	return nil
 }
 
-func validateStep(idx int, step SkillStep, mode ExecutionMode, seenIDs map[string]struct{}) error {
+func validateStep(idx int, step SkillStep, mode ExecutionMode, standardFallback bool, seenIDs map[string]struct{}) error {
 	if !isValidSlug(step.ID, 64) {
 		return fmt.Errorf("%w: steps[%d].id %q must match ^[a-z0-9]+(-[a-z0-9]+)*$", ErrInvalidSkill, idx, step.ID)
 	}
@@ -635,9 +677,19 @@ func validateStep(idx int, step SkillStep, mode ExecutionMode, seenIDs map[strin
 		return err
 	}
 
-	// Validate 3-tier anchor strategy.
+	// Validate 3-tier anchor strategy (standard fallback skills strictly omit anchors).
 	a := step.AnchorStrategy
-	if a.AX == nil && a.VLM == nil && a.RelativeROI == nil {
+	if standardFallback {
+		if !step.Precondition.WindowNotSensitive {
+			return fmt.Errorf("%w: standard fallback steps[%d] (%s) must enforce window_not_sensitive", ErrInvalidSkill, idx, step.ID)
+		}
+		if step.Precondition.ActiveAppMatch {
+			return fmt.Errorf("%w: standard fallback steps[%d] (%s) must not require active_app_match", ErrInvalidSkill, idx, step.ID)
+		}
+		if a.AX != nil || a.VLM != nil || a.RelativeROI != nil {
+			return fmt.Errorf("%w: standard fallback steps[%d] (%s) must not declare anchor_strategy", ErrInvalidSkill, idx, step.ID)
+		}
+	} else if a.AX == nil && a.VLM == nil && a.RelativeROI == nil {
 		return fmt.Errorf("%w: steps[%d] (%s) requires at least one anchor_strategy tier (ax, vlm, or relative_roi)", ErrInvalidSkill, idx, step.ID)
 	}
 	if a.AX != nil {
@@ -703,6 +755,9 @@ func validateStep(idx int, step SkillStep, mode ExecutionMode, seenIDs map[strin
 		return fmt.Errorf("%w: steps[%d] (%s) postcondition_verify.timeout_ms out of range [0..%d]", ErrInvalidSkill, idx, step.ID, MaxStepTimeoutMS)
 	}
 	for ci, chk := range pv.Checks {
+		if standardFallback && chk.Kind != CheckManualConfirm {
+			return fmt.Errorf("%w: standard fallback steps[%d] (%s) checks[%d] must be manual_confirm (got %q)", ErrInvalidSkill, idx, step.ID, ci, chk.Kind)
+		}
 		if err := validatePostconditionCheck(idx, step.ID, ci, chk); err != nil {
 			return err
 		}
@@ -710,7 +765,7 @@ func validateStep(idx int, step SkillStep, mode ExecutionMode, seenIDs map[strin
 
 	// Validate optional ActionHint.
 	if step.ActionHint != nil {
-		if mode == ExecModeGuideOnly {
+		if standardFallback || mode == ExecModeGuideOnly {
 			return fmt.Errorf("%w: steps[%d] (%s) action_hint is forbidden on guide_only skills", ErrInvalidSkill, idx, step.ID)
 		}
 		if _, ok := allowedActionHintKinds[step.ActionHint.Kind]; !ok {

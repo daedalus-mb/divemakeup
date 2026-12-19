@@ -58,13 +58,20 @@ var ErrStaleSkillSession = errors.New("tutor: skill session changed or aborted d
 // SkillTutorBridge connects Dive Makeup's pure-Go skills.Registry and skills.SkillSession
 // into the read-only Tutor engine, GuideModeController, WhiteboardCanvas, and zero-free-text
 // SessionLedger without ever breaking M1 read-only isolation boundaries.
+//
+// Lock ordering: opMu MUST always be acquired before mu. RenderCurrentStepCue acquires mu
+// only around state reads and whiteboard commits so slow anchor resolution never blocks Abort.
 type SkillTutorBridge struct {
+	opMu       sync.Mutex
 	mu         sync.Mutex
 	registry   *skills.Registry
 	whiteboard *dsl.WhiteboardCanvas
 	ledger     *SessionLedger
+	appVersion string
 
 	session       *skills.SkillSession
+	dryRun        *skills.DryRunVerifier
+	dryRunMode    bool
 	sessionGen    uint64
 	guideCtrl     *GuideModeController
 	liveCueIDs    []string
@@ -81,6 +88,26 @@ func NewSkillTutorBridge(reg *skills.Registry, wb *dsl.WhiteboardCanvas, ledger 
 		whiteboard: wb,
 		ledger:     ledger,
 	}
+}
+
+// SetAppVersion configures the default app version recorded when a dry-run verification completes.
+func (b *SkillTutorBridge) SetAppVersion(v string) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.appVersion = strings.TrimSpace(v)
+	b.mu.Unlock()
+}
+
+// IsDryRun reports whether the active skill session is running inside Phase D dry-run verification.
+func (b *SkillTutorBridge) IsDryRun() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.session != nil && b.dryRunMode && b.dryRun != nil
 }
 
 // DiscoverForWindow runs Progressive Disclosure Stage 0 (OS+App filter) + Stage 1 (bilingual BM25)
@@ -123,6 +150,9 @@ func (b *SkillTutorBridge) StartSkill(
 	if b == nil || b.registry == nil {
 		return nil, errors.New("tutor: skill registry is not configured")
 	}
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+
 	doc, ok := b.registry.Get(skillName)
 	if !ok {
 		return nil, fmt.Errorf("tutor: desktop skill %q not found", skillName)
@@ -145,6 +175,8 @@ func (b *SkillTutorBridge) StartSkill(
 		b.liveCueIDs = nil
 	}
 	b.session = sess
+	b.dryRun = nil
+	b.dryRunMode = false
 	b.sessionGen++
 	b.guideCtrl = guideCtrl
 	b.activeWinRect = winBounds
@@ -162,9 +194,60 @@ func (b *SkillTutorBridge) StartSkill(
 	return &snap, nil
 }
 
+// StartDryRun activates a single Desktop Skill inside Phase D read-only DryRunVerifier mode.
+func (b *SkillTutorBridge) StartDryRun(
+	sessionID string,
+	epoch uint64,
+	skillName string,
+	opts skills.SessionOptions,
+	winBounds domain.Rect,
+) (*skills.StepSnapshot, error) {
+	if b == nil || b.registry == nil {
+		return nil, errors.New("tutor: skill registry is not configured")
+	}
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+
+	doc, ok := b.registry.Get(skillName)
+	if !ok {
+		return nil, fmt.Errorf("tutor: desktop skill %q not found", skillName)
+	}
+	opts.M1Only = true
+	verifier, err := skills.StartDryRunGuide(doc, opts)
+	if err != nil {
+		return nil, err
+	}
+	guideSteps, err := CompileSkillToGuideSteps(doc, winBounds)
+	if err != nil {
+		return nil, err
+	}
+	guideCtrl := NewGuideModeController(guideSteps)
+
+	b.mu.Lock()
+	if len(b.liveCueIDs) > 0 && b.whiteboard != nil {
+		b.whiteboard.EraseIDs(b.liveCueIDs)
+		b.liveCueIDs = nil
+	}
+	b.session = verifier.Session()
+	b.dryRun = verifier
+	b.dryRunMode = true
+	b.sessionGen++
+	b.guideCtrl = guideCtrl
+	b.activeWinRect = winBounds
+	ledger := b.ledger
+	b.mu.Unlock()
+
+	snap := verifier.Session().Snapshot()
+	if ledger != nil {
+		ledger.Record(sessionID, epoch, LedgerSkillActivated, snap.SkillName, "skill_dry_run", 0, snap.TotalSteps)
+	}
+	return &snap, nil
+}
+
 // RenderCurrentStepCue resolves the current step's 3-tier anchor, emits read-only Whiteboard
 // visual cue annotations (enforcing password-rect exclusion via dsl.ValidateNotOverPasswordRects),
 // and replaces prior step cues cleanly without flickering unrelated drawings.
+// For anchorless standard fallback skills, returns (nil, "text_card", nil) after enforcing privacy.
 func (b *SkillTutorBridge) RenderCurrentStepCue(
 	ctx context.Context,
 	obs skills.StepObservation,
@@ -184,12 +267,28 @@ func (b *SkillTutorBridge) RenderCurrentStepCue(
 	if snap.Completed || snap.Aborted {
 		return nil, "", skills.ErrSkillCompleted
 	}
+	doc := sess.Document()
+	if doc.IsStandardFallback() {
+		if err := sess.EvaluatePrecondition(obs.ActiveWindow); err != nil {
+			return nil, "", err
+		}
+		b.mu.Lock()
+		if b.session != sess || b.sessionGen != gen {
+			b.mu.Unlock()
+			return nil, "text_card", ErrStaleSkillSession
+		}
+		if wb != nil && len(b.liveCueIDs) > 0 {
+			wb.EraseIDs(b.liveCueIDs)
+			b.liveCueIDs = nil
+		}
+		b.mu.Unlock()
+		return nil, "text_card", nil
+	}
 
 	targetRect, source, err := sess.ResolveCurrentStepAnchor(ctx, obs)
 	if err != nil {
 		return nil, "", err
 	}
-	doc := sess.Document()
 	if snap.StepIndex < 0 || snap.StepIndex >= len(doc.Desktop.Steps) {
 		return nil, "", skills.ErrSkillCompleted
 	}
@@ -242,15 +341,65 @@ func (b *SkillTutorBridge) RenderCurrentStepCue(
 	return cmds, source, nil
 }
 
+// StepBack moves the active guide or dry-run session back one step, erases stale cues,
+// and increments sessionGen so any in-flight cue resolution is discarded.
+func (b *SkillTutorBridge) StepBack(sessionID string, epoch uint64) (*skills.StepSnapshot, bool) {
+	if b == nil {
+		return nil, false
+	}
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+
+	b.mu.Lock()
+	sess := b.session
+	dr := b.dryRun
+	isDryRun := b.dryRunMode && dr != nil
+	wb := b.whiteboard
+	ledger := b.ledger
+	b.mu.Unlock()
+
+	if sess == nil {
+		return nil, false
+	}
+	var snap skills.StepSnapshot
+	var ok bool
+	if isDryRun {
+		snap, ok = dr.StepBack()
+	} else {
+		snap, ok = sess.StepBack()
+	}
+	if ok {
+		b.mu.Lock()
+		if b.session == sess {
+			b.sessionGen++
+			if wb != nil && len(b.liveCueIDs) > 0 {
+				wb.EraseIDs(b.liveCueIDs)
+				b.liveCueIDs = nil
+			}
+		}
+		b.mu.Unlock()
+		if ledger != nil {
+			ledger.Record(sessionID, epoch, LedgerSkillStepAdvanced, snap.SkillName, "skill_step_back", 0, snap.StepIndex)
+		}
+	}
+	return &snap, ok
+}
+
 // EvaluateObservation evaluates the active step's Before/After postconditions locally at $0 cloud cost
 // and records zero-free-text progress milestones in SessionLedger.
+// When dry-run mode is active, observations are routed strictly through DryRunVerifier.
 func (b *SkillTutorBridge) EvaluateObservation(
 	sessionID string,
 	epoch uint64,
 	obs skills.StepObservation,
 ) (skills.StepAdvanceResult, error) {
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+
 	b.mu.Lock()
 	sess := b.session
+	dr := b.dryRun
+	isDryRun := b.dryRunMode && dr != nil
 	wb := b.whiteboard
 	ledger := b.ledger
 	b.mu.Unlock()
@@ -258,7 +407,13 @@ func (b *SkillTutorBridge) EvaluateObservation(
 	if sess == nil {
 		return skills.StepAdvanceResult{}, skills.ErrSkillCompleted
 	}
-	res, err := sess.AdvanceWithObservation(obs)
+	var res skills.StepAdvanceResult
+	var err error
+	if isDryRun {
+		_, res, err = dr.VerifyCurrentStep(context.Background(), obs)
+	} else {
+		res, err = sess.AdvanceWithObservation(obs)
+	}
 	snap := sess.Snapshot()
 	if err != nil {
 		if res.PrivacyBlocked && ledger != nil {
@@ -285,6 +440,139 @@ func (b *SkillTutorBridge) EvaluateObservation(
 		}
 	}
 	return res, nil
+}
+
+// ConfirmCurrentStep handles explicit user confirmation of the active step:
+//   - In normal guide mode: calls ManualSkipStep (strictly unverified skip, still enforcing privacy & active-app match).
+//   - In dry-run mode: routes through DryRunVerifier.VerifyCurrentStep (with ManualConfirm=true so steps
+//     declaring manual_confirm can advance while steps requiring other checks remain enforced), and when
+//     AllDone persists verification via CompleteAndMarkVerified (returning verifiedPersisted=true only if
+//     persisted to disk without error).
+func (b *SkillTutorBridge) ConfirmCurrentStep(
+	ctx context.Context,
+	sessionID string,
+	epoch uint64,
+	obs skills.StepObservation,
+	appVersion string,
+) (skills.StepAdvanceResult, bool, error) {
+	if b == nil {
+		return skills.StepAdvanceResult{}, false, skills.ErrSkillCompleted
+	}
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+
+	b.mu.Lock()
+	sess := b.session
+	dr := b.dryRun
+	isDryRun := b.dryRunMode && dr != nil
+	wb := b.whiteboard
+	ledger := b.ledger
+	defaultAppVer := b.appVersion
+	b.mu.Unlock()
+
+	if sess == nil {
+		return skills.StepAdvanceResult{}, false, skills.ErrSkillCompleted
+	}
+
+	if !isDryRun {
+		res, err := sess.ManualSkipStep(obs.ActiveWindow)
+		snap := sess.Snapshot()
+		if err != nil {
+			if res.PrivacyBlocked && ledger != nil {
+				ledger.Record(sessionID, epoch, LedgerSkillAborted, snap.SkillName, "skill_privacy_abort", 0, snap.StepIndex)
+			}
+			return res, false, err
+		}
+		b.mu.Lock()
+		if b.session == sess {
+			b.sessionGen++
+			if res.AllDone && wb != nil && len(b.liveCueIDs) > 0 {
+				wb.EraseIDs(b.liveCueIDs)
+				b.liveCueIDs = nil
+			}
+		}
+		b.mu.Unlock()
+		if ledger != nil {
+			if res.AllDone {
+				ledger.Record(sessionID, epoch, LedgerSkillCompleted, snap.SkillName, "skill_manual_skip", 0, snap.TotalSteps)
+			} else {
+				ledger.Record(sessionID, epoch, LedgerSkillStepAdvanced, snap.SkillName, "skill_manual_skip", 0, res.NextIndex)
+			}
+		}
+		return res, false, nil
+	}
+
+	obs.ManualConfirm = true
+	_, res, err := dr.VerifyCurrentStep(ctx, obs)
+	snap := sess.Snapshot()
+	if err != nil {
+		if res.PrivacyBlocked && ledger != nil {
+			ledger.Record(sessionID, epoch, LedgerSkillAborted, snap.SkillName, "skill_privacy_abort", 0, snap.StepIndex)
+		}
+		return res, false, err
+	}
+	if !res.Advanced {
+		return res, false, nil
+	}
+
+	b.mu.Lock()
+	if b.session == sess {
+		b.sessionGen++
+		if res.AllDone && wb != nil && len(b.liveCueIDs) > 0 {
+			wb.EraseIDs(b.liveCueIDs)
+			b.liveCueIDs = nil
+		}
+	}
+	b.mu.Unlock()
+
+	if res.AllDone {
+		ver := strings.TrimSpace(appVersion)
+		if ver == "" {
+			ver = defaultAppVer
+		}
+		_, verr := dr.CompleteAndMarkVerified(b.registry, ver)
+		if ledger != nil {
+			code := "skill_dry_run_ok"
+			if errors.Is(verr, skills.ErrFallbackNotAnchorVerifiable) {
+				code = "skill_walkthrough_ok"
+			} else if verr != nil {
+				code = "skill_dry_run_persist_err"
+			}
+			ledger.Record(sessionID, epoch, LedgerSkillCompleted, snap.SkillName, code, 0, snap.TotalSteps)
+		}
+		return res, verr == nil, verr
+	}
+	if ledger != nil {
+		ledger.Record(sessionID, epoch, LedgerSkillStepAdvanced, snap.SkillName, "skill_dry_run_step", 0, res.NextIndex)
+	}
+	return res, false, nil
+}
+
+// CompleteDryRun finalizes a completed dry-run session strictly through DryRunVerifier.CompleteAndMarkVerified
+// (verifying every step report + anchor source + tested SHA-256) so auto-advance polling cannot bypass verifier checks.
+func (b *SkillTutorBridge) CompleteDryRun(appVersion string) (bool, error) {
+	if b == nil {
+		return false, skills.ErrSkillCompleted
+	}
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+
+	b.mu.Lock()
+	dr := b.dryRun
+	dryMode := b.dryRunMode
+	defaultAppVer := b.appVersion
+	reg := b.registry
+	b.mu.Unlock()
+
+	if !dryMode || dr == nil {
+		return false, skills.ErrDryRunIncomplete
+	}
+	ver := strings.TrimSpace(appVersion)
+	if ver == "" {
+		ver = defaultAppVer
+	}
+	_, err := dr.CompleteAndMarkVerified(reg, ver)
+	return err == nil, err
 }
 
 // ActivePromptQuarantineBlock returns the current 2-step sliding window wrapped inside
@@ -323,11 +611,16 @@ func (b *SkillTutorBridge) GuideController() *GuideModeController {
 
 // Abort stops the active skill session, erases skill overlay cues, and logs a closed ledger entry.
 func (b *SkillTutorBridge) Abort(sessionID string, epoch uint64, reasonCode string) {
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+
 	b.mu.Lock()
 	sess := b.session
 	wb := b.whiteboard
 	ledger := b.ledger
 	b.session = nil
+	b.dryRun = nil
+	b.dryRunMode = false
 	b.sessionGen++
 	if wb != nil && len(b.liveCueIDs) > 0 {
 		wb.EraseIDs(b.liveCueIDs)

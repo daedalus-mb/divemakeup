@@ -7,6 +7,8 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -174,5 +176,146 @@ func TestSkillTutorBridge_RenderCurrentStepCue_StaleSessionFailsClosed(t *testin
 	}
 	if len(wb.ExportBBoxes()) != 0 {
 		t.Fatalf("aborted skill cue MUST NOT be written to whiteboard; got %d bboxes", len(wb.ExportBBoxes()))
+	}
+}
+
+func TestSkillTutorBridge_DryRun_StepBack_ManualSkip_And_Fallback(t *testing.T) {
+	userDir := t.TempDir()
+	skillMD := `---
+name: bridge-dryrun-skill
+description: Two-step anchored skill for bridge dry-run tests.
+dive_desktop:
+  schema_version: 1
+  execution_mode: guide_only
+  os: [darwin, windows, linux]
+  apps:
+    - display_name: TestApp
+      bundle_ids: [com.example.TestApp]
+  required_capabilities: [screen_read]
+  risk_ceiling: L0
+  sensitive_policy: default_hard_floor
+  steps:
+    - id: step-1
+      title: "First"
+      instruction: "First step."
+      anchor_strategy:
+        relative_roi: { x: 0.1, y: 0.1, width: 0.2, height: 0.1 }
+      visual_cue: { kind: spotlight, color: blue, label: "1" }
+      postcondition_verify:
+        mode: any_of
+        checks: [{ kind: manual_confirm }]
+    - id: step-2
+      title: "Second"
+      instruction: "Second step."
+      anchor_strategy:
+        relative_roi: { x: 0.3, y: 0.3, width: 0.2, height: 0.1 }
+      visual_cue: { kind: spotlight, color: blue, label: "2" }
+      postcondition_verify:
+        mode: any_of
+        checks: [{ kind: manual_confirm }]
+---
+# Bridge Dry Run Skill
+`
+	fallbackMD := `---
+name: bridge-fallback-skill
+description: Standard agentskills.io skill without dive_desktop.
+---
+
+1. Open the app.
+2. Save your file.
+`
+	for name, body := range map[string]string{
+		"bridge-dryrun-skill":   skillMD,
+		"bridge-fallback-skill": fallbackMD,
+	} {
+		dir := filepath.Join(userDir, name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	reg, err := skills.NewRegistry(skills.RegistryOptions{IncludeBuiltin: false, UserDir: userDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wb := dsl.NewWhiteboardCanvas()
+	ledger := NewSessionLedger("sess-br", 1, 64, nil)
+	bridge := NewSkillTutorBridge(reg, wb, ledger)
+	bridge.SetAppVersion("2.0.0")
+
+	win := domain.WindowIdentity{AppID: "com.example.TestApp", Title: "TestApp", Bounds: domain.Rect{X: 0, Y: 0, Width: 800, Height: 600}}
+	sensitiveWin := domain.WindowIdentity{AppID: "1Password", Title: "Vault", IsSecureInput: true, Bounds: win.Bounds}
+
+	// 1. Normal guide mode ConfirmCurrentStep uses ManualSkipStep (unverified, persisted=false).
+	if _, err := bridge.StartSkill("sess-br", 1, "bridge-dryrun-skill", skills.SessionOptions{}, win.Bounds); err != nil {
+		t.Fatal(err)
+	}
+	if bridge.IsDryRun() {
+		t.Fatal("expected IsDryRun()==false in StartSkill mode")
+	}
+	if _, _, err := bridge.ConfirmCurrentStep(context.Background(), "sess-br", 1, skills.StepObservation{ActiveWindow: sensitiveWin}, ""); !errors.Is(err, skills.ErrSensitiveWindowBlocked) {
+		t.Fatalf("expected ErrSensitiveWindowBlocked on ConfirmCurrentStep, got: %v", err)
+	}
+	res1, persisted1, err := bridge.ConfirmCurrentStep(context.Background(), "sess-br", 1, skills.StepObservation{ActiveWindow: win}, "")
+	if err != nil || !res1.Advanced || res1.Reason != "manual_skip_unverified" || persisted1 {
+		t.Fatalf("unexpected normal ConfirmCurrentStep: res=%+v persisted=%v err=%v", res1, persisted1, err)
+	}
+	backSnap, ok := bridge.StepBack("sess-br", 1)
+	if !ok || backSnap.StepIndex != 0 {
+		t.Fatalf("expected StepBack to index 0, got snap=%+v ok=%v", backSnap, ok)
+	}
+
+	// 2. Dry-run mode: EvaluateObservation & ConfirmCurrentStep route through DryRunVerifier and persist verified state.
+	if _, err := bridge.StartDryRun("sess-br", 1, "bridge-dryrun-skill", skills.SessionOptions{}, win.Bounds); err != nil {
+		t.Fatal(err)
+	}
+	if !bridge.IsDryRun() {
+		t.Fatal("expected IsDryRun()==true after StartDryRun")
+	}
+	// Step 1 via EvaluateObservation (requires ManualConfirm=true for manual_confirm check).
+	evalRes, err := bridge.EvaluateObservation("sess-br", 1, skills.StepObservation{ObservedAt: time.Now(), ActiveWindow: win, ManualConfirm: true})
+	if err != nil || !evalRes.Advanced || evalRes.NextIndex != 1 {
+		t.Fatalf("expected dry-run EvaluateObservation step 1 to advance, got res=%+v err=%v", evalRes, err)
+	}
+	// Step back and re-verify both steps via ConfirmCurrentStep.
+	if _, ok := bridge.StepBack("sess-br", 1); !ok {
+		t.Fatal("expected dry-run StepBack to succeed")
+	}
+	rA, pA, err := bridge.ConfirmCurrentStep(context.Background(), "sess-br", 1, skills.StepObservation{ActiveWindow: win}, "")
+	if err != nil || !rA.Advanced || pA {
+		t.Fatalf("dry-run step 1 ConfirmCurrentStep unexpected: res=%+v persisted=%v err=%v", rA, pA, err)
+	}
+	rB, pB, err := bridge.ConfirmCurrentStep(context.Background(), "sess-br", 1, skills.StepObservation{ActiveWindow: win}, "")
+	if err != nil || !rB.Advanced || !rB.AllDone || !pB {
+		t.Fatalf("dry-run step 2 ConfirmCurrentStep should persist verified: res=%+v persisted=%v err=%v", rB, pB, err)
+	}
+	if err := reg.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if d, ok := reg.Get("bridge-dryrun-skill"); !ok || d.Unverified {
+		t.Fatalf("expected bridge-dryrun-skill verified after reload, got ok=%v doc=%+v", ok, d)
+	}
+
+	// 3. Standard fallback skill in dry-run mode: RenderCurrentStepCue returns text_card cleanly,
+	//    and completion returns ErrFallbackNotAnchorVerifiable (verifiedPersisted=false).
+	if _, err := bridge.StartDryRun("sess-br", 1, "bridge-fallback-skill", skills.SessionOptions{}, win.Bounds); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := bridge.RenderCurrentStepCue(context.Background(), skills.StepObservation{ActiveWindow: sensitiveWin}, win.Bounds, nil); !errors.Is(err, skills.ErrSensitiveWindowBlocked) {
+		t.Fatalf("expected fallback RenderCurrentStepCue to block sensitive window, got: %v", err)
+	}
+	cmds, src, err := bridge.RenderCurrentStepCue(context.Background(), skills.StepObservation{ActiveWindow: win}, win.Bounds, nil)
+	if err != nil || cmds != nil || src != "text_card" {
+		t.Fatalf("expected (nil, text_card, nil) for fallback cue, got cmds=%v src=%q err=%v", cmds, src, err)
+	}
+	if _, _, err := bridge.ConfirmCurrentStep(context.Background(), "sess-br", 1, skills.StepObservation{ActiveWindow: win}, ""); err != nil {
+		t.Fatalf("fallback step 1 failed: %v", err)
+	}
+	rEnd, pEnd, err := bridge.ConfirmCurrentStep(context.Background(), "sess-br", 1, skills.StepObservation{ActiveWindow: win}, "")
+	if !rEnd.AllDone || pEnd || !errors.Is(err, skills.ErrFallbackNotAnchorVerifiable) {
+		t.Fatalf("expected ErrFallbackNotAnchorVerifiable & persisted=false, got res=%+v persisted=%v err=%v", rEnd, pEnd, err)
 	}
 }

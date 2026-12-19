@@ -115,8 +115,18 @@ func ParseSkillMarkdown(raw []byte, trust TrustTier) (*SkillDocument, error) {
 		Trust:        trust,
 		SourceSHA256: hex.EncodeToString(sum[:]),
 	}
-	if err := decodeSkillDocument(root, doc); err != nil {
+	hasDiveDesktop, err := decodeSkillDocument(root, doc)
+	if err != nil {
 		return nil, err
+	}
+	if !hasDiveDesktop {
+		if !isValidSlug(doc.Name, MaxSkillNameLen) {
+			return nil, fmt.Errorf("%w: invalid skill name %q (must match ^[a-z0-9]+(-[a-z0-9]+)*$, <= %d chars)", ErrInvalidSkill, doc.Name, MaxSkillNameLen)
+		}
+		if strings.TrimSpace(doc.Description) == "" || len(strings.TrimSpace(doc.Description)) > MaxDescriptionLen {
+			return nil, fmt.Errorf("%w: description must be non-empty and <= %d bytes", ErrInvalidSkill, MaxDescriptionLen)
+		}
+		synthesizeStandardFallback(doc)
 	}
 	if len(doc.AllowedTools) > 0 {
 		doc.Warnings = append(doc.Warnings, "allowed-tools declared in frontmatter: ignored by Dive Makeup (SafetyBroker policy is authoritative)")
@@ -1242,56 +1252,326 @@ func splitMapKeyValue(line string) (key, val string, ok bool) {
 
 // --- Strict Schema Decoder ---
 
-func decodeSkillDocument(root *yamlNode, doc *SkillDocument) error {
+func decodeSkillDocument(root *yamlNode, doc *SkillDocument) (bool, error) {
+	hasDiveDesktop := false
 	for _, k := range root.order {
 		v := root.m[k]
 		switch k {
 		case "name":
 			s, err := nodeAsString(v, "name")
 			if err != nil {
-				return err
+				return false, err
 			}
 			doc.Name = strings.TrimSpace(s)
 		case "description":
 			s, err := nodeAsString(v, "description")
 			if err != nil {
-				return err
+				return false, err
 			}
 			doc.Description = strings.TrimSpace(s)
 		case "license":
 			s, err := nodeAsString(v, "license")
 			if err != nil {
-				return err
+				return false, err
 			}
 			doc.License = strings.TrimSpace(s)
 		case "compatibility":
 			s, err := nodeAsString(v, "compatibility")
 			if err != nil {
-				return err
+				return false, err
 			}
 			doc.Compatibility = strings.TrimSpace(s)
 		case "metadata":
 			m, err := nodeAsStringMap(v, "metadata")
 			if err != nil {
-				return err
+				return false, err
 			}
 			doc.Metadata = m
 		case "allowed-tools":
 			tools, err := nodeAsAllowedTools(v)
 			if err != nil {
-				return err
+				return false, err
 			}
 			doc.AllowedTools = tools
 		case "dive_desktop":
+			hasDiveDesktop = true
 			if err := decodeDiveDesktop(v, &doc.Desktop); err != nil {
-				return err
+				return true, err
 			}
 		default:
 			// Top-level external agent tool metadata keys are tolerated for agentskills.io interop,
 			// but NEVER interpreted or executed.
 		}
 	}
-	return nil
+	return hasDiveDesktop, nil
+}
+
+// --- Standard agentskills.io SKILL.md Conservative Read-Only Fallback ---
+
+type fallbackRawStep struct {
+	title       string
+	instruction string
+}
+
+func synthesizeStandardFallback(doc *SkillDocument) {
+	extracted := extractFallbackSteps(doc.BodyMarkdown, doc.Name, doc.Description)
+	if len(extracted) > MaxStepsPerSkill {
+		extracted = extracted[:MaxStepsPerSkill]
+	}
+	steps := make([]SkillStep, 0, len(extracted))
+	for i, raw := range extracted {
+		title := truncateUTF8Bytes(strings.TrimSpace(raw.title), 256)
+		if title == "" {
+			title = fmt.Sprintf("Step %d", i+1)
+		}
+		instr := truncateUTF8Bytes(strings.TrimSpace(raw.instruction), MaxStringFieldBytes)
+		if instr == "" {
+			instr = title
+		}
+		label := truncateUTF8Bytes(fmt.Sprintf("Step %d: %s", i+1, title), 256)
+		steps = append(steps, SkillStep{
+			ID:          fmt.Sprintf("step-%d", i+1),
+			Title:       title,
+			Instruction: instr,
+			Precondition: StepPrecondition{
+				ActiveAppMatch:     false,
+				WindowNotSensitive: true,
+			},
+			AnchorStrategy: AnchorStrategy{},
+			VisualCue: VisualCue{
+				Kind:  CueStepCard,
+				Color: "blue",
+				Label: label,
+			},
+			PostconditionVerify: PostconditionVerify{
+				Mode:   VerifyAnyOf,
+				Checks: []PostconditionCheck{{Kind: CheckManualConfirm}},
+			},
+		})
+	}
+	doc.Desktop = DiveDesktopSpec{
+		SchemaVersion:        CurrentSchemaVersion,
+		ExecutionMode:        ExecModeGuideOnly,
+		OS:                   []string{"darwin", "windows", "linux"},
+		Apps:                 nil,
+		RequiredCapabilities: []Capability{CapScreenRead},
+		RiskCeiling:          RiskL0,
+		SensitivePolicy:      SensitiveDefaultHardFloor,
+		Steps:                steps,
+	}
+	doc.standardFallback = true
+	doc.Unverified = true
+	doc.Warnings = append(doc.Warnings, "standard agentskills.io SKILL.md without dive_desktop: loaded in M1 read-only manual step-card mode (no screen anchors; manual walkthrough only)")
+}
+
+func extractFallbackSteps(body, name, desc string) []fallbackRawStep {
+	norm := strings.ReplaceAll(body, "\r\n", "\n")
+	lines := strings.Split(norm, "\n")
+
+	// Strip fenced code blocks (``` and ~~~) deterministically before step extraction.
+	var nonCode []string
+	var fenceChar byte
+	fenceLen := 0
+	for _, rawLine := range lines {
+		trimmedLeft := strings.TrimLeft(rawLine, " \t")
+		if fenceLen > 0 {
+			if isClosingFence(trimmedLeft, fenceChar, fenceLen) {
+				fenceChar = 0
+				fenceLen = 0
+			}
+			continue
+		}
+		if fc, fl, ok := parseOpeningFence(trimmedLeft); ok {
+			fenceChar = fc
+			fenceLen = fl
+			continue
+		}
+		nonCode = append(nonCode, rawLine)
+	}
+
+	// Pass 1: ordered list items (e.g. "1. ", "2) ").
+	var listSteps []fallbackRawStep
+	var curLines []string
+	flushList := func() {
+		if len(curLines) == 0 {
+			return
+		}
+		joined := cleanMarkdownText(strings.Join(curLines, " "))
+		curLines = nil
+		if joined == "" {
+			return
+		}
+		title, instr := splitStepTitleAndInstruction(joined)
+		listSteps = append(listSteps, fallbackRawStep{title: title, instruction: instr})
+	}
+	for _, ln := range nonCode {
+		trimmed := strings.TrimSpace(ln)
+		if rest, ok := stripOrderedListMarker(trimmed); ok {
+			flushList()
+			if rest != "" {
+				curLines = append(curLines, rest)
+			}
+			if len(listSteps) >= MaxStepsPerSkill {
+				curLines = nil
+				break
+			}
+			continue
+		}
+		if len(curLines) > 0 {
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				flushList()
+			} else {
+				curLines = append(curLines, trimmed)
+			}
+		}
+	}
+	flushList()
+	if len(listSteps) > 0 {
+		return listSteps
+	}
+
+	// Pass 2: ## / ### Markdown sections.
+	var secSteps []fallbackRawStep
+	var secTitle string
+	var secBody []string
+	inSection := false
+	flushSection := func() {
+		if !inSection {
+			return
+		}
+		title := cleanMarkdownText(secTitle)
+		bodyText := cleanMarkdownText(strings.Join(secBody, " "))
+		inSection = false
+		secTitle = ""
+		secBody = nil
+		if title == "" && bodyText == "" {
+			return
+		}
+		if title == "" {
+			title, bodyText = splitStepTitleAndInstruction(bodyText)
+		} else if bodyText == "" {
+			bodyText = title
+		}
+		secSteps = append(secSteps, fallbackRawStep{title: title, instruction: bodyText})
+	}
+	for _, ln := range nonCode {
+		trimmed := strings.TrimSpace(ln)
+		if heading, ok := parseSectionHeading(trimmed); ok {
+			flushSection()
+			if len(secSteps) >= MaxStepsPerSkill {
+				break
+			}
+			secTitle = heading
+			inSection = true
+			continue
+		}
+		if inSection && trimmed != "" && !strings.HasPrefix(trimmed, "# ") {
+			secBody = append(secBody, trimmed)
+		}
+	}
+	flushSection()
+	if len(secSteps) > 0 {
+		return secSteps
+	}
+
+	// Pass 3: Single overview step fallback.
+	overview := cleanMarkdownText(strings.Join(nonCode, " "))
+	if overview == "" {
+		overview = cleanMarkdownText(desc)
+	}
+	title := cleanMarkdownText(name)
+	if title == "" {
+		title = "Overview"
+	}
+	return []fallbackRawStep{{title: title, instruction: overview}}
+}
+
+func parseOpeningFence(trimmedLeft string) (byte, int, bool) {
+	if len(trimmedLeft) < 3 {
+		return 0, 0, false
+	}
+	ch := trimmedLeft[0]
+	if ch != '`' && ch != '~' {
+		return 0, 0, false
+	}
+	n := 0
+	for n < len(trimmedLeft) && trimmedLeft[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return 0, 0, false
+	}
+	return ch, n, true
+}
+
+func isClosingFence(trimmedLeft string, fenceChar byte, minLen int) bool {
+	n := 0
+	for n < len(trimmedLeft) && trimmedLeft[n] == fenceChar {
+		n++
+	}
+	if n < minLen {
+		return false
+	}
+	return strings.TrimSpace(trimmedLeft[n:]) == ""
+}
+
+func stripOrderedListMarker(trimmed string) (string, bool) {
+	i := 0
+	for i < len(trimmed) && trimmed[i] >= '0' && trimmed[i] <= '9' {
+		i++
+	}
+	if i == 0 || i >= len(trimmed) {
+		return "", false
+	}
+	if trimmed[i] != '.' && trimmed[i] != ')' {
+		return "", false
+	}
+	if i+1 >= len(trimmed) || (trimmed[i+1] != ' ' && trimmed[i+1] != '\t') {
+		return "", false
+	}
+	return strings.TrimSpace(trimmed[i+2:]), true
+}
+
+func parseSectionHeading(trimmed string) (string, bool) {
+	if strings.HasPrefix(trimmed, "### ") {
+		return strings.TrimSpace(strings.TrimPrefix(trimmed, "### ")), true
+	}
+	if strings.HasPrefix(trimmed, "## ") {
+		return strings.TrimSpace(strings.TrimPrefix(trimmed, "## ")), true
+	}
+	return "", false
+}
+
+func cleanMarkdownText(raw string) string {
+	s := strings.ReplaceAll(raw, "**", "")
+	s = strings.ReplaceAll(s, "__", "")
+	s = strings.ReplaceAll(s, "`", "")
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func splitStepTitleAndInstruction(cleaned string) (string, string) {
+	// If formatted as "Title: instruction" or "Title：instruction", split cleanly.
+	for _, sep := range []string{": ", "："} {
+		if idx := strings.Index(cleaned, sep); idx > 0 && idx < 120 {
+			left := strings.TrimSpace(cleaned[:idx])
+			right := strings.TrimSpace(cleaned[idx+len(sep):])
+			if left != "" && right != "" {
+				return truncateUTF8Bytes(left, 256), cleaned
+			}
+		}
+	}
+	return truncateUTF8Bytes(cleaned, 96), cleaned
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return strings.TrimSpace(s[:cut])
 }
 
 func decodeDiveDesktop(node *yamlNode, out *DiveDesktopSpec) error {
@@ -1990,7 +2270,7 @@ func IsSkillTainted(doc *SkillDocument) bool {
 	if doc == nil {
 		return true
 	}
-	return doc.Trust != TrustBuiltinVerified || doc.Unverified || doc.HasScriptsDir
+	return doc.Trust != TrustBuiltinVerified || doc.Unverified || doc.HasScriptsDir || doc.standardFallback
 }
 
 // FormatUntrustedPromptBlock isolates a skill's procedure inside an explicit

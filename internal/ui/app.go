@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -375,16 +376,29 @@ type DesktopApp struct {
 	guidedToScreen atomic.Bool
 	smokeErr       atomic.Value
 
-	// Desktop Skills & M1 Read-Only Record a Skill runtime state (Codex B3).
-	skillsMu       sync.Mutex
-	skillRecOpMu   sync.Mutex
-	skillRecGen    atomic.Uint64
-	skillsReg      *skills.Registry
-	skillsBridge   *tutor.SkillTutorBridge
-	skillRecorder  *skills.SkillRecorder
-	skillRecCancel context.CancelFunc
-	skillRecWg     sync.WaitGroup
-	skillsDir      string
+	// Desktop Skills & M1 Read-Only Record a Skill runtime state (Codex B3 / Option B Track 2).
+	skillsMu           sync.Mutex
+	skillRecOpMu       sync.Mutex
+	skillRecGen        atomic.Uint64
+	skillRunOpMu       sync.Mutex
+	skillRunGen        atomic.Uint64
+	skillStepEpoch     atomic.Uint64
+	skillRunCancel     context.CancelFunc
+	skillRunWg         sync.WaitGroup
+	skillActiveName    string
+	skillStartSHA      string
+	skillAnchorSource  string
+	skillCatalogMu     sync.Mutex
+	skillCatalogGen    atomic.Uint64
+	skillCatalogCancel context.CancelFunc
+	skillCatalog       *skills.VerifiedCatalog
+	skillRemoteClient  *skills.RemoteRegistryClient
+	skillsReg          *skills.Registry
+	skillsBridge       *tutor.SkillTutorBridge
+	skillRecorder      *skills.SkillRecorder
+	skillRecCancel     context.CancelFunc
+	skillRecWg         sync.WaitGroup
+	skillsDir          string
 
 	// Ordered latest-wins persistence for rapid UI preference switches (Codex P2-2).
 	prefSaveMu                    sync.Mutex
@@ -1167,27 +1181,246 @@ func (a *DesktopApp) wireSkillsPanel(smokeExit bool) {
 	a.skillsMu.Lock()
 	a.skillsReg = reg
 	a.skillsDir = regOpts.UserDir
-	a.skillsBridge = tutor.NewSkillTutorBridge(reg, dsl.NewWhiteboardCanvas(), nil)
+	bridge := tutor.NewSkillTutorBridge(reg, dsl.NewWhiteboardCanvas(), nil)
+	bridge.SetAppVersion(AppVersion)
+	a.skillsBridge = bridge
 	a.skillsMu.Unlock()
+
+	a.skillCatalogMu.Lock()
+	if a.skillRemoteClient == nil {
+		a.skillRemoteClient = skills.NewDefaultRemoteRegistryClient()
+	}
+	a.skillCatalogMu.Unlock()
 
 	if reg != nil {
 		a.Settings.Skills.RefreshFromRegistry(reg, runtime.GOOS, domain.WindowIdentity{})
 	}
 
+	makeRunStatus := func(snap *skills.StepSnapshot, dryRun bool, anchorSource string) *SkillRunStatus {
+		if snap == nil || snap.Aborted {
+			return nil
+		}
+		return &SkillRunStatus{
+			SkillName:             snap.SkillName,
+			StepIndex:             snap.StepIndex,
+			TotalSteps:            snap.TotalSteps,
+			StepTitle:             snap.Title,
+			Instruction:           snap.Instruction,
+			DowngradedToGuideOnly: snap.DowngradedToGuideOnly,
+			Completed:             snap.Completed,
+			DryRun:                dryRun,
+			CanGoBack:             snap.CanGoBack,
+			StandardFallback:      snap.StandardFallback,
+			LastAnchorSource:      anchorSource,
+		}
+	}
+
+	postActiveSkill := func(snap *skills.StepSnapshot, dryRun bool, anchorSource string, gen uint64) {
+		if a.skillRunGen.Load() != gen {
+			return
+		}
+		settingsStatus := makeRunStatus(snap, dryRun, anchorSource)
+		liveStatus := makeRunStatus(snap, dryRun, anchorSource)
+		a.Dispatcher.Post(WindowRoleSettings, func() {
+			if a.skillRunGen.Load() != gen {
+				return
+			}
+			if a.Settings != nil && a.Settings.Skills != nil {
+				a.Settings.Skills.SetActiveSessionStatus(settingsStatus)
+			}
+		})
+		a.Dispatcher.Post(WindowRoleLiveBar, func() {
+			if a.skillRunGen.Load() != gen {
+				return
+			}
+			if a.LiveBar != nil {
+				a.LiveBar.SetActiveSkill(liveStatus)
+			}
+		})
+	}
+
+	clearActiveSkillUI := func(gen uint64, statusKey string, tone statusTone) {
+		if a.skillRunGen.Load() != gen {
+			return
+		}
+		a.Dispatcher.Post(WindowRoleSettings, func() {
+			if a.skillRunGen.Load() != gen {
+				return
+			}
+			if a.Settings != nil && a.Settings.Skills != nil {
+				a.Settings.Skills.SetActiveSessionStatus(nil)
+				if statusKey != "" {
+					a.Settings.Skills.StatusTone.Set(tone)
+					a.Settings.Skills.StatusText.Set(skillsLabel(a.Settings.Skills.Lang.Get(), statusKey))
+				}
+			}
+		})
+		a.Dispatcher.Post(WindowRoleLiveBar, func() {
+			if a.skillRunGen.Load() != gen {
+				return
+			}
+			if a.LiveBar != nil {
+				a.LiveBar.SetActiveSkill(nil)
+			}
+		})
+	}
+
+	captureOptionalStepObs := func(ctx context.Context, winBounds domain.Rect) (skills.RecordObservationInput, bool) {
+		if a.Core != nil {
+			if obs, cerr := a.Core.CaptureReadOnlySkillObservation(ctx); cerr == nil {
+				return obs, true
+			}
+		}
+		return skills.RecordObservationInput{
+			ObservedAt: time.Now(),
+			ActiveWindow: domain.WindowIdentity{
+				Bounds: winBounds,
+			},
+		}, false
+	}
+
+	projectStepCue := func(ctx context.Context, b *tutor.SkillTutorBridge, recObs skills.RecordObservationInput, winBounds domain.Rect) (string, error) {
+		if b == nil {
+			return "", nil
+		}
+		activeWin := recObs.ActiveWindow
+		if !activeWin.Bounds.Valid() {
+			activeWin.Bounds = winBounds
+		}
+		cmds, source, cerr := b.RenderCurrentStepCue(
+			ctx,
+			skills.StepObservation{
+				ObservedAt:     recObs.ObservedAt,
+				ActiveWindow:   activeWin,
+				AfterFrame:     recObs.FrameRGBA,
+				SensitiveRects: recObs.SensitiveRects,
+			},
+			winBounds,
+			nil,
+		)
+		if cerr != nil {
+			return source, cerr
+		}
+		if source == "text_card" || len(cmds) == 0 {
+			if a.OverlayManager != nil && source == "text_card" {
+				a.OverlayManager.ClearAll(a.Epochs.Current())
+			}
+			return source, nil
+		}
+		if a.OverlayManager != nil {
+			ep := a.Epochs.Current()
+			targetDisplay := a.primaryOverlayDisplayID()
+			a.OverlayManager.ClearAll(ep)
+			for _, cmd := range cmds {
+				_ = a.OverlayManager.Apply(targetDisplay, ep, cmd)
+			}
+		}
+		return source, nil
+	}
+
+	refreshRegistryUI := func(r *skills.Registry) {
+		if r == nil {
+			return
+		}
+		_ = r.Reload()
+		a.skillCatalogMu.Lock()
+		cat := a.skillCatalog
+		a.skillCatalogMu.Unlock()
+		var catSnap *RemoteCatalogSnapshot
+		if cat != nil {
+			catSnap = buildRemoteCatalogSnapshot(cat, r)
+		}
+		a.Dispatcher.Post(WindowRoleSettings, func() {
+			if a.Settings != nil && a.Settings.Skills != nil {
+				a.Settings.Skills.RefreshFromRegistry(r, runtime.GOOS, domain.WindowIdentity{})
+				if catSnap != nil {
+					a.Settings.Skills.CatalogItems.Set(catSnap)
+				}
+			}
+		})
+	}
+
+	finalizeCompletedSkill := func(gen uint64, name, startSHA string, isDryRun, verifiedPersisted bool, runErr error, r *skills.Registry) {
+		if a.OverlayManager != nil {
+			a.OverlayManager.ClearAll(a.Epochs.Current())
+		}
+		a.skillsMu.Lock()
+		if a.skillRunGen.Load() == gen {
+			a.skillActiveName = ""
+			a.skillStartSHA = ""
+			a.skillAnchorSource = ""
+		}
+		a.skillsMu.Unlock()
+
+		if errors.Is(runErr, skills.ErrFallbackNotAnchorVerifiable) {
+			clearActiveSkillUI(gen, "status_walkthrough_done", toneOK)
+			return
+		}
+		if runErr != nil {
+			a.Dispatcher.Post(WindowRoleSettings, func() {
+				if a.skillRunGen.Load() != gen {
+					return
+				}
+				if a.Settings != nil && a.Settings.Skills != nil {
+					a.Settings.Skills.SetActiveSessionStatus(nil)
+					a.Settings.Skills.StatusTone.Set(toneDanger)
+					a.Settings.Skills.StatusText.Set(runErr.Error())
+				}
+			})
+			a.Dispatcher.Post(WindowRoleLiveBar, func() {
+				if a.skillRunGen.Load() != gen {
+					return
+				}
+				if a.LiveBar != nil {
+					a.LiveBar.SetActiveSkill(nil)
+				}
+			})
+			return
+		}
+		if isDryRun && verifiedPersisted {
+			refreshRegistryUI(r)
+			clearActiveSkillUI(gen, "status_dryrun_verified", toneOK)
+			return
+		}
+		clearActiveSkillUI(gen, "status_skill_completed", toneOK)
+	}
+
 	startGuidedSkill := func(skillName string, dryRun bool) {
-		go func(name string, isDryRun bool) {
+		gen := a.skillRunGen.Add(1)
+		go func(myGen uint64, name string, isDryRun bool) {
+			a.skillRunOpMu.Lock()
+			defer a.skillRunOpMu.Unlock()
+			a.stopSkillRunLoopLocked()
+			if a.skillRunGen.Load() != myGen {
+				return
+			}
+
 			a.skillsMu.Lock()
-			bridge := a.skillsBridge
+			b := a.skillsBridge
 			r := a.skillsReg
 			a.skillsMu.Unlock()
-			if bridge == nil || r == nil {
+			if b == nil || r == nil {
 				return
 			}
 			_ = r.Reload()
+			var startSHA string
+			if doc, ok := r.Get(name); ok {
+				startSHA = doc.SourceSHA256
+			}
 			winBounds := a.Core.PrimaryDisplayBounds()
-			snap, serr := bridge.StartSkill("desktop-skill", a.Epochs.Current(), name, skills.SessionOptions{M1Only: true}, winBounds)
+			ep := a.Epochs.Current()
+			var snap *skills.StepSnapshot
+			var serr error
+			if isDryRun {
+				snap, serr = b.StartDryRun("desktop-skill", ep, name, skills.SessionOptions{M1Only: true}, winBounds)
+			} else {
+				snap, serr = b.StartSkill("desktop-skill", ep, name, skills.SessionOptions{M1Only: true}, winBounds)
+			}
 			if serr != nil {
 				a.Dispatcher.Post(WindowRoleSettings, func() {
+					if a.skillRunGen.Load() != myGen {
+						return
+					}
 					if a.Settings != nil && a.Settings.Skills != nil {
 						a.Settings.Skills.StatusTone.Set(toneDanger)
 						a.Settings.Skills.StatusText.Set(serr.Error())
@@ -1195,28 +1428,24 @@ func (a *DesktopApp) wireSkillsPanel(smokeExit bool) {
 				})
 				return
 			}
-			// Project initial read-only visual cue onto the primary overlay when resolvable.
-			if cmds, _, cerr := bridge.RenderCurrentStepCue(
-				context.Background(),
-				skills.StepObservation{
-					ObservedAt: time.Now(),
-					ActiveWindow: domain.WindowIdentity{
-						Bounds: winBounds,
-					},
-				},
-				winBounds,
-				nil,
-			); cerr == nil && len(cmds) > 0 && a.OverlayManager != nil {
-				ep := a.Epochs.Current()
-				targetDisplay := a.primaryOverlayDisplayID()
-				a.OverlayManager.ClearAll(ep)
-				for _, cmd := range cmds {
-					_ = a.OverlayManager.Apply(targetDisplay, ep, cmd)
-				}
-			}
+
+			runCtx, runCancel := context.WithCancel(context.Background())
+			initRecObs, hasRealObs := captureOptionalStepObs(runCtx, winBounds)
+			anchorSource, _ := projectStepCue(runCtx, b, initRecObs, winBounds)
+
+			a.skillsMu.Lock()
+			a.skillActiveName = name
+			a.skillStartSHA = startSHA
+			a.skillAnchorSource = anchorSource
+			a.skillRunCancel = runCancel
+			a.skillsMu.Unlock()
+
+			postActiveSkill(snap, isDryRun, anchorSource, myGen)
 			a.Dispatcher.Post(WindowRoleSettings, func() {
+				if a.skillRunGen.Load() != myGen {
+					return
+				}
 				if a.Settings != nil && a.Settings.Skills != nil {
-					a.Settings.Skills.SetActiveSession(snap)
 					if isDryRun {
 						a.Settings.Skills.StatusTone.Set(toneAccent)
 						a.Settings.Skills.StatusText.Set(skillsLabel(a.Settings.Skills.Lang.Get(), "status_dryrun_started"))
@@ -1226,29 +1455,314 @@ func (a *DesktopApp) wireSkillsPanel(smokeExit bool) {
 					}
 				}
 			})
-		}(skillName, dryRun)
+
+			// Bounded $0 local auto-advance polling loop (cancels cleanly on stop/replace/Close).
+			// Tracks (prevStepIdx, prevStepEp) so manual Next/Prev ALWAYS resets the pixel/window
+			// baseline before the next poll can evaluate Before/After (Codex P1-3).
+			var prevFrame *image.RGBA
+			var prevWin domain.WindowIdentity
+			prevStepIdx := -1
+			prevStepEp := a.skillStepEpoch.Add(1)
+			if hasRealObs {
+				prevFrame = initRecObs.FrameRGBA
+				prevWin = initRecObs.ActiveWindow
+				if snap != nil {
+					prevStepIdx = snap.StepIndex
+				}
+			}
+			a.skillRunWg.Add(1)
+			go func() {
+				defer a.skillRunWg.Done()
+				ticker := time.NewTicker(1500 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-runCtx.Done():
+						return
+					case <-ticker.C:
+						if a.skillRunGen.Load() != myGen || a.Core == nil {
+							return
+						}
+						recObs, cerr := a.Core.CaptureReadOnlySkillObservation(runCtx)
+						if cerr != nil {
+							// Permission not granted or capture temporarily unavailable: stay idle cleanly.
+							continue
+						}
+						if runCtx.Err() != nil || a.skillRunGen.Load() != myGen {
+							return
+						}
+						curSnap, hasActive := b.ActiveSnapshot()
+						if !hasActive || curSnap.Completed || curSnap.Aborted {
+							return
+						}
+						curStepEp := a.skillStepEpoch.Load()
+						if prevFrame == nil || curSnap.StepIndex != prevStepIdx || curStepEp != prevStepEp {
+							prevFrame = recObs.FrameRGBA
+							prevWin = recObs.ActiveWindow
+							prevStepIdx = curSnap.StepIndex
+							prevStepEp = curStepEp
+							continue
+						}
+						stepObs := skills.StepObservation{
+							ObservedAt:     recObs.ObservedAt,
+							BeforeWindow:   prevWin,
+							ActiveWindow:   recObs.ActiveWindow,
+							BeforeFrame:    prevFrame,
+							AfterFrame:     recObs.FrameRGBA,
+							SensitiveRects: recObs.SensitiveRects,
+						}
+						adv, aerr := b.EvaluateObservation("desktop-skill", a.Epochs.Current(), stepObs)
+						if aerr != nil {
+							if adv.PrivacyBlocked {
+								prevFrame = nil
+								prevWin = domain.WindowIdentity{}
+								prevStepIdx = -1
+							}
+							continue
+						}
+						if !adv.Advanced {
+							continue
+						}
+						prevFrame = recObs.FrameRGBA
+						prevWin = recObs.ActiveWindow
+						prevStepIdx = adv.NextIndex
+						prevStepEp = a.skillStepEpoch.Load()
+						if adv.AllDone {
+							var verifiedPersisted bool
+							var finErr error
+							if isDryRun {
+								verifiedPersisted, finErr = b.CompleteDryRun(AppVersion)
+							}
+							finalizeCompletedSkill(myGen, name, startSHA, isDryRun, verifiedPersisted, finErr, r)
+							return
+						}
+						if nextSnap, ok := b.ActiveSnapshot(); ok {
+							curBounds := a.Core.PrimaryDisplayBounds()
+							src, _ := projectStepCue(runCtx, b, recObs, curBounds)
+							a.skillsMu.Lock()
+							if a.skillRunGen.Load() == myGen {
+								a.skillAnchorSource = src
+							}
+							a.skillsMu.Unlock()
+							postActiveSkill(&nextSnap, isDryRun, src, myGen)
+						}
+					}
+				}
+			}()
+		}(gen, skillName, dryRun)
+	}
+
+	stopGuidedSkill := func() {
+		a.stopSkillRunLoop()
+		a.skillsMu.Lock()
+		b := a.skillsBridge
+		a.skillActiveName = ""
+		a.skillStartSHA = ""
+		a.skillAnchorSource = ""
+		a.skillsMu.Unlock()
+		if b != nil {
+			b.Abort("desktop-skill", a.Epochs.Current(), "skill_user_cancel")
+		}
+		if a.OverlayManager != nil {
+			a.OverlayManager.ClearAll(a.Epochs.Current())
+		}
+		gen := a.skillRunGen.Load()
+		clearActiveSkillUI(gen, "status_skill_stopped", toneNeutral)
+	}
+
+	stepPrevSkill := func() {
+		gen := a.skillRunGen.Load()
+		go func(myGen uint64) {
+			winBounds := a.Core.PrimaryDisplayBounds()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			recObs, _ := captureOptionalStepObs(ctx, winBounds)
+
+			// Codex P2-4 & P1-3: Serialize against start/stop under skillRunOpMu and verify myGen
+			// BEFORE mutating the shared bridge, then bump skillStepEpoch to reset polling baseline.
+			a.skillRunOpMu.Lock()
+			if a.skillRunGen.Load() != myGen {
+				a.skillRunOpMu.Unlock()
+				return
+			}
+			a.skillsMu.Lock()
+			b := a.skillsBridge
+			a.skillsMu.Unlock()
+			if b == nil {
+				a.skillRunOpMu.Unlock()
+				return
+			}
+			snap, ok := b.StepBack("desktop-skill", a.Epochs.Current())
+			if !ok {
+				a.skillRunOpMu.Unlock()
+				return
+			}
+			a.skillStepEpoch.Add(1)
+			isDry := b.IsDryRun()
+			a.skillRunOpMu.Unlock()
+
+			src, _ := projectStepCue(ctx, b, recObs, winBounds)
+			if a.skillRunGen.Load() != myGen {
+				return
+			}
+			a.skillsMu.Lock()
+			if a.skillRunGen.Load() == myGen {
+				a.skillAnchorSource = src
+			}
+			a.skillsMu.Unlock()
+			postActiveSkill(snap, isDry, src, myGen)
+		}(gen)
+	}
+
+	stepNextSkill := func() {
+		gen := a.skillRunGen.Load()
+		go func(myGen uint64) {
+			winBounds := a.Core.PrimaryDisplayBounds()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			recObs, _ := captureOptionalStepObs(ctx, winBounds)
+			activeWin := recObs.ActiveWindow
+			if !activeWin.Bounds.Valid() {
+				activeWin.Bounds = winBounds
+			}
+			stepObs := skills.StepObservation{
+				ObservedAt:     recObs.ObservedAt,
+				ActiveWindow:   activeWin,
+				AfterFrame:     recObs.FrameRGBA,
+				SensitiveRects: recObs.SensitiveRects,
+			}
+
+			// Codex P2-4 & P1-3: Serialize against start/stop under skillRunOpMu and verify myGen
+			// BEFORE mutating the shared bridge, then bump skillStepEpoch to reset polling baseline.
+			a.skillRunOpMu.Lock()
+			if a.skillRunGen.Load() != myGen {
+				a.skillRunOpMu.Unlock()
+				return
+			}
+			a.skillsMu.Lock()
+			b := a.skillsBridge
+			r := a.skillsReg
+			activeName := a.skillActiveName
+			startSHA := a.skillStartSHA
+			a.skillsMu.Unlock()
+			if b == nil {
+				a.skillRunOpMu.Unlock()
+				return
+			}
+			isDryRun := b.IsDryRun()
+			res, verifiedPersisted, cerr := b.ConfirmCurrentStep(ctx, "desktop-skill", a.Epochs.Current(), stepObs, AppVersion)
+			if res.Advanced || res.AllDone {
+				a.skillStepEpoch.Add(1)
+			}
+			a.skillRunOpMu.Unlock()
+
+			if a.skillRunGen.Load() != myGen {
+				return
+			}
+			if res.AllDone {
+				a.stopSkillRunLoop()
+				finalizeCompletedSkill(a.skillRunGen.Load(), activeName, startSHA, isDryRun, verifiedPersisted, cerr, r)
+				return
+			}
+			if cerr != nil {
+				a.Dispatcher.Post(WindowRoleSettings, func() {
+					if a.skillRunGen.Load() != myGen {
+						return
+					}
+					if a.Settings != nil && a.Settings.Skills != nil {
+						a.Settings.Skills.StatusTone.Set(toneWarn)
+						a.Settings.Skills.StatusText.Set(cerr.Error())
+					}
+				})
+				return
+			}
+			if !res.Advanced {
+				a.Dispatcher.Post(WindowRoleSettings, func() {
+					if a.skillRunGen.Load() != myGen {
+						return
+					}
+					if a.Settings != nil && a.Settings.Skills != nil {
+						a.Settings.Skills.StatusTone.Set(toneNeutral)
+						a.Settings.Skills.StatusText.Set(skillsLabel(a.Settings.Skills.Lang.Get(), "status_step_waiting_verify"))
+					}
+				})
+				return
+			}
+			if nextSnap, ok := b.ActiveSnapshot(); ok {
+				src, _ := projectStepCue(ctx, b, recObs, winBounds)
+				if a.skillRunGen.Load() != myGen {
+					return
+				}
+				a.skillsMu.Lock()
+				if a.skillRunGen.Load() == myGen {
+					a.skillAnchorSource = src
+				}
+				a.skillsMu.Unlock()
+				postActiveSkill(&nextSnap, isDryRun, src, myGen)
+			}
+		}(gen)
+	}
+
+	redrawSkillCue := func() {
+		gen := a.skillRunGen.Load()
+		go func(myGen uint64) {
+			winBounds := a.Core.PrimaryDisplayBounds()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			recObs, _ := captureOptionalStepObs(ctx, winBounds)
+
+			a.skillRunOpMu.Lock()
+			if a.skillRunGen.Load() != myGen {
+				a.skillRunOpMu.Unlock()
+				return
+			}
+			a.skillsMu.Lock()
+			b := a.skillsBridge
+			a.skillsMu.Unlock()
+			if b == nil {
+				a.skillRunOpMu.Unlock()
+				return
+			}
+			isDry := b.IsDryRun()
+			a.skillRunOpMu.Unlock()
+
+			src, cerr := projectStepCue(ctx, b, recObs, winBounds)
+			if a.skillRunGen.Load() != myGen {
+				return
+			}
+			if cerr != nil {
+				a.Dispatcher.Post(WindowRoleSettings, func() {
+					if a.skillRunGen.Load() != myGen {
+						return
+					}
+					if a.Settings != nil && a.Settings.Skills != nil {
+						a.Settings.Skills.StatusTone.Set(toneWarn)
+						a.Settings.Skills.StatusText.Set(cerr.Error())
+					}
+				})
+				return
+			}
+			a.skillsMu.Lock()
+			if a.skillRunGen.Load() == myGen {
+				a.skillAnchorSource = src
+			}
+			a.skillsMu.Unlock()
+			if curSnap, ok := b.ActiveSnapshot(); ok {
+				postActiveSkill(&curSnap, isDry, src, myGen)
+			}
+		}(gen)
 	}
 
 	a.Settings.Skills.OnStartSkill = func(skillName string) {
 		startGuidedSkill(skillName, false)
 	}
-	a.Settings.Skills.OnStopSkill = func() {
-		a.skillsMu.Lock()
-		bridge := a.skillsBridge
-		a.skillsMu.Unlock()
-		if bridge != nil {
-			bridge.Abort("desktop-skill", a.Epochs.Current(), "skill_user_cancel")
-		}
-		if a.OverlayManager != nil {
-			a.OverlayManager.ClearAll(a.Epochs.Current())
-		}
-		a.Dispatcher.Post(WindowRoleSettings, func() {
-			if a.Settings != nil && a.Settings.Skills != nil {
-				a.Settings.Skills.SetActiveSession(nil)
-				a.Settings.Skills.StatusTone.Set(toneNeutral)
-				a.Settings.Skills.StatusText.Set(skillsLabel(a.Settings.Skills.Lang.Get(), "status_skill_stopped"))
-			}
-		})
+	a.Settings.Skills.OnStopSkill = stopGuidedSkill
+	a.Settings.Skills.OnPrevStep = stepPrevSkill
+	a.Settings.Skills.OnNextStep = stepNextSkill
+	a.Settings.Skills.OnRedrawCue = redrawSkillCue
+	if a.LiveBar != nil {
+		a.LiveBar.OnSkillNextStep = stepNextSkill
+		a.LiveBar.OnSkillStop = stopGuidedSkill
 	}
 	a.Settings.Skills.OnStartRecord = func() {
 		gen := a.skillRecGen.Add(1)
@@ -1342,6 +1856,48 @@ func (a *DesktopApp) wireSkillsPanel(smokeExit bool) {
 			})
 		}()
 	}
+	a.Settings.Skills.OnMarkRecordStep = func() {
+		go func() {
+			a.skillsMu.Lock()
+			rec := a.skillRecorder
+			a.skillsMu.Unlock()
+			if rec == nil || a.Core == nil {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			obs, err := a.Core.CaptureReadOnlySkillObservation(ctx)
+			if err != nil {
+				a.Dispatcher.Post(WindowRoleSettings, func() {
+					if a.Settings != nil && a.Settings.Skills != nil {
+						a.Settings.Skills.StatusTone.Set(toneWarn)
+						a.Settings.Skills.StatusText.Set(skillsLabel(a.Settings.Skills.Lang.Get(), "err_mark_step_unavailable"))
+					}
+				})
+				return
+			}
+			obs.ManualBookmark = true
+			if _, oerr := rec.ObserveFrame(obs); oerr != nil {
+				a.Dispatcher.Post(WindowRoleSettings, func() {
+					if a.Settings != nil && a.Settings.Skills != nil {
+						a.Settings.Skills.StatusTone.Set(toneWarn)
+						a.Settings.Skills.StatusText.Set(oerr.Error())
+					}
+				})
+				return
+			}
+			stepsCount := rec.EventCount()
+			rep := rec.PrivacyReport()
+			a.Dispatcher.Post(WindowRoleSettings, func() {
+				if a.Settings != nil && a.Settings.Skills != nil {
+					a.Settings.Skills.RecordedSteps.Set(stepsCount)
+					a.Settings.Skills.PrivacyGaps.Set(rep.DroppedSensitiveFrames)
+					a.Settings.Skills.StatusTone.Set(toneOK)
+					a.Settings.Skills.StatusText.Set(skillsLabel(a.Settings.Skills.Lang.Get(), "status_step_marked"))
+				}
+			})
+		}()
+	}
 	a.Settings.Skills.OnSaveDraft = func(draft skills.RecordedSkillDraft, approved bool) error {
 		a.skillsMu.Lock()
 		dir := a.skillsDir
@@ -1357,18 +1913,271 @@ func (a *DesktopApp) wireSkillsPanel(smokeExit bool) {
 		if _, err := skills.SaveRecordedSkill(dir, draft, approved); err != nil {
 			return err
 		}
-		if r != nil {
-			_ = r.Reload()
-			a.Dispatcher.Post(WindowRoleSettings, func() {
-				if a.Settings != nil && a.Settings.Skills != nil {
-					a.Settings.Skills.RefreshFromRegistry(r, runtime.GOOS, domain.WindowIdentity{})
-				}
-			})
+		refreshRegistryUI(r)
+		return nil
+	}
+	a.Settings.Skills.OnSaveApprovedDraft = func(snap skills.ApprovedDraftSnapshot, approvedHash string, allowOverwrite bool) error {
+		a.skillsMu.Lock()
+		dir := a.skillsDir
+		r := a.skillsReg
+		a.skillsMu.Unlock()
+		if strings.TrimSpace(dir) == "" {
+			if opts := skills.DefaultRegistryOptions(); opts.UserDir != "" {
+				dir = opts.UserDir
+			} else {
+				return errors.New("skills: user skills directory unavailable")
+			}
 		}
+		if _, err := skills.SaveApprovedRecordedSkill(dir, snap, approvedHash, allowOverwrite); err != nil {
+			return err
+		}
+		refreshRegistryUI(r)
 		return nil
 	}
 	a.Settings.Skills.OnDryRunVerify = func(skillName string) {
 		startGuidedSkill(skillName, true)
+	}
+	a.Settings.Skills.OnRefreshCatalog = func() {
+		gen := a.skillCatalogGen.Add(1)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		a.skillCatalogMu.Lock()
+		if a.skillCatalogCancel != nil {
+			a.skillCatalogCancel()
+		}
+		a.skillCatalogCancel = cancel
+		client := a.skillRemoteClient
+		a.skillCatalogMu.Unlock()
+
+		a.Dispatcher.Post(WindowRoleSettings, func() {
+			if a.skillCatalogGen.Load() != gen {
+				return
+			}
+			if a.Settings != nil && a.Settings.Skills != nil {
+				a.Settings.Skills.CatalogLoading.Set(true)
+				a.Settings.Skills.CatalogError.Set("")
+				a.Settings.Skills.CatalogNotice.Set("")
+			}
+		})
+
+		go func(myGen uint64, fetchCtx context.Context, c *skills.RemoteRegistryClient) {
+			defer cancel()
+			if c == nil {
+				a.Dispatcher.Post(WindowRoleSettings, func() {
+					if a.skillCatalogGen.Load() != myGen {
+						return
+					}
+					if a.Settings != nil && a.Settings.Skills != nil {
+						a.Settings.Skills.CatalogLoading.Set(false)
+						a.Settings.Skills.CatalogError.Set(skillsLabel(a.Settings.Skills.Lang.Get(), "err_catalog_unavailable"))
+					}
+				})
+				return
+			}
+			a.skillsMu.Lock()
+			r := a.skillsReg
+			a.skillsMu.Unlock()
+			var minSeq uint64
+			if r != nil {
+				minSeq = r.LastRegistryReleaseSeq()
+			}
+			cat, ferr := c.FetchCatalog(fetchCtx, minSeq)
+			if a.skillCatalogGen.Load() != myGen {
+				return
+			}
+			if ferr != nil {
+				a.Dispatcher.Post(WindowRoleSettings, func() {
+					if a.skillCatalogGen.Load() != myGen {
+						return
+					}
+					if a.Settings != nil && a.Settings.Skills != nil {
+						a.Settings.Skills.CatalogLoading.Set(false)
+						a.Settings.Skills.CatalogError.Set(ferr.Error())
+					}
+				})
+				return
+			}
+			if r != nil {
+				if seqErr := r.RecordRegistryReleaseSeq(cat.Release().ReleaseSeq); seqErr != nil {
+					a.Dispatcher.Post(WindowRoleSettings, func() {
+						if a.skillCatalogGen.Load() != myGen {
+							return
+						}
+						if a.Settings != nil && a.Settings.Skills != nil {
+							a.Settings.Skills.CatalogLoading.Set(false)
+							a.Settings.Skills.CatalogError.Set(seqErr.Error())
+						}
+					})
+					return
+				}
+			}
+			a.skillCatalogMu.Lock()
+			a.skillCatalog = cat
+			a.skillCatalogMu.Unlock()
+			snap := buildRemoteCatalogSnapshot(cat, r)
+			a.Dispatcher.Post(WindowRoleSettings, func() {
+				if a.skillCatalogGen.Load() != myGen {
+					return
+				}
+				if a.Settings != nil && a.Settings.Skills != nil {
+					a.Settings.Skills.CatalogLoading.Set(false)
+					a.Settings.Skills.CatalogItems.Set(snap)
+					lang := a.Settings.Skills.Lang.Get()
+					a.Settings.Skills.CatalogNotice.Set(fmt.Sprintf(skillsLabel(lang, "status_catalog_refreshed_fmt"), snap.ReleaseSeq, len(snap.Items)))
+				}
+			})
+		}(gen, ctx, client)
+	}
+	a.Settings.Skills.OnInstallRemoteSkill = func(cat *skills.VerifiedCatalog, entry skills.RegistrySkillEntry, overwrite bool) {
+		a.Dispatcher.Post(WindowRoleSettings, func() {
+			if a.Settings != nil && a.Settings.Skills != nil {
+				a.Settings.Skills.InstallingName.Set(entry.Name)
+				a.Settings.Skills.CatalogError.Set("")
+				a.Settings.Skills.CatalogNotice.Set("")
+			}
+		})
+		go func(catalog *skills.VerifiedCatalog, e skills.RegistrySkillEntry, allowOW bool) {
+			a.skillCatalogMu.Lock()
+			client := a.skillRemoteClient
+			latestCat := a.skillCatalog
+			a.skillCatalogMu.Unlock()
+			a.skillsMu.Lock()
+			dir := a.skillsDir
+			r := a.skillsReg
+			a.skillsMu.Unlock()
+			if client == nil {
+				a.Dispatcher.Post(WindowRoleSettings, func() {
+					if a.Settings != nil && a.Settings.Skills != nil {
+						a.Settings.Skills.InstallingName.Set("")
+						a.Settings.Skills.CatalogError.Set(skillsLabel(a.Settings.Skills.Lang.Get(), "err_catalog_unavailable"))
+					}
+				})
+				return
+			}
+			// Codex P1-1: Refuse installing from a stale catalog if a newer release_seq has already been accepted.
+			var minSeq uint64
+			if r != nil {
+				minSeq = r.LastRegistryReleaseSeq()
+			}
+			if latestCat != nil && latestCat.Release().ReleaseSeq > minSeq {
+				minSeq = latestCat.Release().ReleaseSeq
+			}
+			if strings.TrimSpace(dir) == "" {
+				if opts := skills.DefaultRegistryOptions(); opts.UserDir != "" {
+					dir = opts.UserDir
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			doc, _, ierr := client.InstallFromCatalog(ctx, catalog, minSeq, e.Name, e.Version, e.ManifestSHA256, dir, allowOW)
+			if ierr != nil {
+				a.Dispatcher.Post(WindowRoleSettings, func() {
+					if a.Settings != nil && a.Settings.Skills != nil {
+						a.Settings.Skills.InstallingName.Set("")
+						a.Settings.Skills.CatalogError.Set(ierr.Error())
+					}
+				})
+				return
+			}
+			if r != nil {
+				if doc != nil {
+					_ = r.RecordInstalledOrigin(e.Name, e.Version, doc.SourceSHA256)
+				}
+				_ = r.Reload()
+			}
+			a.skillCatalogMu.Lock()
+			curCat := a.skillCatalog
+			a.skillCatalogMu.Unlock()
+			var snap *RemoteCatalogSnapshot
+			if curCat != nil {
+				snap = buildRemoteCatalogSnapshot(curCat, r)
+			}
+			a.Dispatcher.Post(WindowRoleSettings, func() {
+				if a.Settings != nil && a.Settings.Skills != nil {
+					a.Settings.Skills.InstallingName.Set("")
+					if r != nil {
+						a.Settings.Skills.RefreshFromRegistry(r, runtime.GOOS, domain.WindowIdentity{})
+					}
+					if snap != nil {
+						a.Settings.Skills.CatalogItems.Set(snap)
+					}
+					lang := a.Settings.Skills.Lang.Get()
+					a.Settings.Skills.CatalogNotice.Set(fmt.Sprintf(skillsLabel(lang, "discover_installed_ok_fmt"), e.Name, e.Version))
+				}
+			})
+		}(cat, entry, overwrite)
+	}
+}
+
+func buildRemoteCatalogSnapshot(cat *skills.VerifiedCatalog, reg *skills.Registry) *RemoteCatalogSnapshot {
+	if cat == nil {
+		return nil
+	}
+	rel := cat.Release()
+	entries := cat.Entries()
+	items := make([]RemoteSkillItem, 0, len(entries))
+	for _, entry := range entries {
+		var installed bool
+		var instVer string
+		var updateAvail bool
+		if reg != nil {
+			if doc, ok := reg.Get(entry.Name); ok && doc.Trust == skills.TrustUserLocal {
+				installed = true
+				if st, ok := reg.LocalVerificationState(entry.Name); ok {
+					instVer = st.OriginRegistryVersion
+				}
+				if instVer != "" && instVer != entry.Version {
+					updateAvail = true
+				}
+			}
+		}
+		items = append(items, RemoteSkillItem{
+			Entry:            entry,
+			Installed:        installed,
+			InstalledVersion: instVer,
+			UpdateAvailable:  updateAvail,
+			Revoked:          cat.IsRevoked(entry.Name, entry.Version, entry.ManifestSHA256, entry.SkillSHA256),
+		})
+	}
+	return &RemoteCatalogSnapshot{
+		ReleaseSeq:     rel.ReleaseSeq,
+		GeneratedAtUTC: rel.GeneratedAtUTC,
+		Catalog:        cat,
+		Items:          items,
+	}
+}
+
+func (a *DesktopApp) stopSkillRunLoop() {
+	if a == nil {
+		return
+	}
+	a.skillRunGen.Add(1)
+	a.skillRunOpMu.Lock()
+	defer a.skillRunOpMu.Unlock()
+	a.stopSkillRunLoopLocked()
+}
+
+func (a *DesktopApp) stopSkillRunLoopLocked() {
+	a.skillsMu.Lock()
+	cancel := a.skillRunCancel
+	a.skillRunCancel = nil
+	a.skillsMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	a.skillRunWg.Wait()
+}
+
+func (a *DesktopApp) cancelSkillCatalogFetch() {
+	if a == nil {
+		return
+	}
+	a.skillCatalogGen.Add(1)
+	a.skillCatalogMu.Lock()
+	cancel := a.skillCatalogCancel
+	a.skillCatalogCancel = nil
+	a.skillCatalogMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 
@@ -1465,7 +2274,9 @@ func (a *DesktopApp) SubmitActivePrompt(ctx context.Context, text string) (strin
 // Close shuts down SessionCore, Dispatcher, read-only IPC clients, and epoch listeners cleanly.
 func (a *DesktopApp) Close() {
 	a.stopOnce.Do(func() {
+		a.stopSkillRunLoop()
 		a.stopSkillRecordingLoop()
+		a.cancelSkillCatalogFetch()
 		a.skillsMu.Lock()
 		bridge := a.skillsBridge
 		a.skillsMu.Unlock()
