@@ -12,36 +12,48 @@ import (
 type LedgerEventKind string
 
 const (
-	LedgerTurnSubmitted    LedgerEventKind = "turn_submitted"
-	LedgerTurnCompleted    LedgerEventKind = "turn_completed"
-	LedgerTurnInterrupted  LedgerEventKind = "turn_interrupted"
-	LedgerVoiceSleep       LedgerEventKind = "voice_sleep"
-	LedgerVoiceWake        LedgerEventKind = "voice_wake"
-	LedgerTaskEnqueued     LedgerEventKind = "task_enqueued"
-	LedgerTaskClaimed      LedgerEventKind = "task_claimed"
-	LedgerTaskDelivered    LedgerEventKind = "task_delivered"
-	LedgerTaskFailed       LedgerEventKind = "task_failed"
-	LedgerPrivacyPaused    LedgerEventKind = "privacy_paused"
-	LedgerProactiveSpoken  LedgerEventKind = "proactive_spoken"
-	LedgerProactiveIgnored LedgerEventKind = "proactive_ignored"
+	LedgerTurnSubmitted     LedgerEventKind = "turn_submitted"
+	LedgerTurnCompleted     LedgerEventKind = "turn_completed"
+	LedgerTurnInterrupted   LedgerEventKind = "turn_interrupted"
+	LedgerVoiceSleep        LedgerEventKind = "voice_sleep"
+	LedgerVoiceWake         LedgerEventKind = "voice_wake"
+	LedgerTaskEnqueued      LedgerEventKind = "task_enqueued"
+	LedgerTaskClaimed       LedgerEventKind = "task_claimed"
+	LedgerTaskDelivered     LedgerEventKind = "task_delivered"
+	LedgerTaskFailed        LedgerEventKind = "task_failed"
+	LedgerPrivacyPaused     LedgerEventKind = "privacy_paused"
+	LedgerProactiveSpoken   LedgerEventKind = "proactive_spoken"
+	LedgerProactiveIgnored  LedgerEventKind = "proactive_ignored"
+	LedgerSkillActivated    LedgerEventKind = "skill_activated"
+	LedgerSkillStepAdvanced LedgerEventKind = "skill_step_advanced"
+	LedgerSkillCompleted    LedgerEventKind = "skill_completed"
+	LedgerSkillAborted      LedgerEventKind = "skill_aborted"
+	LedgerSkillRecorded     LedgerEventKind = "skill_recorded"
 )
 
 var allowedLedgerCodes = map[string]struct{}{
-	"":                 {},
-	"ok":               {},
-	"interrupted":      {},
-	"timeout":          {},
-	"idle_sleep":       {},
-	"wake_local":       {},
-	"wake_reconnect":   {},
-	"privacy_pause":    {},
-	"budget_limit":     {},
-	"task_ok":          {},
-	"task_failed":      {},
-	"task_cancelled":   {},
-	"delivery_retry":   {},
-	"overflow_dropped": {},
-	"mute_locked":      {},
+	"":                    {},
+	"ok":                  {},
+	"interrupted":         {},
+	"timeout":             {},
+	"idle_sleep":          {},
+	"wake_local":          {},
+	"wake_reconnect":      {},
+	"privacy_pause":       {},
+	"budget_limit":        {},
+	"task_ok":             {},
+	"task_failed":         {},
+	"task_cancelled":      {},
+	"delivery_retry":      {},
+	"overflow_dropped":    {},
+	"mute_locked":         {},
+	"skill_ok":            {},
+	"skill_downgraded":    {},
+	"skill_anchor_miss":   {},
+	"skill_privacy_abort": {},
+	"skill_app_mismatch":  {},
+	"skill_user_cancel":   {},
+	"skill_verified":      {},
 }
 
 // LedgerEntry is a strictly typed, zero-free-text session telemetry entry.

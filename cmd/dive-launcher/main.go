@@ -53,7 +53,9 @@ func run() int {
 	mcpStdio := fs.Bool("mcp-stdio", false, "Provision a fresh RoleMCP session and serve official MCP over stdio (requires --accept-execution-consent)")
 	printMCPConfig := fs.Bool("print-mcp-config", false, "Print ready-to-paste Claude Desktop / Cursor / Codex MCP config JSON and exit")
 	doctorFlag := fs.Bool("doctor", false, "Run read-only offline diagnostics and exit")
-	jsonFlag := fs.Bool("json", false, "Emit machine-readable JSON output for --doctor, --bench, or --check-update")
+	jsonFlag := fs.Bool("json", false, "Emit machine-readable JSON output for --doctor, --bench, --check-update, --skills-list, or --skills-validate")
+	skillsListFlag := fs.Bool("skills-list", false, "List discovered Desktop Skills (built-in, user, workspace) and exit")
+	skillsValidateFlag := fs.String("skills-validate", "", "Validate a Desktop Skill file or directory against dive_desktop v1 schema and exit")
 	benchFlag := fs.Bool("bench", false, "Run deterministic local latency and precision benchmark and exit")
 	checkUpdateFlag := fs.Bool("check-update", false, "Opt-in read-only GitHub Release check (<=3s, zero telemetry, no auto-download)")
 	evalFlag := fs.Bool("eval", false, "Run deterministic offline evaluation suite via sibling dive binary and exit")
@@ -75,6 +77,14 @@ func run() int {
 	if *versionFlag {
 		fmt.Printf("Dive Makeup %s\n", launcher.Version)
 		return 0
+	}
+
+	if *skillsListFlag {
+		return runSkillsListCLI(*jsonFlag)
+	}
+
+	if validatePath := strings.TrimSpace(*skillsValidateFlag); validatePath != "" {
+		return runSkillsValidateCLI(validatePath, *jsonFlag)
 	}
 
 	if *benchFlag {
