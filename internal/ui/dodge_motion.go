@@ -135,18 +135,24 @@ func ComputeDodgePositionForAction(panelRect domain.Rect, action domain.Action, 
 
 // ComputeDodgePositionForActions extends ComputeDodgePositionForAction to avoid ALL target points,
 // coordinate-less scroll centers, and drag/polyline segments in a batch simultaneously (Codex B P2-7, Pi B P1-1).
+// Hit-avoidance expansion uses 120×54 pt (half-extents of broker/planning_watch.go's 240×108 target patch)
+// so near-panel clicks cannot cause repeated verification stale retries while docking stays at a clean 24 pt edge inset.
 func ComputeDodgePositionForActions(panelRect domain.Rect, actions []domain.Action, activeWindowBounds domain.Rect, workArea domain.Rect) (domain.Point, bool) {
-	const margin = 24.0
+	const (
+		edgeMargin   = 24.0
+		avoidMarginX = 120.0
+		avoidMarginY = 54.0
+	)
 	cur := domain.Point{X: panelRect.X, Y: panelRect.Y}
 	if !panelRect.Valid() || !workArea.Valid() || len(actions) == 0 {
 		return cur, false
 	}
 	expand := func(r domain.Rect) domain.Rect {
 		return domain.Rect{
-			X:      r.X - margin,
-			Y:      r.Y - margin,
-			Width:  r.Width + 2*margin,
-			Height: r.Height + 2*margin,
+			X:      r.X - avoidMarginX,
+			Y:      r.Y - avoidMarginY,
+			Width:  r.Width + 2*avoidMarginX,
+			Height: r.Height + 2*avoidMarginY,
 		}
 	}
 
@@ -223,10 +229,10 @@ func ComputeDodgePositionForActions(panelRect domain.Rect, actions []domain.Acti
 		return domain.Point{X: math.Round(x), Y: math.Round(y)}
 	}
 
-	topY := workArea.Y + margin
-	botY := workArea.Y + workArea.Height - panelRect.Height - margin
-	leftX := workArea.X + margin
-	rightX := workArea.X + workArea.Width - panelRect.Width - margin
+	topY := workArea.Y + edgeMargin
+	botY := workArea.Y + workArea.Height - panelRect.Height - edgeMargin
+	leftX := workArea.X + edgeMargin
+	rightX := workArea.X + workArea.Width - panelRect.Width - edgeMargin
 	centerX := workArea.X + (workArea.Width-panelRect.Width)/2
 	midY := workArea.Y + (workArea.Height-panelRect.Height)/2
 

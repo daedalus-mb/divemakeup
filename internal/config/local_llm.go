@@ -57,6 +57,7 @@ type LocalLLMConfig struct {
 	LemonadeModel    string           `json:"lemonade_model,omitempty"`
 	LemonadeBaseURL  string           `json:"lemonade_base_url,omitempty"`
 	OMLXModel        string           `json:"omlx_model,omitempty"`
+	OMLXBaseURL      string           `json:"omlx_base_url,omitempty"`
 	CustomGGUFPath   string           `json:"custom_gguf_path,omitempty"`
 	CustomMMProjPath string           `json:"custom_mmproj_path,omitempty"`
 	Accelerator      LocalAccelerator `json:"accelerator,omitempty"`
@@ -134,6 +135,45 @@ func normalizeLemonadeLoopbackURL(rawURL string) (string, bool) {
 	}
 }
 
+// EffectiveOMLXBaseURL returns the validated loopback base URL for Apple Silicon oMLX
+// (defaulting to http://127.0.0.1:8000/v1, or a user-configured strict-loopback custom port such as :11436/v1; Issue #9).
+func (l LocalLLMConfig) EffectiveOMLXBaseURL() string {
+	if norm, _, ok := normalizeOMLXLoopbackURL(l.OMLXBaseURL); ok {
+		return norm
+	}
+	return DefaultOMLXBaseURL
+}
+
+// EffectiveOMLXPort returns the validated loopback TCP port configured for Apple oMLX (default 8000).
+func (l LocalLLMConfig) EffectiveOMLXPort() int {
+	if _, port, ok := normalizeOMLXLoopbackURL(l.OMLXBaseURL); ok {
+		return port
+	}
+	return DefaultOMLXPort
+}
+
+func normalizeOMLXLoopbackURL(rawURL string) (string, int, bool) {
+	host, port, path, ok := parseStrictLoopbackBaseURL(rawURL)
+	if !ok {
+		return "", 0, false
+	}
+	switch path {
+	case "", "/v1":
+		if strings.Contains(host, ":") {
+			return fmt.Sprintf("http://[%s]:%d/v1", host, port), port, true
+		}
+		return fmt.Sprintf("http://%s:%d/v1", host, port), port, true
+	default:
+		return "", 0, false
+	}
+}
+
+// NormalizeOMLXLoopbackURL validates and canonicalizes an optional custom oMLX loopback base URL.
+func NormalizeOMLXLoopbackURL(rawURL string) (string, bool) {
+	norm, _, ok := normalizeOMLXLoopbackURL(rawURL)
+	return norm, ok
+}
+
 // parseStrictLoopbackBaseURL validates that rawURL is a clean http:// loopback endpoint with an
 // explicit port in [1024, 65535], no userinfo, no query, and no fragment.
 func parseStrictLoopbackBaseURL(rawURL string) (host string, port int, cleanPath string, ok bool) {
@@ -182,7 +222,7 @@ func (l LocalLLMConfig) LoopbackBaseURLForMode(mode LocalRuntimeMode) string {
 	case LocalRuntimeLemonade:
 		return l.EffectiveLemonadeBaseURL()
 	case LocalRuntimeOMLX:
-		return DefaultOMLXBaseURL
+		return l.EffectiveOMLXBaseURL()
 	default:
 		return fmt.Sprintf("http://127.0.0.1:%d/v1", l.EffectivePort())
 	}
@@ -222,10 +262,18 @@ func (l LocalLLMConfig) EffectiveModelForMode(mode LocalRuntimeMode) string {
 }
 
 // HasEmbeddedPortConflict reports whether the configured embedded port collides with a reserved
-// external local backend port (Ollama :11434, LM Studio :1234, Lemonade :13305, oMLX :8000).
+// external local backend port (Ollama :11434, LM Studio :1234, Lemonade :13305, oMLX default :8000 or custom oMLX port)
+// or whether a custom oMLX port collides with another managed backend port.
 func (l LocalLLMConfig) HasEmbeddedPortConflict() bool {
 	p := l.EffectivePort()
-	return p == DefaultOllamaPort || p == DefaultLMStudioPort || p == DefaultLemonadePort || p == DefaultOMLXPort
+	omlxPort := l.EffectiveOMLXPort()
+	if p == DefaultOllamaPort || p == DefaultLMStudioPort || p == DefaultLemonadePort || p == DefaultOMLXPort || p == omlxPort {
+		return true
+	}
+	if omlxPort == DefaultOllamaPort || omlxPort == DefaultLMStudioPort || omlxPort == DefaultLemonadePort {
+		return true
+	}
+	return false
 }
 
 // MatchManagedLocalMode checks whether rawURL strictly matches one of Dive Makeup's five known local
@@ -279,11 +327,48 @@ func (l LocalLLMConfig) matchManagedLocalURL(rawURL string, allowLeafPaths bool)
 		return LocalRuntimeLMStudio, true
 	case port == DefaultLemonadePort && (matchesPrefix("/v1") || matchesPrefix("/api/v1")):
 		return LocalRuntimeLemonade, true
-	case port == DefaultOMLXPort && matchesPrefix("/v1"):
+	case port == l.EffectiveOMLXPort() && matchesPrefix("/v1"):
 		return LocalRuntimeOMLX, true
 	default:
 		return "", false
 	}
+}
+
+// ApplyDisableThinkingPayload injects backend-appropriate thinking-suppression parameters into an
+// OpenAI-compatible chat-completions JSON payload without sending unknown vendor keys to strict
+// official OpenAI endpoints (Issue #10):
+//   - Strict official OpenAI (https://api.openai.com): skipped (uses reasoning_effort instead).
+//   - Ollama (:11434): sets "think": false.
+//   - Apple oMLX, Embedded llama-server, LM Studio, AMD Lemonade: sets "chat_template_kwargs": {"enable_thinking": false}.
+//   - Other third-party OpenAI-compatible endpoints (e.g. custom-port oMLX/vLLM/SGLang/DashScope):
+//     sets both "chat_template_kwargs": {"enable_thinking": false} and "think": false; callers should
+//     perform at most one bounded HTTP 400 retry after StripDisableThinkingPayload if rejected.
+func ApplyDisableThinkingPayload(payload map[string]any, baseURL string, localCfg LocalLLMConfig) bool {
+	if payload == nil || IsOfficialOpenAIEndpoint(baseURL) {
+		return false
+	}
+	if mode, ok := localCfg.MatchManagedLocalEndpointURL(baseURL); ok {
+		switch mode {
+		case LocalRuntimeOllama:
+			payload["think"] = false
+			return true
+		default:
+			payload["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
+			return true
+		}
+	}
+	payload["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
+	payload["think"] = false
+	return true
+}
+
+// StripDisableThinkingPayload removes non-standard thinking-suppression fields for bounded HTTP 400 fallback retries.
+func StripDisableThinkingPayload(payload map[string]any) {
+	if payload == nil {
+		return
+	}
+	delete(payload, "think")
+	delete(payload, "chat_template_kwargs")
 }
 
 // HasCuratedLlamaRuntime reports whether an official prebuilt llama-server archive exists for goos/goarch.
@@ -322,6 +407,15 @@ func (l LocalLLMConfig) Validate() error {
 	if s := strings.TrimSpace(l.LemonadeBaseURL); s != "" {
 		if _, ok := normalizeLemonadeLoopbackURL(s); !ok {
 			return fmt.Errorf("%w: local_llm.lemonade_base_url must be http://127.0.0.1:13305/v1 or /api/v1", ErrInvalidConfig)
+		}
+	}
+	if s := strings.TrimSpace(l.OMLXBaseURL); s != "" {
+		_, omlxPort, ok := normalizeOMLXLoopbackURL(s)
+		if !ok {
+			return fmt.Errorf("%w: local_llm.omlx_base_url must be a strict http:// loopback endpoint with port in [1024, 65535] and /v1 path", ErrInvalidConfig)
+		}
+		if omlxPort == DefaultOllamaPort || omlxPort == DefaultLMStudioPort || omlxPort == DefaultLemonadePort || omlxPort == l.EffectivePort() {
+			return fmt.Errorf("%w: local_llm.omlx_base_url port %d conflicts with another managed local backend port", ErrInvalidConfig, omlxPort)
 		}
 	}
 	if len(strings.TrimSpace(l.CustomGGUFPath)) > maxCustomURLLen {

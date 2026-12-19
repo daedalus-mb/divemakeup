@@ -260,6 +260,7 @@ func copyZHTW() Copy {
 		ErrKeychainLocked:     "系統憑證庫已鎖定或無法使用，請解鎖鑰匙圈後重試。",
 		ErrNetworkUnreachable: "網路無法連線或 TLS 交握失敗，請檢查位址與網路連線。",
 		ErrProbeTimeout:       "連線測試逾時，請檢查網路或服務回應。",
+		ErrHotkeyBindFailed:   "無法註冊全域快速鍵，請檢查系統快速鍵衝突或桌面權限限制。",
 		ErrGenericSettings:    "設定驗證或連線檢查失敗，請核對參數後重試。",
 	}
 }
@@ -524,6 +525,7 @@ func copyJA() Copy {
 		ErrKeychainLocked:     "OS キーチェーンがロックされているか利用できません。ロック解除後に再試行してください。",
 		ErrNetworkUnreachable: "ネットワークに接続できないか TLS 検証に失敗しました。",
 		ErrProbeTimeout:       "接続テストがタイムアウトしました。ネットワーク状態を確認してください。",
+		ErrHotkeyBindFailed:   "グローバルショートカットを登録できませんでした。競合やデスクトップ権限を確認してください。",
 		ErrGenericSettings:    "設定の検証または接続確認に失敗しました。入力内容を確認してください。",
 	}
 }
@@ -788,6 +790,7 @@ func copyDE() Copy {
 		ErrKeychainLocked:     "OS-Schlüsselbund ist gesperrt — bitte entsperren und erneut versuchen.",
 		ErrNetworkUnreachable: "Netzwerk nicht erreichbar oder TLS-Handshake fehlgeschlagen.",
 		ErrProbeTimeout:       "Verbindungstest hat das Zeitlimit überschritten.",
+		ErrHotkeyBindFailed:   "Globales Tastenkürzel konnte nicht registriert werden — prüfe Konflikte oder Portal-Berechtigungen.",
 		ErrGenericSettings:    "Konfigurationsprüfung oder Verbindungstest fehlgeschlagen.",
 	}
 }
@@ -1052,6 +1055,7 @@ func copyKO() Copy {
 		ErrKeychainLocked:     "OS 키체인이 잠겨 있거나 사용할 수 없습니다. 잠금 해제 후 다시 시도하세요.",
 		ErrNetworkUnreachable: "네트워크에 연결할 수 없거나 TLS 핸드셰이크에 실패했습니다.",
 		ErrProbeTimeout:       "연결 테스트 시간이 초과되었습니다.",
+		ErrHotkeyBindFailed:   "전역 단축키를 등록하지 못했습니다. 충돌이나 데스크톱 권한을 확인하세요.",
 		ErrGenericSettings:    "설정 확인 또는 연결 테스트에 실패했습니다. 값을 다시 확인하세요.",
 	}
 }
@@ -1316,6 +1320,7 @@ func copyES() Copy {
 		ErrKeychainLocked:     "El llavero del sistema está bloqueado — desbloquéalo e inténtalo de nuevo.",
 		ErrNetworkUnreachable: "Red inalcanzable o error en el protocolo TLS.",
 		ErrProbeTimeout:       "La prueba de conexión agotó el tiempo de espera.",
+		ErrHotkeyBindFailed:   "No se pudo registrar el atajo global — revisa conflictos o permisos del portal de escritorio.",
 		ErrGenericSettings:    "Error de validación o de conexión — revisa la configuración e inténtalo de nuevo.",
 	}
 }
@@ -1580,6 +1585,7 @@ func copyFR() Copy {
 		ErrKeychainLocked:     "Le trousseau système est verrouillé — déverrouillez-le puis réessayez.",
 		ErrNetworkUnreachable: "Réseau inaccessible ou échec TLS.",
 		ErrProbeTimeout:       "Délai d'attente dépassé lors du test de connexion.",
+		ErrHotkeyBindFailed:   "Impossible d'enregistrer le raccourci global — vérifiez les conflits ou les autorisations du bureau.",
 		ErrGenericSettings:    "Échec de validation ou de test de connexion — vérifiez vos paramètres.",
 	}
 }

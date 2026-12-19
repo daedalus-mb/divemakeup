@@ -52,12 +52,14 @@ const (
 
 var (
 	modUser32                     = windows.NewLazySystemDLL("user32.dll")
+	modKernel32                   = windows.NewLazySystemDLL("kernel32.dll")
 	procSendInput                 = modUser32.NewProc("SendInput")
 	procGetSystemMetrics          = modUser32.NewProc("GetSystemMetrics")
 	procGetCursorPos              = modUser32.NewProc("GetCursorPos")
 	procSetProcessDpiAwarenessCtx = modUser32.NewProc("SetProcessDpiAwarenessContext")
 	procIsWindow                  = modUser32.NewProc("IsWindow")
 	procGetWindowThreadProcessId  = modUser32.NewProc("GetWindowThreadProcessId")
+	procGetTickCount              = modKernel32.NewProc("GetTickCount")
 	procSetForegroundWindow       = modUser32.NewProc("SetForegroundWindow")
 	procGetForegroundWindow       = modUser32.NewProc("GetForegroundWindow")
 	procIsIconic                  = modUser32.NewProc("IsIconic")
@@ -171,14 +173,35 @@ func (e *windowsExecutor) sendInputs(inputs []winInput) error {
 }
 
 func makeMouseInput(dx, dy int32, mouseData, flags uint32, extra uintptr) winInput {
+	return makeMouseInputTimed(dx, dy, mouseData, flags, 0, extra)
+}
+
+func makeMouseInputTimed(dx, dy int32, mouseData, flags, timeMS uint32, extra uintptr) winInput {
 	in := winInput{Type: inputMouse}
 	mi := (*winMouseInput)(unsafe.Pointer(&in.Union[0]))
 	mi.DX = dx
 	mi.DY = dy
 	mi.MouseData = mouseData
 	mi.Flags = flags
+	mi.Time = timeMS
 	mi.ExtraInfo = extra
 	return in
+}
+
+func winDoubleClickTimestamps(baseTick uint32) [4]uint32 {
+	// Keep explicit monotonic spacing well within Windows' default 500 ms GetDoubleClickTime()
+	// so low-level mouse hooks (CRD/mouse drivers/DLP) cannot degrade double-clicks into two single clicks.
+	return [4]uint32{
+		baseTick,
+		baseTick + 10,
+		baseTick + 60,
+		baseTick + 70,
+	}
+}
+
+func currentWinTickCount() uint32 {
+	t, _, _ := procGetTickCount.Call()
+	return uint32(t)
 }
 
 func makeKeyInput(vk, scan uint16, flags uint32, extra uintptr) winInput {
@@ -245,20 +268,29 @@ func (e *windowsExecutor) Execute(ctx context.Context, act domain.Action) (domai
 			downFlag, upFlag = mouseEventfRightDown, mouseEventfRightUp
 		}
 		clicks := 1
+		var clickTimes [4]uint32
+		useExplicitTimes := false
 		if act.Kind == domain.ActionDoubleClick {
 			clicks = 2
+			clickTimes = winDoubleClickTimestamps(currentWinTickCount())
+			useExplicitTimes = true
 		}
 		for i := 0; i < clicks; i++ {
 			if err := ctx.Err(); err != nil {
 				return domain.OutcomeUnknown, err
 			}
-			if err := e.sendInputs([]winInput{makeMouseInput(0, 0, 0, downFlag, extra)}); err != nil {
+			var downTime, upTime uint32
+			if useExplicitTimes {
+				downTime = clickTimes[i*2]
+				upTime = clickTimes[i*2+1]
+			}
+			if err := e.sendInputs([]winInput{makeMouseInputTimed(0, 0, 0, downFlag, downTime, extra)}); err != nil {
 				return domain.OutcomeFailed, err
 			}
 			if act.Hold && i == clicks-1 {
 				return domain.OutcomeSubmitted, nil
 			}
-			if err := e.sendInputs([]winInput{makeMouseInput(0, 0, 0, upFlag, extra)}); err != nil {
+			if err := e.sendInputs([]winInput{makeMouseInputTimed(0, 0, 0, upFlag, upTime, extra)}); err != nil {
 				return domain.OutcomeUnknown, err
 			}
 		}

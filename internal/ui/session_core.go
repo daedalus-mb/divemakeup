@@ -536,7 +536,7 @@ func (c *SessionCore) ActiveDecisionRouter() *decision.Router {
 }
 
 func (c *SessionCore) rebuildDecisionRouterLocked() {
-	router, err := BuildDecisionRouter(c.cfg.Decision, c.secrets)
+	router, err := BuildDecisionRouterWithLocal(c.cfg.Decision, c.cfg.LocalLLM, c.secrets)
 	if err != nil {
 		c.logger.Warn("decision router fell back to L0 local heuristics", "err", err)
 		c.decisionRouter = decision.NewRouter(decision.RouterOptions{
@@ -550,6 +550,13 @@ func (c *SessionCore) rebuildDecisionRouterLocked() {
 
 // BuildDecisionRouter constructs a live L0/L1 tiered decision.Router from cfg and secrets.
 func BuildDecisionRouter(cfg config.DecisionConfig, secrets config.SecretReader) (*decision.Router, error) {
+	return BuildDecisionRouterWithLocal(cfg, config.LocalLLMConfig{}, secrets)
+}
+
+// BuildDecisionRouterWithLocal constructs a live L0/L1 tiered decision.Router while threading the
+// user's configured LocalLLMConfig so custom loopback ports (e.g. custom oMLX ports; Issue #9)
+// resolve their isolated Keychain local token slot accurately.
+func BuildDecisionRouterWithLocal(cfg config.DecisionConfig, localCfg config.LocalLLMConfig, secrets config.SecretReader) (*decision.Router, error) {
 	strat := decision.StrategyLocalFirst
 	switch cfg.EffectiveStrategy() {
 	case config.DecisionStrategyHybrid:
@@ -622,7 +629,7 @@ func BuildDecisionRouter(cfg config.DecisionConfig, secrets config.SecretReader)
 		fb := config.FallbackSecretKeyForDecision(cfg)
 		secretFn := func() ([]byte, error) {
 			if config.IsLoopbackEndpoint(ep) {
-				return resolveLoopbackToken(config.LocalLLMConfig{}, ep, secrets)
+				return resolveLoopbackToken(localCfg, ep, secrets)
 			}
 			if secrets == nil {
 				return nil, config.ErrSecretStoreUnsupported
@@ -654,7 +661,7 @@ func BuildDecisionRouter(cfg config.DecisionConfig, secrets config.SecretReader)
 			SupportsImg: true,
 			SecretFunc: func() ([]byte, error) {
 				if config.IsLoopbackEndpoint(ep) {
-					return resolveLoopbackToken(config.LocalLLMConfig{}, ep, secrets)
+					return resolveLoopbackToken(localCfg, ep, secrets)
 				}
 				if secrets == nil {
 					return nil, config.ErrSecretStoreUnsupported
@@ -682,7 +689,7 @@ func BuildDecisionRouter(cfg config.DecisionConfig, secrets config.SecretReader)
 			SupportsImg: false,
 			SecretFunc: func() ([]byte, error) {
 				if config.IsLoopbackEndpoint(ep) {
-					return resolveLoopbackToken(config.LocalLLMConfig{}, ep, secrets)
+					return resolveLoopbackToken(localCfg, ep, secrets)
 				}
 				if secrets == nil {
 					return nil, config.ErrSecretStoreUnsupported
@@ -1207,7 +1214,7 @@ func (c *SessionCore) testDecisionConnection(ctx context.Context, cfg config.Con
 	probeCfg := clean.Decision
 	// Force Hybrid during explicit connectivity probe so L1/L2 backend is actually exercised!
 	probeCfg.Strategy = config.DecisionStrategyHybrid
-	router, err := BuildDecisionRouter(probeCfg, reader)
+	router, err := BuildDecisionRouterWithLocal(probeCfg, clean.LocalLLM, reader)
 	if err != nil {
 		return 0, err
 	}

@@ -69,6 +69,7 @@ var hostBoundSecretSlotOrder = []config.SecretKey{
 	config.SecretKeyGroundingAPIKey,
 	config.SecretKeySTTAPIKey,
 	config.SecretKeyTTSAPIKey,
+	config.SecretKeyLocalOMLXAPIKey,
 }
 
 var allTrackedDraftSecretKeys = []config.SecretKey{
@@ -1302,6 +1303,9 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 				sec := state.LocalLLM
 				prev := sec.Snapshot()
 				gen := sec.NextSnapshotGen()
+				omlxURL := signalStr(sec.OMLXBaseURL)
+				savedOMLX := sec.SavedOMLXBaseURL
+				embPort := sec.Port
 				go func() {
 					reqCtx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
 					defer cancel()
@@ -1309,7 +1313,7 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 					if s, err := sec.OnRefreshStatus(reqCtx); err == nil {
 						snap = s
 					}
-					ext := ProbeExternalLocalServersWithAuth(reqCtx, sec.OnReadLocalToken)
+					ext := ProbeExternalLocalServersWithOptions(reqCtx, omlxURL, savedOMLX, embPort, sec.OnReadLocalToken)
 					ApplyExternalProbes(&snap, ext)
 					post := func(fn func()) {
 						if ctx != nil {
@@ -2512,6 +2516,9 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 		sec.Busy.Set(true)
 		prev := sec.Snapshot()
 		gen := sec.NextSnapshotGen()
+		omlxURL := signalStr(sec.OMLXBaseURL)
+		savedOMLX := sec.SavedOMLXBaseURL
+		embPort := sec.Port
 		go func() {
 			reqCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
@@ -2524,7 +2531,7 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 					err = ferr
 				}
 			}
-			ext := ProbeExternalLocalServersWithAuth(reqCtx, sec.OnReadLocalToken)
+			ext := ProbeExternalLocalServersWithOptions(reqCtx, omlxURL, savedOMLX, embPort, sec.OnReadLocalToken)
 			ApplyExternalProbes(&next, ext)
 			post(func() {
 				sec.Busy.Set(false)
@@ -2742,18 +2749,20 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 			renderOptionalLocalTokenRow(state, lang, c, "Lemonade", config.SecretKeyLocalLemonadeAPIKey)
 
 		case config.LocalRuntimeOMLX:
-			// Dedicated Apple Silicon oMLX Control Strip (:8000 /v1)
+			// Dedicated Apple Silicon oMLX Control Strip (default :8000 /v1, customizable loopback port; Issue #9)
+			omlxBase, _, _ := sec.ResolvedEndpointAndModel(config.LocalRuntimeOMLX)
+			omlxDisplayHost := strings.TrimSuffix(strings.TrimPrefix(omlxBase, "http://"), "/v1")
 			ui.Row().Style(
 				s.Width(s.Fill), s.Padding(s.Pad(10, 12)), s.Radius(11),
 				s.Background(tokSurfaceSubtle), s.BorderWidth(1), s.BorderColor(tokBorder),
 				s.Align(s.Center), s.Gap(8), s.Wrap(true),
 			).Children(func() {
 				if snap.OMLXReachable {
-					renderTinyBadge(v050Label(lang, "local_connected")+" · 127.0.0.1:8000", "ok")
+					renderTinyBadge(v050Label(lang, "local_connected")+" · "+omlxDisplayHost, "ok")
 				} else if snap.OMLXAuthRequired {
-					renderTinyBadge(v050Label(lang, "local_auth_required")+" · :8000", "warn")
+					renderTinyBadge(v050Label(lang, "local_auth_required")+" · "+omlxDisplayHost, "warn")
 				} else {
-					renderTinyBadge(v050Label(lang, "local_service_offline")+" · :8000", "muted")
+					renderTinyBadge(v050Label(lang, "local_service_offline")+" · "+omlxDisplayHost, "muted")
 				}
 				ui.Spacer()
 				ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_detect_btn")).OnClick(refreshLocal).Children(func() {
@@ -2767,6 +2776,12 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 					ui.Text(v050Label(lang, "local_use_primary")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
 				})
 			})
+			if sec.OMLXBaseURL != nil {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+					ui.Text(v050Label(lang, "local_omlx_endpoint_label")).Style(styleBodyLabel)
+					ui.TextInput(sec.OMLXBaseURL).Placeholder(config.DefaultOMLXBaseURL).Style(ccInputStyle, s.Grow(1)).Label("oMLX · " + v050Label(lang, "local_omlx_endpoint_label"))
+				})
+			}
 			if snap.OMLXReachable && len(snap.OMLXModels) > 0 {
 				ui.Text(v050Label(lang, "local_models_detected")).Style(styleMutedCaption)
 				curOMLX := strings.TrimSpace(signalStr(sec.OMLXModel))

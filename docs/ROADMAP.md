@@ -1,6 +1,8 @@
 # Dive Makeup Product Roadmap
 
-> **Positioning**: 100% Clean-Room Apache-2.0 open-source Skydive alternative built with pure Go (`1.27.5`, `CGO_ENABLED=0` across 6 release architectures) + MyGo native GPU UI (zero Electron, zero WebView), strict read-only Tutor isolation (`ADR-0002`), and isolated controlled execution (`ADR-0003` / `ADR-0004`).
+> **Positioning**: **Dive Makeup — The Open-Source Desktop AI Companion.**  
+> *See your screen. Guide your work. Stay in control.*  
+> 100% Clean-Room Apache-2.0, built with pure Go (`1.27.5`, `CGO_ENABLED=0` across 6 release architectures) + MyGo native GPU UI (zero Electron, zero WebView), strict read-only Tutor isolation (`ADR-0002`), and isolated controlled execution (`ADR-0003` / `ADR-0004`).
 
 ---
 
@@ -8,46 +10,65 @@
 
 - **`v0.2.0` – `v0.2.5`**: Unified multi-process launcher (`ADR-0004`), M1 Read-Only Tutor (`ADR-0002`), M1.5 Controlled Execution & `SafetyBroker` (`ADR-0003`), M2/M3 SQLite WAL + VFS + Official MCP stdio server, Glacier Ceramic & Liquid Glass native UI ([DESIGN.md](DESIGN.md)), one-click `doctor_ping`, Go Fuzzing, and Apple Developer ID signing & notarization pipeline.
 - **`v0.3.0` – `v0.4.2`**: Multi-tier model architecture (Primary Realtime/Multimodal + L1 Decision + L2 Visual Grounding + L3 General Planner + Standalone STT/TTS + Fallback), 8-language native UI (`zh`, `en`, `zh-TW`, `ja`, `de`, `ko`, `es`, `fr`) with OS locale auto-follow, native read-only AX/UIA observation (`ADR-0005`), and Dual-Column Master Control Center (`920×640`).
-- **`v0.5.0` – `v0.5.2`**:
-  - **Built-in Local Engine**: Embedded `llama-server` lifecycle management (1-click runtime & curated GGUF vision model downloads with SHA-256 verification, HF mirror switching, hop-by-hop asset host allowlist, and port-bound ephemeral loopback token), unified with external Ollama (`:11434`) and LM Studio (`:1234`).
-  - **Model & Protocol Ecosystem**: Official Volcengine **Doubao-Seed-Realtime-1.0** (`wss://openspeech.bytedance.com/api/v3/realtime`), OpenAI `/v1/responses` (`store: false`), `Jev` & `OpenAI /v1/decisions` L1 backends, and 6-architecture release packaging (`darwin/windows/linux` × `amd64/arm64` Thin + Bundled).
-  - **Visual & Usability Polish**: Single-source curated model catalog (`internal/config/model_catalog.go`), uniform Tier-1/Tier-2 chip geometry, unified Local Engine selector across Primary / Grounding / Decision / Planner, clean vector Display Topology Picker, and 8-language 2× Retina screenshot parity.
+- **`v0.5.0` – `v0.5.3`**:
+  - **5-Backend Unified Local Engine**: Embedded managed `llama-server` (1-click runtime & SHA-256 verified GGUF vision models), Ollama (`:11434`), LM Studio (`:1234`), **AMD Lemonade Server** (`:13305`, auto `/v1` → `/api/v1` probe + STT/TTS presets), and **Apple Silicon oMLX** (`:8000`) with isolated Keychain local token slots.
+  - **Protocol & Precision Perception**: Volcengine **Doubao-Seed-Realtime-1.0**, OpenAI `/v1/responses` (`store: false`), `Jev` & `OpenAI /v1/decisions` L1 backends, Qwen single-transaction tool-call reconciliation, static-prefix prompt caching, `A -> B -> A` caret-flicker settling filter, pure-Go 2× `inspect` zoom-crop, LiveBar visual anti-occlusion dodge, and Windows Unicode E2E verification.
 
 ---
 
-## Current Milestone — `v0.5.3` (Local Ecosystem, Protocol Hardening & Precision Perception)
+## Current Hotfix — `v0.5.4` (Critical OS Fixes & Protocol Hardening)
 
-| Workstream | Delivered Capabilities | Architectural Guardrail |
+| Workstream | Delivered Fixes & Hardening | Architectural Guardrail |
 | :--- | :--- | :--- |
-| **1. 5-Backend Unified Local Engine** ([Issue #6](https://github.com/web-casa/divemakeup/issues/6)) | Added **AMD Lemonade Server** (`:13305`, automatic `/v1` → `/api/v1` probe & dynamic base URL propagation, plus STT/TTS presets) and **Apple Silicon oMLX** (`:8000`) alongside Embedded / Ollama / LM Studio; isolated Keychain local token slots (`local.lemonade.api_key`, `local.omlx.api_key`) with port-conflict validation. | Loopback endpoints NEVER receive cloud API keys (including `cmd/dive-runtime`); zero cross-origin redirect following; strict loopback host/port validation. |
-| **2. Safety & OS Correctness** | macOS `primary+tab` → `Ctrl+Tab` (preventing accidental `⌘+Tab` app switching) + explicit `cmd+tab`/`alt+tab` elevated to `RiskL3HighRisk`; fail-closed 3-state `ScreenLockState` (`CGSessionCopyCurrentDictionary` on macOS, `SPI_GETSCREENSAVERRUNNING` on Windows); broker-authoritative `CoordinateLess` scroll resolution before approval digest; strict post-approval observation freshness & `inflightCancel` on all write paths; user-home path redaction (`~/`) across diagnostics. | Zero OS write/focus symbols in `observe` (AST Gate 2b); fail-closed on `LockStateUnknown`; zero secret/username leakage (`AGENTS.md §3.10`). |
-| **3. Protocol & Prompt Cache Reliability** | Qwen single-transaction tool-call reconciliation (bounded delta buffers + deferred-reject recovery on `output_item.done` / `response.done` before response retirement); opt-in budgeted Classic Planner `SendImage` (`MaxImagesPerTask` / `MaxImageBytesPerTask`, blocked in `ax_only`); universal static-prefix-first prompt ordering; official-host-only `cache_control` / `prompt_cache_key`; atomic turn-pair block-pruning with byte ceiling. | Never sends vendor-specific cache extensions to third-party compatible endpoints; strictly at-most-once `function_call_output` dispatch. |
-| **4. Precision Perception** | Multi-frame temporal `A -> B -> A` caret-flicker oscillation filter scoped strictly to `WaitForScreenSettle` (never touching `VerifyDoneClaim`); pure-Go `inspect` 2× bilinear zoom-crop (`CropAndZoomJPEG` + `ZoomTransform.MapCropToFull`) wired into `classic.Engine` and `OpenAICompatVLMResolver`. | Gate 2c pure-Go stdlib; fail-closed `ErrInspectSensitiveROI` if ROI intersects `SensitiveRects` (including HiDPI-scaled bounds); zero OS writes on `inspect`. |
-| **5. Voice & Visual Dodge** | Fixed empty/noise STT silent prompt-injection bug (`IsEmptyOrNoiseTranscript`); added opt-in `SpeechConfig.ConfirmShortUtterance` QuickInput confirmation (strictly exempting emergency stop words); added `ComputeDodgePositionForAction` (with Liang-Barsky drag-segment crossing) wired into `OverlayManager` for LiveBar visual anti-occlusion. | Short-utterance guard runs before LLM call on batch STT path; LiveBar dodge is explicitly a visual anti-occlusion helper (never claims cross-process broker locking). |
-| **6. CI & Windows Unicode Verification** | Weekly scheduled `catalog-verify.yml` separating offline catalog invariants from live CDN hop probing; native Windows Chinese-username E2E test (`v053_unicode_windows_test.go`) covering `config.Store`, SQLite WAL, `AF_UNIX` IPC, and verbatim paths; updated `ci.yml` to reflect 6-Target Cross-Build. | No unsafe shared `ProgramData`/`SystemRoot\Temp` fallback on Windows; owner-private `0700` runtime dirs only. |
+| **1. macOS Session Lock P0 Hotfix** ([Issue #8](https://github.com/web-casa/divemakeup/issues/8)) | Fixed `CGSessionCopyCurrentDictionary()` key typo (`"kCGSessionOnConsoleKey"` → Apple's macro expansion `"kCGSSessionOnConsoleKey"`), added defensive `CFNumber` 0/1 integer support alongside `CFBoolean`, and added `//go:build darwin` live session dictionary regression tests. | Preserves strict fail-closed `LockStateUnknown` for NULL/missing/malformed values and AST Gate 2b read-only symbol allowlist. |
+| **2. Linux Wayland Config Save & Reverse-DNS Desktop Entry** ([Issue #7](https://github.com/web-casa/divemakeup/issues/7)) | Decoupled non-fatal OS/Wayland GlobalShortcuts portal refusals from `config.json` and API key persistence; added localized 8-language `ErrHotkeyBindFailed` mapping; renamed Linux desktop entry to reverse-DNS `com.webcasa.divemakeup.desktop` with `BAMF_DESKTOP_FILE_HINT` propagation from `dive-launcher` + `libsecret-1-0` `.deb` recommendation. | Keeps transactional rollback when user changes hotkeys on supporting OSes and persistence fails; zero M1 boundary drift. |
+| **3. Apple oMLX Thinking Control & Custom Loopback Port** ([Issue #9](https://github.com/web-casa/divemakeup/issues/9), [Issue #10](https://github.com/web-casa/divemakeup/issues/10)) | Routed `DisableThinking` by backend capability (`chat_template_kwargs: {"enable_thinking": false}` for oMLX/MLX/vLLM/llama.cpp/LM Studio/Lemonade; `"think": false` for Ollama; skipped on strict `api.openai.com`; bounded 1-shot HTTP 400 compatibility retry) in both `custom/provider.go` and `turn_judge.go`; added strict-loopback `local_llm.omlx_base_url` with port-conflict validation, Control Center UI, isolated token slot clearing on port change, and Decision L1/L2 `LocalLLMConfig` forwarding. | Loopback endpoints NEVER receive cloud API keys; changing oMLX port clears stale local token so tokens never cross loopback ports. |
+| **4. Cross-Platform Protocol & Privacy Hardening** | Pure-Go `media.FitJPEGToBase64Limit` auto-downscale for Qwen 256 KiB Base64 ceiling + deferred early `response.cancel` race guard; patched 3 `RedactUserHomePath` leaks (apostrophes, multi-path Windows lines, UNC & `OneDrive - <Name>`); explicit monotonic `GetTickCount` timestamps for Windows `SendInput` double-clicks; Ollama `:cloud` / `remote_host` filtering + `Proxy: nil` loopback probes; `dodge_motion` aligned to `240×108` patch half-extents (`120×54`); GNU gettext `LANGUAGE` precedence; CI pinned to `ubuntu-24.04`. | Pure-Go stdlib (Gate 2c); zero secret or OS username leakage (`AGENTS.md §3.10`). |
 
 ---
 
-## Upcoming Milestones
+## Upcoming Milestones (`v0.5.5` → `v1.0`)
 
-### `v0.5.4` — Zero-Cursor Accessibility & Cross-OS Event Streams (`P0`)
+### `v0.5.5` — Official Store Distribution & Compliance (`P0`)
 
-Deferred deliberately from `v0.5.3` so every low-level OS contract receives dedicated security design and native hardware ABI verification:
-
-| Priority | Feature | User Value | Architectural Guardrail |
+| Priority | Deliverable | User Value | Architectural Guardrail |
 | :---: | :--- | :--- | :--- |
-| **P0** | **Opaque Observer-Issued `ActionPressRef` (Zero-Cursor AX/UIA Press) + Electron `AXManualAccessibility`** | Click buttons, menus, and Electron/VS Code/Chromium controls directly via native Accessibility / UI Automation without hijacking the user's mouse cursor, with automatic fallback when an element is non-actionable. | Never accept raw model `TargetName` strings in Executor; Observer issues short-lived opaque refs bound to `(ProcessStartIdentity, WindowID, ObsRevision, UniqueElement)` verified inside `SafetyBroker`. Windows COM UIA runs on a dedicated `runtime.LockOSThread` MTA worker with native `amd64` + `arm64` ABI tests. `AXUIElementPerformAction` / `AXUIElementSetAttributeValue` live exclusively in `internal/executor` (never in M1 `observe`, preserving AST Gate 2b). |
-| **P0** | **Linux AT-SPI2 Accessibility Tree Observation** | Bring structured element-tree grounding (`ax_then_vlm` / `ax_only`) and password-field detection parity to Linux desktops (GNOME / KDE / Wayland+X11). | Evaluate pure-Go `CGO_ENABLED=0`, license-compatible D-Bus transport (e.g. BSD-2-Clause `godbus/dbus/v5`) with full endianness, bounded tree-walk deadlines, disconnect handling, and strict distinction between `ROLE_PASSWORD_TEXT` vs `STATE_SENSITIVE` (interactive). |
-| **P1** | **Global Double-Tap Modifier Shortcut (M1.5 Event Stream)** | Let users invoke Dive Makeup effortlessly by double-tapping a modifier key (e.g. double-`⌘` / double-`Ctrl` / double-`Option`) without conflicting with `⌘+C` / `⌘+V`. | Implemented strictly inside M1.5 `internal/platform/takeover` real event streams (zero M1 Input Monitoring polling and zero UIPI `GetAsyncKeyState==0` false triggers). |
+| **P0** | **Microsoft Store MSIX & Mac App Store (MAS) Release Pipeline** | Native one-click install and trusted updates via Microsoft Store (`9NDRJ6LKX5BK`) and Mac App Store (`com.webcasa.divemakeup`) alongside GitHub Releases. | Separate Store build tags (`-tags=mygo_appstore`, store-mode updater disable, no external executable runtime downloads), explicit per-provider AI data-sharing consent + revoke controls, `dive.makeup/privacy` & `/support`, and transparent memory-footprint disclosure. |
 
 ---
 
-### `v0.6+` — Differentiated Interactions & Ecosystem (`P1` / `P2`)
+### `v0.6` — **Desktop Skills Ecosystem (`SKILL.md` + `Record a Skill`) & First-Run Reliability** (`P0` Flagship)
+
+> **Strategic Moat**: Move **Desktop Skills** forward as Dive Makeup's core community platform — bringing the composability of Coding Agent `SKILL.md` packs to real desktop software (Photoshop, Excel, Blender, VS Code, Proxmox VE, WordPress), backed by deterministic safety invariants and out-of-the-box reliability.
 
 | Priority | Feature | User Value | Architectural Guardrail |
 | :---: | :--- | :--- | :--- |
-| **P1** | **Compact Floating Orb LiveBar Mode** | Optional ultra-minimal floating Living Glacier Orb mode that expands smoothly into the full `520×66` LiveBar on hover/hotkey — ideal for full-screen creative apps, IDEs, and presentations. | Pure MyGo native GPU window with `DisableFocus` + `Panel`; zero focus stealing; instant expand/collapse respecting `ReduceMotion`. |
-| **P1** | **LAN WebRTC Phone Mic & Remote Companion** | Use a smartphone on the same local Wi-Fi as a low-latency wireless microphone, push-to-talk remote, and live transcript display without installing cloud relay services. | Strictly LAN-bound opt-in pairing with short-lived authenticated QR/PIN handshake; zero cloud TURN/relay leakage by default; respects the same M1.5 `SafetyBroker` read-only / approval boundaries. |
-| **P2** | **MyGo Ecosystem & Community Showcase (`awesomemygo.dev`)** | Publish Dive Makeup as a reference pure-Go + MyGo native GPU desktop application (`CGO_ENABLED=0`, 6 architectures, 8 languages) and contribute upstream ergonomics feedback. | Strictly Apache-2.0 clean-room; pinned upstream `github.com/egoist/mygo` releases with zero unapproved forks. |
-| **P2** | **Controlled Execution Visual Target Reticle Preview** | Paint a crisp read-only targeting reticle at the exact `(x, y)` coordinate on the transparent Overlay whenever `cmd/dive-approval` requests user confirmation. | Reticle rendered strictly on read-only Overlay; `cmd/dive-approval` stays isolated with zero Overlay/DSL imports (`Gate 3`) and fresh armed pointer confirmation. |
-| **P2** | **Visual Per-App Privacy Exclusions Picker & Live Cost/Latency Micro-Indicator** | Toggle excluded apps visually in Control Center Privacy & view optional real-time turn latency (`ms`) and session spend against budget caps. | Password managers, lock screen, and Secure Input remain non-disableable hard floors (`internal/privacy`); zero telemetry/secret leakage. |
+| **P0** | **Desktop `SKILL.md` Runtime & Curated Starter Pack** | Load reusable app-aware software guidance & workflow Skills (`~/.dive-makeup/skills/`, workspace `.dive/skills/`, and curated built-in packs for Photoshop, Excel, Blender, VS Code, Proxmox VE, WordPress) with progressive disclosure and `skills.dive.makeup` registry manifest. | Pure-Go deterministic YAML/Markdown parser (`internal/skills`, zero `mygo`/`os/exec`/`unsafe`); **strict `SafetyBroker` supremacy** — NO Skill may ever bypass risk tiers, approval challenges, or sensitive-ROI blocks; read-only guide Skills run 100% inside M1 & MAS Sandbox. |
+| **P0** | **`Record a Skill` (Demonstrate Once → Reusable `SKILL.md`)** | Let users demonstrate a workflow once (screen keyframes + read-only AX/UIA anchors + optional voice narration explaining intent), scrub sensitive regions automatically, review/edit the generated `SKILL.md`, and run it immediately in interactive Tutor or confirmed assisted mode. | Hard privacy floor during recording (password managers, lock screen, `SensitiveRects`, password fields, clipboard secrets, and home paths are NEVER recorded); human diff review required before saving. |
+| **P0** | **Adaptive Model Routing Presets & PVE Compatibility Lab** | Replace complex multi-tier tuning with 4 intuitive user modes (**Speed / Privacy / Cost / Quality**) plus hardware-aware local model recommendations, confidence-gated escalation, circuit-breaker failover, and automated macOS/Windows/Linux PVE release gates (first-run success rate, P95 latency, Win11 4ch mic check, Homebrew / WinGet / Scoop). | Local Privacy mode NEVER silently escalates to cloud endpoints; every SLA metric is reproducible via automated harnesses. |
+| **P0** | **Opaque Observer-Issued `ActionPressRef` (Zero-Cursor AX/UIA) & Linux AT-SPI2** | Click buttons/menus/Electron controls via native AX/UIA without hijacking the user's cursor, and bring structured element-tree grounding + password-field detection to Linux (GNOME / KDE / Wayland+X11). | Never accept raw model `TargetName` strings in Executor; exclude List/Tree items from blind `InvokePattern`; distinguish `not_pressed` vs `outcome_unknown` and `set_value` vs `type_text`; `AXUIElementPerformAction` strictly inside `internal/executor` (AST Gate 2b). |
+
+---
+
+### `v0.7` — Next-Gen Visual Software Tutor & Task-Scoped Context Memory (`P1`)
+
+| Priority | Feature | User Value | Architectural Guardrail |
+| :---: | :--- | :--- | :--- |
+| **P1** | **`Ghost Cursor` + `Step Guide` + `Before / After` Verification** | Upgrade read-only overlay tutoring from static highlights to animated virtual-cursor path previews, anchored next-step cards, automatic post-step state verification, and window-following annotations (`Region Follow`), supercharging Desktop Skills execution. | 100% read-only M1 overlay (`Alpha==0` click-through, `DisableFocus` + `Panel`, respects `ReduceMotion`), zero focus stealing, MAS Sandbox compatible. |
+| **P1** | **Task-Scoped Desktop Context Memory** | Remember active task goals, completed steps, and application state within explicitly authorized sessions (e.g., *"which Nginx step did we leave unfinished?"*) without ever becoming an always-on screen recorder. | Extends zero-free-text `SessionLedger` with opt-in local encrypted TTL storage; sensitive windows & raw screenshots/audio are excluded by default. |
+| **P1** | **Compact Floating Orb LiveBar & `LiveSteeringQueue` UI** | Optional Living Glacier Orb mode for full-screen creative/IDE work plus mid-flight live steering input and recoverable lightweight-takeover pause. | Pure MyGo native GPU window; explicit `Esc` / emergency stop remains non-recoverable terminal stop. |
+
+---
+
+### `v0.8` – `v0.9` — Developer Ecosystem (`Dive Runtime`) & Public Evaluation (`Dive Benchmark`) (`P1`)
+
+| Priority | Feature | User Value | Architectural Guardrail |
+| :---: | :--- | :--- | :--- |
+| **P1** | **`Dive Runtime` (Headless Desktop Layer for AI Harnesses)** | Formalize `cmd/dive-runtime` + `cmd/dive-mcp` (`observe: true`, strict cross-task isolation) + clean **Go SDK** so Claude Code, Codex, OpenCode, Cursor, and custom agents share one safe, cross-platform desktop perception/annotation/execution runtime. | Inherits exact `SafetyBroker`, `TargetVerifier`, IPC identity verification, and `RedactUserHomePath` boundaries. |
+| **P1** | **`Dive Benchmark` (`bench.dive.makeup`)** | Extend offline `replay` harness into a reproducible CLI benchmark + public leaderboard measuring real-time screen understanding, GUI grounding accuracy, voice/turn latency, safety refusal precision, and task cost across cloud & local model stacks. | Lightweight reproducible corpus + deterministic scoring (incorporating `OmniInteract`, `Full-Duplex-Bench`, and `ScreenSpot-Pro` dimensions) without brittle VM farm lock-in. |
+
+---
+
+### `v1.0` — Stable Cross-Platform Release (`P1` / `P2`)
+
+- Cross-platform quality certification (macOS arm64/amd64, Windows amd64/arm64, Linux amd64/arm64), stable `SKILL.md` / `Dive Runtime` / MCP contracts, third-party security audit, and complete package distribution (Microsoft Store, Mac App Store, Homebrew Cask, WinGet, Scoop, Flathub, AUR, AppImage, Sigstore attestations).

@@ -18,6 +18,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/control"
 	"github.com/web-casa/divemakeup/internal/engine/realtime"
+	"github.com/web-casa/divemakeup/internal/media"
 )
 
 const (
@@ -90,11 +91,12 @@ const (
 )
 
 type outboundFrame struct {
-	connGen uint64
-	turnSeq uint64
-	epoch   uint64
-	kind    frameKind
-	payload []byte
+	connGen     uint64
+	turnSeq     uint64
+	epoch       uint64
+	kind        frameKind
+	forceCancel bool
+	payload     []byte
 }
 
 type handshakePhase uint8
@@ -214,6 +216,8 @@ type qwenTurnState struct {
 	displayRev          uint64
 	targetRev           uint64
 	defaultTileID       string
+	frameScaleX         float64
+	frameScaleY         float64
 	commitSentOnWire    bool
 	committedOnce       sync.Once
 	committedCh         chan struct{}
@@ -252,6 +256,11 @@ func (t *qwenTurnState) failCommit(err error) {
 	}
 }
 
+type earlyCancelEntry struct {
+	turnSeq uint64
+	epoch   uint64
+}
+
 type respBillingInfo struct {
 	sessionID string
 	epoch     uint64
@@ -281,8 +290,9 @@ type Provider struct {
 	latestKnownEpoch          uint64
 	nextTurnSeq               uint64
 	invalidatedTurnSeq        uint64
-	wireAudioDirtyTurnSeq     uint64 // Owned by runWriter/mu: exact turnSeq whose audio reached the wire.
-	lastResponseCreateTurnSeq uint64 // Owned by runWriter/mu: exact turnSeq whose response.create reached the wire.
+	wireAudioDirtyTurnSeq     uint64             // Owned by runWriter/mu: exact turnSeq whose audio reached the wire.
+	lastResponseCreateTurnSeq uint64             // Owned by runWriter/mu: exact turnSeq whose response.create reached the wire.
+	pendingEarlyCancels       []earlyCancelEntry // FIFO queue of cancelled turns whose response.create hit the wire before response.created arrived.
 	conn                      *websocket.Conn
 	connCtx                   context.Context
 	connCancel                context.CancelFunc
@@ -622,16 +632,32 @@ func (p *Provider) SubmitTurn(ctx context.Context, in realtime.TurnInput) error 
 	var dispRev, targetRev uint64
 	var defaultTileID string
 	var obsW, obsH int
+	var frameScaleX, frameScaleY float64
 	if hasObs {
 		obs := in.Observation
 		if len(obs.EncodedJPEG) == 0 {
 			return errors.New("qwen: observation JPEG is empty")
 		}
-		if base64.StdEncoding.EncodedLen(len(obs.EncodedJPEG)) > MaxImageBase64Bytes {
-			return fmt.Errorf("qwen: observation JPEG base64 exceeds %d bytes", MaxImageBase64Bytes)
+		origW := int(obs.Layout.EncodedSize.Width)
+		origH := int(obs.Layout.EncodedSize.Height)
+		obsW, obsH = origW, origH
+		jpegBytes := obs.EncodedJPEG
+		if base64.StdEncoding.EncodedLen(len(jpegBytes)) > MaxImageBase64Bytes {
+			fitted, sentW, sentH, fitErr := media.FitJPEGToBase64LimitWithSize(jpegBytes, MaxImageBase64Bytes)
+			if fitErr != nil {
+				return fmt.Errorf("qwen: observation JPEG base64 exceeds %d bytes: %w", MaxImageBase64Bytes, fitErr)
+			}
+			jpegBytes = fitted
+			if sentW > 0 && sentH > 0 {
+				obsW, obsH = sentW, sentH
+				if origW > 0 && origH > 0 && (sentW != origW || sentH != origH) {
+					frameScaleX = float64(origW) / float64(sentW)
+					frameScaleY = float64(origH) / float64(sentH)
+				}
+			}
 		}
 		var err error
-		imgPayload, err = buildImageAppendPayload(p.nextEventID("img"), obs.EncodedJPEG)
+		imgPayload, err = buildImageAppendPayload(p.nextEventID("img"), jpegBytes)
 		if err != nil {
 			return err
 		}
@@ -641,8 +667,6 @@ func (p *Provider) SubmitTurn(ctx context.Context, in realtime.TurnInput) error 
 		if len(obs.Layout.Tiles) == 1 {
 			defaultTileID = obs.Layout.Tiles[0].DisplayID
 		}
-		obsW = int(obs.Layout.EncodedSize.Width)
-		obsH = int(obs.Layout.EncodedSize.Height)
 	}
 
 	var supersededCancel context.CancelFunc
@@ -720,6 +744,8 @@ func (p *Provider) SubmitTurn(ctx context.Context, in realtime.TurnInput) error 
 		displayRev:    dispRev,
 		targetRev:     targetRev,
 		defaultTileID: defaultTileID,
+		frameScaleX:   frameScaleX,
+		frameScaleY:   frameScaleY,
 		committedCh:   make(chan struct{}),
 		commitErrCh:   make(chan error, 1),
 		seenCalls:     make(map[string]struct{}),
@@ -984,11 +1010,20 @@ func (p *Provider) retireActiveTurnLocked(t *qwenTurnState, prevEpoch uint64) (t
 	gen := p.connGen
 
 	needClear := connected && p.wireAudioDirtyTurnSeq == t.seq
-	needRespCancel := connected && (t.phase == phaseAwaitingResponse || t.phase == phaseGenerating)
-	if needRespCancel {
+	needImmediateRespCancel := connected && t.phase == phaseGenerating
+	// Only queue a deferred early cancel if this turn's response.create ALREADY hit the wire;
+	// if it was still queued in mediaOut, runWriter will drop it before writing so no response.created arrives.
+	needDeferredEarlyCancel := connected && t.phase == phaseAwaitingResponse && p.lastResponseCreateTurnSeq == t.seq
+	if needImmediateRespCancel || needDeferredEarlyCancel {
 		t.phase = phaseCancelling
 	} else {
 		t.phase = phaseTerminal
+	}
+	if needDeferredEarlyCancel {
+		p.pendingEarlyCancels = append(p.pendingEarlyCancels, earlyCancelEntry{
+			turnSeq: t.seq,
+			epoch:   prevEpoch,
+		})
 	}
 	if t.activeResponseID != "" {
 		p.retireResponseLocked(t.activeResponseID)
@@ -1016,7 +1051,7 @@ func (p *Provider) retireActiveTurnLocked(t *qwenTurnState, prevEpoch uint64) (t
 			}
 		}
 	}
-	if needRespCancel && !tearDown {
+	if needImmediateRespCancel && !tearDown {
 		if cancelPayload, err := buildSimpleClientEvent(p.nextEventID("cancel"), "response.cancel"); err == nil {
 			select {
 			case p.ctrlOut <- outboundFrame{
@@ -1248,12 +1283,17 @@ func (p *Provider) runWriter(gen uint64, connCtx context.Context, conn *websocke
 			}
 			p.wireAudioDirtyTurnSeq = 0
 		case frameResponseCancel:
-			// Send response.cancel ONLY if this exact turn's response.create hit the wire and no newer turn has taken over!
-			if p.lastResponseCreateTurnSeq != frame.turnSeq {
-				p.mu.Unlock()
-				return true
+			// Send response.cancel ONLY if this exact turn's response.create hit the wire and no newer turn has taken over,
+			// OR when explicitly cancelling a just-arrived orphaned response.created from a superseded FIFO turn (Codex P1-1).
+			if !frame.forceCancel {
+				if p.lastResponseCreateTurnSeq != frame.turnSeq {
+					p.mu.Unlock()
+					return true
+				}
+				p.lastResponseCreateTurnSeq = 0
+			} else if p.lastResponseCreateTurnSeq == frame.turnSeq {
+				p.lastResponseCreateTurnSeq = 0
 			}
-			p.lastResponseCreateTurnSeq = 0
 		default:
 			if frame.turnSeq > 0 {
 				// Drop ANY invalidated turn frame (abort, timeout, or CancelTurn) before writing to wire!
@@ -1478,8 +1518,32 @@ func (p *Provider) handleServerEvent(connCtx context.Context, ev serverEvent) {
 		}
 		p.mu.Lock()
 		t := p.activeTurn
-		// Bind response ONLY while awaiting creation and NOT a retired response ID (Codex P1-01).
-		if t != nil && t.phase == phaseAwaitingResponse && t.epoch > p.maxRevokedEpoch && !p.isRetiredResponseLocked(respID) {
+		var deferredCancelTearDown bool
+		// Check FIFO pending early cancels FIRST so a cancelled turn's late response.created can
+		// NEVER bind onto a newer turn that has already entered phaseAwaitingResponse (Codex P1-1).
+		if len(p.pendingEarlyCancels) > 0 {
+			pending := p.pendingEarlyCancels[0]
+			p.pendingEarlyCancels = p.pendingEarlyCancels[1:]
+			p.retireResponseLocked(respID)
+			if p.connected && !p.closed && p.conn != nil {
+				cancelGen := p.connGen
+				if cancelPayload, err := buildSimpleClientEvent(p.nextEventID("cancel"), "response.cancel"); err == nil {
+					select {
+					case p.ctrlOut <- outboundFrame{
+						connGen:     cancelGen,
+						turnSeq:     pending.turnSeq,
+						epoch:       pending.epoch,
+						kind:        frameResponseCancel,
+						forceCancel: true,
+						payload:     cancelPayload,
+					}:
+					default:
+						deferredCancelTearDown = true
+					}
+				}
+			}
+		} else if t != nil && t.phase == phaseAwaitingResponse && t.epoch > p.maxRevokedEpoch && !p.isRetiredResponseLocked(respID) {
+			// Bind response ONLY while awaiting creation and NOT a retired response ID (Codex P1-01).
 			t.activeResponseID = respID
 			t.phase = phaseGenerating
 			t.responseHadTools = false
@@ -1494,6 +1558,9 @@ func (p *Provider) handleServerEvent(connCtx context.Context, ev serverEvent) {
 			t.contReservation = nil
 		}
 		p.mu.Unlock()
+		if deferredCancelTearDown {
+			p.cancelConnectionOnBackpressure()
+		}
 
 	case "response.audio_transcript.delta", "response.text.delta":
 		sid, ep, tid, respID, ok := p.matchGeneratingResponse(ev.ResponseID)
@@ -1824,6 +1891,8 @@ func (p *Provider) tryDispatchToolCall(connCtx context.Context, respID, callID, 
 		DisplayRevision: t.displayRev,
 		TargetRevision:  t.targetRev,
 		DefaultTileID:   t.defaultTileID,
+		FrameScaleX:     t.frameScaleX,
+		FrameScaleY:     t.frameScaleY,
 	}
 	p.mu.Unlock()
 
@@ -2008,6 +2077,8 @@ func (p *Provider) reconcileResponseToolsLocked(gen uint64, t *qwenTurnState, re
 		DisplayRevision: t.displayRev,
 		TargetRevision:  t.targetRev,
 		DefaultTileID:   t.defaultTileID,
+		FrameScaleX:     t.frameScaleX,
+		FrameScaleY:     t.frameScaleY,
 	}
 
 	appendWarning := func(code, detail string) {

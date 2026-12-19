@@ -107,7 +107,7 @@ for bin in "${ALL_CMDS[@]}"; do
 done
 
 cp packaging/assets/icon-1024.png "${STAGE_DIR}/divemakeup.png"
-cp packaging/linux/divemakeup.desktop.tmpl "${STAGE_DIR}/divemakeup.desktop"
+cp packaging/linux/divemakeup.desktop.tmpl "${STAGE_DIR}/com.webcasa.divemakeup.desktop"
 if [[ -f LICENSE ]]; then cp LICENSE "${STAGE_DIR}/LICENSE"; fi
 if [[ -f THIRD_PARTY_NOTICES.md ]]; then cp THIRD_PARTY_NOTICES.md "${STAGE_DIR}/THIRD_PARTY_NOTICES.md"; fi
 if [[ -f README.md ]]; then cp README.md "${STAGE_DIR}/README.md"; fi
@@ -172,7 +172,8 @@ if [[ -d "${SRC_DIR}/local-llm" ]]; then
   cp -R "${SRC_DIR}/local-llm" "${APP_DIR}/local-llm"
 fi
 install -m 0644 "${SRC_DIR}/divemakeup.png" "${ICON_DIR}/divemakeup.png"
-sed "s|/opt/divemakeup/dive-launcher|${APP_DIR}/dive-launcher|g" "${SRC_DIR}/divemakeup.desktop" > "${DESKTOP_DIR}/divemakeup.desktop"
+sed "s|/opt/divemakeup/dive-launcher|${APP_DIR}/dive-launcher|g" "${SRC_DIR}/com.webcasa.divemakeup.desktop" > "${DESKTOP_DIR}/com.webcasa.divemakeup.desktop"
+rm -f "${DESKTOP_DIR}/divemakeup.desktop"
 ln -sf "${APP_DIR}/dive-launcher" "${BIN_DIR}/divemakeup"
 echo "Installed Dive Makeup to ${APP_DIR}"
 echo "Launcher symlink: ${BIN_DIR}/divemakeup"
@@ -208,7 +209,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     cp -R "${STAGE_DIR}/local-llm" "${DEB_ROOT}/opt/divemakeup/local-llm"
   fi
   ln -s /opt/divemakeup/dive-launcher "${DEB_ROOT}/usr/bin/divemakeup"
-  install -m 0644 "${STAGE_DIR}/divemakeup.desktop" "${DEB_ROOT}/usr/share/applications/divemakeup.desktop"
+  install -m 0644 "${STAGE_DIR}/com.webcasa.divemakeup.desktop" "${DEB_ROOT}/usr/share/applications/com.webcasa.divemakeup.desktop"
   install -m 0644 "${STAGE_DIR}/divemakeup.png" "${DEB_ROOT}/usr/share/pixmaps/divemakeup.png"
   install -m 0644 "${STAGE_DIR}/divemakeup.png" "${DEB_ROOT}/usr/share/icons/hicolor/1024x1024/apps/divemakeup.png"
   install -m 0644 "${STAGE_DIR}/LINUX-PREVIEW.txt" "${DEB_ROOT}/usr/share/doc/divemakeup/LINUX-PREVIEW.txt"
@@ -229,7 +230,7 @@ Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_KB}
 Maintainer: WebCasa <opensource@webcasa.dev>
 Homepage: https://github.com/web-casa/divemakeup
-Recommends: libgtk-4-1, libvulkan1
+Recommends: libgtk-4-1, libvulkan1, libsecret-1-0
 Description: Dive Makeup AI Computer Use Companion (Linux Preview)
  Open-source, clean-room, 100% Go + MyGo Native GPU AI Computer Use Companion
  and Agent Harness.
@@ -302,7 +303,7 @@ for bin in dive dive-broker dive-approval dive-supervisor dive-runtime dive-mcp 
 done
 ${RPM_LOCAL_LLM_INSTALL}
 ln -s /opt/divemakeup/dive-launcher %{buildroot}/usr/bin/divemakeup
-install -m 0644 "${RPM_SRC}/divemakeup.desktop" %{buildroot}/usr/share/applications/divemakeup.desktop
+install -m 0644 "${RPM_SRC}/com.webcasa.divemakeup.desktop" %{buildroot}/usr/share/applications/com.webcasa.divemakeup.desktop
 install -m 0644 "${RPM_SRC}/divemakeup.png" %{buildroot}/usr/share/pixmaps/divemakeup.png
 install -m 0644 "${RPM_SRC}/divemakeup.png" %{buildroot}/usr/share/icons/hicolor/1024x1024/apps/divemakeup.png
 install -m 0644 "${RPM_SRC}/LINUX-PREVIEW.txt" %{buildroot}/usr/share/doc/divemakeup/LINUX-PREVIEW.txt
@@ -324,7 +325,7 @@ fi
 /opt/divemakeup/dive-launcher
 ${RPM_LOCAL_LLM_FILES}
 /usr/bin/divemakeup
-/usr/share/applications/divemakeup.desktop
+/usr/share/applications/com.webcasa.divemakeup.desktop
 /usr/share/pixmaps/divemakeup.png
 /usr/share/icons/hicolor/1024x1024/apps/divemakeup.png
 /usr/share/doc/divemakeup/LINUX-PREVIEW.txt

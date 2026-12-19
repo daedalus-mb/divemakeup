@@ -999,6 +999,10 @@ var v050Dict = map[string]locale8{
 		ja: "短い音声認識結果は入力欄で確認", de: "Kurze STT-Transkripte vor dem Senden bestätigen", ko: "짧은 음성 인식 결과 입력창에서 확인",
 		es: "Confirmar transcripciones STT cortas antes de enviar", fr: "Confirmer les transcriptions STT courtes avant envoi",
 	},
+	"local_omlx_endpoint_label": {
+		zh: "本机地址", tw: "本機位址", en: "Loopback URL", ja: "ローカル URL",
+		de: "Loopback-URL", ko: "루프백 URL", es: "URL local", fr: "URL locale",
+	},
 }
 
 func v050Label(lang Language, key string) string {

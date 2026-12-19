@@ -606,3 +606,103 @@ func RebindGlobalShortcutPairAtomically(
 	}
 	return finalPTT, finalStop, nil
 }
+
+// isNonFatalShortcutPlatformError reports whether err indicates the OS desktop environment or
+// Wayland portal does not permit global shortcut registration (as opposed to an actionable hotkey
+// syntax error or user-selected shortcut conflict on a supporting OS; Issue #7).
+func isNonFatalShortcutPlatformError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errors.ErrUnsupported) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"portal",
+		"wayland",
+		"notallowed",
+		"not allowed",
+		"desktop entry",
+		"app id is required",
+		"unsupported",
+		"not supported",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// saveConfigWithGlobalShortcuts coordinates global-shortcut rebinding with config persistence:
+//   - When SmokeExit is enabled, skips OS shortcut calls and persists directly.
+//   - When configured hotkeys did NOT change, persists cfg first and attempts best-effort shortcut
+//     rebind only if active bindings drifted, never failing Save Changes on OS/Wayland portal denials.
+//   - When configured hotkeys DID change, attempts transactional rebind BEFORE persistence; if the
+//     OS returns a non-fatal platform/Wayland portal error, still persists cfg so unrelated changes
+//     (and the preferred hotkey for next session) succeed cleanly with the non-blocking hotkey banner.
+//   - If a transactional rebind succeeded and persistence subsequently fails, rolls back OS bindings.
+func saveConfigWithGlobalShortcuts(
+	prevCfg, cfg config.Config,
+	smokeExit bool,
+	readActive func() (string, string),
+	applyShortcuts func(wantPTT, wantStop string) error,
+	rollbackShortcuts func(prevPTT, prevStop string),
+	persistCfg func(config.Config) error,
+) error {
+	if smokeExit {
+		if persistCfg != nil {
+			return persistCfg(cfg)
+		}
+		return nil
+	}
+
+	wantPTT := cfg.UI.EffectiveTogglePTTHotkey()
+	wantStop := cfg.UI.EffectiveEmergencyStopHotkey()
+	prevCfgPTT := prevCfg.UI.EffectiveTogglePTTHotkey()
+	prevCfgStop := prevCfg.UI.EffectiveEmergencyStopHotkey()
+	hotkeysChanged := !config.SameHostHotkey(prevCfgPTT, wantPTT) || !config.SameHostHotkey(prevCfgStop, wantStop)
+
+	var prevActivePTT, prevActiveStop string
+	if readActive != nil {
+		prevActivePTT, prevActiveStop = readActive()
+	}
+
+	if !hotkeysChanged {
+		if persistCfg != nil {
+			if err := persistCfg(cfg); err != nil {
+				return err
+			}
+		}
+		// Best-effort sync only if live OS bindings were missing or drifted (e.g., Wayland startup refusal).
+		activeMatches := prevActivePTT != "" && prevActiveStop != "" &&
+			config.SameHostHotkey(prevActivePTT, wantPTT) && config.SameHostHotkey(prevActiveStop, wantStop)
+		if !activeMatches && applyShortcuts != nil {
+			_ = applyShortcuts(wantPTT, wantStop)
+		}
+		return nil
+	}
+
+	rebound := false
+	if applyShortcuts != nil {
+		if err := applyShortcuts(wantPTT, wantStop); err != nil {
+			if !isNonFatalShortcutPlatformError(err) {
+				return err
+			}
+			// Platform/Wayland portal refused registration: do not block persisting config or API keys.
+		} else {
+			rebound = true
+		}
+	}
+
+	if persistCfg != nil {
+		if err := persistCfg(cfg); err != nil {
+			if rebound && rollbackShortcuts != nil {
+				rollbackShortcuts(prevActivePTT, prevActiveStop)
+			}
+			return err
+		}
+	}
+	return nil
+}

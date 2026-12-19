@@ -650,40 +650,57 @@ func (p *Provider) callOpenAI(ctx context.Context, sessionID, baseURL, model str
 			payloadObj["prompt_cache_key"] = key
 		}
 	}
+	thinkingInjected := false
 	if p.opts.DisableThinking {
-		payloadObj["think"] = false
+		thinkingInjected = config.ApplyDisableThinkingPayload(payloadObj, baseURL, p.opts.LocalLLM)
 	}
 	if eff := strings.ToLower(strings.TrimSpace(p.opts.ReasoningEffort)); eff != "" {
 		payloadObj["reasoning_effort"] = eff
 	}
-	bodyBytes, err := json.Marshal(payloadObj)
-	if err != nil {
-		return "", 0, 0, err
-	}
 
 	endpoint := buildEndpointPath(baseURL, "/chat/completions")
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	doRequest := func(obj map[string]any) (int, []byte, error) {
+		bodyBytes, mErr := json.Marshal(obj)
+		if mErr != nil {
+			return 0, nil, mErr
+		}
+		req, rErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+		if rErr != nil {
+			return 0, nil, rErr
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if trimmed := bytes.TrimSpace(apiKey); len(trimmed) > 0 {
+			if bytes.ContainsAny(trimmed, "\r\n") {
+				return 0, nil, errors.New("custom: API key contains invalid header characters")
+			}
+			req.Header.Set("Authorization", "Bearer "+string(trimmed))
+		}
+		resp, dErr := p.httpClient.Do(req)
+		if dErr != nil {
+			return 0, nil, errors.New("custom: network request failed")
+		}
+		defer resp.Body.Close()
+		rawBody, ioErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
+		if ioErr != nil {
+			return resp.StatusCode, nil, errors.New("custom: failed to read upstream response")
+		}
+		return resp.StatusCode, rawBody, nil
+	}
+
+	statusCode, raw, err := doRequest(payloadObj)
 	if err != nil {
 		return "", 0, 0, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if trimmed := bytes.TrimSpace(apiKey); len(trimmed) > 0 {
-		if bytes.ContainsAny(trimmed, "\r\n") {
-			return "", 0, 0, errors.New("custom: API key contains invalid header characters")
+	// At most ONE bounded compatibility retry without non-standard thinking fields if a strict third-party
+	// OpenAI-compatible gateway rejects them with HTTP 400 (Issue #10).
+	if statusCode == http.StatusBadRequest && thinkingInjected && ctx.Err() == nil {
+		config.StripDisableThinkingPayload(payloadObj)
+		statusCode, raw, err = doRequest(payloadObj)
+		if err != nil {
+			return "", 0, 0, err
 		}
-		req.Header.Set("Authorization", "Bearer "+string(trimmed))
 	}
-
-	resp, err := p.httpClient.Do(req)
-	if err != nil {
-		return "", 0, 0, errors.New("custom: network request failed")
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
-	if err != nil {
-		return "", 0, 0, errors.New("custom: failed to read upstream response")
-	}
-	if err := classifyHTTPStatus(resp.StatusCode); err != nil {
+	if err := classifyHTTPStatus(statusCode); err != nil {
 		return "", 0, 0, err
 	}
 

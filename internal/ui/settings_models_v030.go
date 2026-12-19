@@ -96,6 +96,7 @@ func hostOriginsForConfig(cfg config.Config) map[config.SecretKey]string {
 		config.SecretKeyGroundingAPIKey:      normalizedOriginFromURL(defaultIfEmpty(cfg.Grounding.BaseURL, config.DefaultGroundingBaseURL)),
 		config.SecretKeySTTAPIKey:            normalizedOriginFromURL(defaultIfEmpty(cfg.Speech.STTBaseURL, config.DefaultSTTBaseURL)),
 		config.SecretKeyTTSAPIKey:            normalizedOriginFromURL(defaultIfEmpty(cfg.Speech.TTSBaseURL, config.DefaultTTSBaseURL)),
+		config.SecretKeyLocalOMLXAPIKey:      normalizedOriginFromURL(cfg.LocalLLM.EffectiveOMLXBaseURL()),
 	}
 }
 
@@ -252,7 +253,9 @@ func (st *SettingsState) changedHostOrigins(cfg config.Config) map[config.Secret
 		if prevOrigin != "" && nextOrigin != "" && prevOrigin != nextOrigin {
 			// Pi P2-2: Loopback endpoints NEVER read stored cloud keys (Codex P0-2), so switching
 			// to Local Engine must not wipe the user's saved cloud key or advance its remote origin.
-			if config.IsLoopbackEndpoint(nextOrigin) {
+			// Exception: SecretKeyLocalOMLXAPIKey is itself a loopback-bound slot, so changing the
+			// configured oMLX loopback port MUST clear any prior port's local token (Issue #9).
+			if sk != config.SecretKeyLocalOMLXAPIKey && config.IsLoopbackEndpoint(nextOrigin) {
 				continue
 			}
 			changed[sk] = nextOrigin
@@ -277,6 +280,7 @@ func (st *SettingsState) ReconcileHostBoundSecrets(cfg config.Config) error {
 		config.SecretKeyGroundingAPIKey,
 		config.SecretKeySTTAPIKey,
 		config.SecretKeyTTSAPIKey,
+		config.SecretKeyLocalOMLXAPIKey,
 	} {
 		nextOrigin := hostOriginsForConfig(cfg)[sk]
 		if _, err := st.ClearStaleKeyIfHostChanged(sk, nextOrigin); err != nil {
@@ -297,7 +301,7 @@ func (st *SettingsState) ClearStaleKeyIfHostChanged(sk config.SecretKey, newURL 
 	}
 	newOrigin := normalizedOriginFromURL(newURL)
 	prevOrigin := st.V030.lastHostBySlot[sk]
-	if config.IsLoopbackEndpoint(newOrigin) {
+	if sk != config.SecretKeyLocalOMLXAPIKey && config.IsLoopbackEndpoint(newOrigin) {
 		return false, nil
 	}
 	if prevOrigin == "" || newOrigin == "" || prevOrigin == newOrigin {

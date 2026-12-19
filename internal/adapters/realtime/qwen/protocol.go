@@ -555,6 +555,8 @@ type turnAnnotationContext struct {
 	DisplayRevision uint64
 	TargetRevision  uint64
 	DefaultTileID   string
+	FrameScaleX     float64 // >0 when sent JPEG was spatially downscaled: maps model frame_px back to original observation pixels.
+	FrameScaleY     float64
 }
 
 // rejectDuplicateJSONKeys walks the JSON token stream strictly and rejects duplicate object keys
@@ -678,6 +680,12 @@ func parseAnnotateScreenToolCall(toolName, rawArgs string, tctx turnAnnotationCo
 		Space:           space,
 	}
 
+	scaleFramePx := space == dsl.SpaceFramePx && tctx.FrameScaleX > 0 && tctx.FrameScaleY > 0
+	radiusScale := 1.0
+	if scaleFramePx {
+		radiusScale = (tctx.FrameScaleX + tctx.FrameScaleY) / 2.0
+	}
+
 	cmds := make([]dsl.AnnotationCommand, len(parsed.Annotations))
 	for i, w := range parsed.Annotations {
 		pts := make([]domain.Point, len(w.Points))
@@ -685,13 +693,22 @@ func parseAnnotateScreenToolCall(toolName, rawArgs string, tctx turnAnnotationCo
 			if p.X == nil || p.Y == nil {
 				return dsl.AnnotationEnvelope{}, nil, fmt.Errorf("%w: point missing x or y coordinate", ErrInvalidToolArguments)
 			}
-			pts[j] = domain.Point{X: *p.X, Y: *p.Y}
+			px, py := *p.X, *p.Y
+			if scaleFramePx {
+				px *= tctx.FrameScaleX
+				py *= tctx.FrameScaleY
+			}
+			pts[j] = domain.Point{X: px, Y: py}
+		}
+		rad := w.Radius
+		if scaleFramePx && rad > 0 {
+			rad *= radiusScale
 		}
 		cmds[i] = dsl.AnnotationCommand{
 			Op:         dsl.AnnotationOp(w.Op),
 			ID:         w.ID,
 			Points:     pts,
-			Radius:     w.Radius,
+			Radius:     rad,
 			StartAngle: w.StartAngle,
 			EndAngle:   w.EndAngle,
 			Color:      w.Color,
@@ -714,6 +731,11 @@ func mapSafeServerError(e *serverErrorObj) (reasonCode string, safeMsg string) {
 	}
 	code := strings.ToLower(strings.TrimSpace(e.Code))
 	typ := strings.ToLower(strings.TrimSpace(e.Type))
+	msg := strings.ToLower(strings.TrimSpace(e.Message))
+
+	if strings.Contains(msg, "cannot cancel response before response.created") || strings.Contains(msg, "no active response") {
+		return "cancel_not_active", "qwen: no active response to cancel"
+	}
 
 	switch code {
 	case "invalid_api_key", "authentication_error", "unauthorized":

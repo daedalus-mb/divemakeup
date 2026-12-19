@@ -106,6 +106,8 @@ type darwinSyms struct {
 	cfStringCreate       func(alloc uintptr, cStr *byte, enc uint32) uintptr
 	cfStringGetCString   func(str uintptr, buf *byte, bufSize int64, enc uint32) bool
 	cfNumberGetValue     func(num uintptr, numType int32, valPtr unsafe.Pointer) bool
+	cfNumberGetTypeID    func() uintptr
+	cfNumberIsFloatType  func(num uintptr) bool
 	cfGetTypeID          func(cf uintptr) uintptr
 	cfBooleanGetTypeID   func() uintptr
 	cfBooleanGetValue    func(b uintptr) bool
@@ -222,6 +224,8 @@ func (d *darwinSyms) init() error {
 			registerLibFuncSafe(&d.cfStringCreate, cf, "CFStringCreateWithCString"),
 			registerLibFuncSafe(&d.cfStringGetCString, cf, "CFStringGetCString"),
 			registerLibFuncSafe(&d.cfNumberGetValue, cf, "CFNumberGetValue"),
+			registerLibFuncSafe(&d.cfNumberGetTypeID, cf, "CFNumberGetTypeID"),
+			registerLibFuncSafe(&d.cfNumberIsFloatType, cf, "CFNumberIsFloatType"),
 			registerLibFuncSafe(&d.cfGetTypeID, cf, "CFGetTypeID"),
 			registerLibFuncSafe(&d.cfBooleanGetTypeID, cf, "CFBooleanGetTypeID"),
 			registerLibFuncSafe(&d.cfBooleanGetValue, cf, "CFBooleanGetValue"),
@@ -566,15 +570,41 @@ func (d *darwinSyms) cfDictLookupBool(dict uintptr, keyName string) (val bool, p
 	if rawVal == 0 {
 		return false, false, true
 	}
-	if d.cfGetTypeID(rawVal) != d.cfBooleanGetTypeID() {
-		return false, true, false
+	tid := d.cfGetTypeID(rawVal)
+	if tid == d.cfBooleanGetTypeID() {
+		return d.cfBooleanGetValue(rawVal), true, true
 	}
-	return d.cfBooleanGetValue(rawVal), true, true
+	// Defensively accept integer CFNumber 0/1 (some macOS session-dict paths bridge bool flags as NSNumber integers),
+	// while still failing closed on floats or any non-0/1 numeric/object values (Issue #8).
+	if d.cfNumberGetTypeID != nil && d.cfNumberGetValue != nil && tid == d.cfNumberGetTypeID() {
+		if d.cfNumberIsFloatType != nil && d.cfNumberIsFloatType(rawVal) {
+			return false, true, false
+		}
+		var n int64
+		if !d.cfNumberGetValue(rawVal, kCFNumberSInt64Type, unsafe.Pointer(&n)) {
+			var n32 int32
+			if !d.cfNumberGetValue(rawVal, kCFNumberSInt32Type, unsafe.Pointer(&n32)) {
+				return false, true, false
+			}
+			n = int64(n32)
+		}
+		switch n {
+		case 0:
+			return false, true, true
+		case 1:
+			return true, true, true
+		default:
+			return false, true, false
+		}
+	}
+	return false, true, false
 }
 
 // sessionLockState evaluates macOS screen lock / fast-user-switch state fail-closed (Codex P1-7 & Shard A P1-1).
 // Releases the CoreGraphics session dictionary on every path; NULL, missing console key, or malformed
-// non-CFBoolean lock values always block capture fail-closed.
+// non-boolean/non-0-1-integer values always block capture fail-closed.
+// Note: In Apple's CoreGraphics/CGSession.h, macro kCGSessionOnConsoleKey expands to CFSTR("kCGSSessionOnConsoleKey")
+// (with double "S" — Issue #8).
 func (d *darwinSyms) sessionLockState() ScreenLockState {
 	if d.cgSessionCopyCurrentDict == nil || d.cfRelease == nil {
 		return LockStateUnknown
@@ -584,7 +614,7 @@ func (d *darwinSyms) sessionLockState() ScreenLockState {
 		return LockStateUnknown
 	}
 	defer d.cfRelease(dict)
-	onConsoleVal, hasOnConsole, onConsoleTypeOK := d.cfDictLookupBool(dict, "kCGSessionOnConsoleKey")
+	onConsoleVal, hasOnConsole, onConsoleTypeOK := d.cfDictLookupBool(dict, "kCGSSessionOnConsoleKey")
 	lockedVal, hasLocked, lockedTypeOK := d.cfDictLookupBool(dict, "CGSSessionScreenIsLocked")
 	return EvaluateDarwinSessionDictFlagsTyped(true, hasOnConsole, onConsoleTypeOK, onConsoleVal, hasLocked, lockedTypeOK, lockedVal)
 }

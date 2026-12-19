@@ -495,7 +495,11 @@ func (o *Orchestrator) StartTutorUI(uiArgs []string) (*managedProc, error) {
 	args = append(args, uiArgs...)
 
 	cmd := exec.Command(bins.Dive, args...)
-	cmd.Env = replaceOrAppendEnv(os.Environ(), config.LocalLLMTokenFileEnv, o.localLLM.TokenFilePath())
+	env := replaceOrAppendEnv(os.Environ(), config.LocalLLMTokenFileEnv, o.localLLM.TokenFilePath())
+	if desktopHint := resolveLinuxDesktopFileHint(env); desktopHint != "" {
+		env = replaceOrAppendEnv(env, "BAMF_DESKTOP_FILE_HINT", desktopHint)
+	}
+	cmd.Env = env
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	mp, err := startManaged(cmd)

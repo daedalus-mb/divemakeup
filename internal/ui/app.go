@@ -389,9 +389,10 @@ type DesktopApp struct {
 }
 
 // detectEnvLocales reads standard POSIX/Windows locale env vars without touching MyGo's main thread.
+// Follows GNU gettext precedence (LC_ALL > LANGUAGE > LC_MESSAGES > LANG; Issue #11).
 func detectEnvLocales() []string {
 	var out []string
-	for _, key := range []string{"LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"} {
+	for _, key := range []string{"LC_ALL", "LANGUAGE", "LC_MESSAGES", "LANG"} {
 		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 			for _, part := range strings.Split(v, ":") {
 				if p := strings.TrimSpace(part); p != "" {
@@ -2001,6 +2002,9 @@ func (a *DesktopApp) Run() error {
 				sec := a.Settings.LocalLLM
 				prevSnap := sec.Snapshot()
 				gen := sec.NextSnapshotGen()
+				omlxURL := signalStr(sec.OMLXBaseURL)
+				savedOMLX := sec.SavedOMLXBaseURL
+				embPort := sec.Port
 				go func() {
 					pCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 					defer cancel()
@@ -2010,7 +2014,7 @@ func (a *DesktopApp) Run() error {
 							snap = s
 						}
 					}
-					ext := ProbeExternalLocalServersWithAuth(pCtx, sec.OnReadLocalToken)
+					ext := ProbeExternalLocalServersWithOptions(pCtx, omlxURL, savedOMLX, embPort, sec.OnReadLocalToken)
 					ApplyExternalProbes(&snap, ext)
 					a.Dispatcher.Post(WindowRoleSettings, func() {
 						if a.Settings != nil && a.Settings.LocalLLM != nil {
@@ -2920,46 +2924,46 @@ func (a *DesktopApp) Run() error {
 			}
 		}
 
-		// Override OnSaveConfig cleanly so configured global shortcuts rebind transactionally BEFORE persisting,
-		// use a bounded RunOnMain wait (never deadlocking on shutdown — Pi Shard 3 P2-4), and roll back cleanly
-		// on config persistence failure even if one prior binding was empty (Codex P1-5, Pi Shard 3 P1-1).
+		// Override OnSaveConfig cleanly so configured global shortcuts rebind transactionally when
+		// supported, while NEVER blocking config.json or API key persistence when hotkeys are unchanged
+		// or the OS/Wayland desktop portal declines global shortcuts (Issue #7).
 		baseOnSaveConfig := a.Settings.OnSaveConfig
 		a.Settings.OnSaveConfig = func(cfg config.Config) error {
-			var prevPTT, prevStop string
-			if !a.opts.SmokeExit {
-				shortcutMu.Lock()
-				prevPTT, prevStop = activePTTAcc, activeStopAcc
-				shortcutMu.Unlock()
-				errCh := make(chan error, 1)
-				mygo.RunOnMain(func() {
-					errCh <- applyGlobalShortcutsOnMain(cfg.UI.EffectiveTogglePTTHotkey(), cfg.UI.EffectiveEmergencyStopHotkey())
-				})
-				select {
-				case err := <-errCh:
-					if err != nil {
+			prevCfg := a.Core.Config()
+			return saveConfigWithGlobalShortcuts(
+				prevCfg,
+				cfg,
+				a.opts.SmokeExit,
+				func() (string, string) {
+					shortcutMu.Lock()
+					defer shortcutMu.Unlock()
+					return activePTTAcc, activeStopAcc
+				},
+				func(wantPTT, wantStop string) error {
+					errCh := make(chan error, 1)
+					mygo.RunOnMain(func() {
+						errCh <- applyGlobalShortcutsOnMain(wantPTT, wantStop)
+					})
+					select {
+					case err := <-errCh:
 						return err
+					case <-time.After(3 * time.Second):
+						return errors.New("timed out waiting for UI thread to rebind global shortcuts")
 					}
-				case <-time.After(3 * time.Second):
-					return errors.New("timed out waiting for UI thread to rebind global shortcuts")
-				}
-			}
-			if baseOnSaveConfig != nil {
-				if err := baseOnSaveConfig(cfg); err != nil {
-					if !a.opts.SmokeExit {
-						doneCh := make(chan struct{}, 1)
-						mygo.RunOnMain(func() {
-							rollbackGlobalShortcutsOnMain(prevPTT, prevStop)
-							doneCh <- struct{}{}
-						})
-						select {
-						case <-doneCh:
-						case <-time.After(2 * time.Second):
-						}
+				},
+				func(prevPTT, prevStop string) {
+					doneCh := make(chan struct{}, 1)
+					mygo.RunOnMain(func() {
+						rollbackGlobalShortcutsOnMain(prevPTT, prevStop)
+						doneCh <- struct{}{}
+					})
+					select {
+					case <-doneCh:
+					case <-time.After(2 * time.Second):
 					}
-					return err
-				}
-			}
-			return nil
+				},
+				baseOnSaveConfig,
+			)
 		}
 
 		if !a.opts.SmokeExit {

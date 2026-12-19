@@ -31,9 +31,9 @@ func (s ScreenLockState) String() string {
 // EvaluateDarwinSessionDictFlags converts parsed CoreGraphics session dictionary booleans into
 // a strict fail-closed ScreenLockState (Codex P1-7 & Codex Shard A P1-1):
 //   - Missing/NULL dictionary -> LockStateUnknown (blocks capture)
-//   - Missing/non-boolean kCGSessionOnConsoleKey -> LockStateUnknown (blocks capture)
-//   - kCGSessionOnConsoleKey == false (fast user switched away / headless console) -> LockStateLocked
-//   - CGSSessionScreenIsLocked present with unexpected non-CFBoolean type -> LockStateUnknown (blocks capture)
+//   - Missing/non-boolean kCGSSessionOnConsoleKey (macro kCGSessionOnConsoleKey) -> LockStateUnknown (blocks capture)
+//   - kCGSSessionOnConsoleKey == false (fast user switched away / headless console) -> LockStateLocked
+//   - CGSSessionScreenIsLocked present with unexpected non-boolean/non-0-1-integer type -> LockStateUnknown (blocks capture)
 //   - CGSSessionScreenIsLocked == true -> LockStateLocked
 //   - Otherwise (explicitly on-console and screen lock key absent or false) -> LockStateUnlocked
 //     (Note: macOS omits CGSSessionScreenIsLocked until a session has been locked at least once.)

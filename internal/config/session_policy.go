@@ -327,6 +327,7 @@ func (p SessionPolicy) RequiresReauthorization(next SessionPolicy) (bool, []stri
 	if p.localLLM.EffectiveRuntimeMode() != next.localLLM.EffectiveRuntimeMode() ||
 		p.localLLM.EffectivePort() != next.localLLM.EffectivePort() ||
 		p.localLLM.EffectiveLemonadeBaseURL() != next.localLLM.EffectiveLemonadeBaseURL() ||
+		p.localLLM.EffectiveOMLXBaseURL() != next.localLLM.EffectiveOMLXBaseURL() ||
 		strings.TrimSpace(p.localLLM.LemonadeModel) != strings.TrimSpace(next.localLLM.LemonadeModel) ||
 		strings.TrimSpace(p.localLLM.OMLXModel) != strings.TrimSpace(next.localLLM.OMLXModel) {
 		diffs = append(diffs, "local_llm")
@@ -464,6 +465,7 @@ func computePolicyHash(p SessionPolicy) string {
 	writeStr("local_runtime_mode", string(p.localLLM.EffectiveRuntimeMode()))
 	writeStr("local_port", fmt.Sprintf("%d", p.localLLM.EffectivePort()))
 	writeStr("local_lemonade_url", p.localLLM.EffectiveLemonadeBaseURL())
+	writeStr("local_omlx_url", p.localLLM.EffectiveOMLXBaseURL())
 	writeStr("share_mode", fmt.Sprintf("%d", p.shareMode))
 	writeSlice("displays", p.authorizedDisplayIDs)
 	writeStr("secondary", fmt.Sprintf("%t", p.includeSecondaryTile))

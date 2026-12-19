@@ -229,7 +229,7 @@ func (j *OpenAICompatTurnJudge) resolveScopedCredential() ([]byte, error) {
 }
 
 func (j *OpenAICompatTurnJudge) callClassifier(ctx context.Context, apiKey []byte, tc TurnContext, excerpt string, sendThinkFalse bool) (TurnDecision, int64, int64, bool) {
-	doOnce := func(withThinkFalse bool) (int, []byte, error) {
+	doOnce := func(withDisableThinking bool) (int, []byte, bool, error) {
 		payload := map[string]any{
 			"model":       j.model,
 			"temperature": 0,
@@ -245,16 +245,17 @@ func (j *OpenAICompatTurnJudge) callClassifier(ctx context.Context, apiKey []byt
 				},
 			},
 		}
-		if withThinkFalse {
-			payload["think"] = false
+		injected := false
+		if withDisableThinking {
+			injected = config.ApplyDisableThinkingPayload(payload, j.endpoint, j.localLLM)
 		}
 		body, err := json.Marshal(payload)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, injected, err
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, j.endpoint, bytes.NewReader(body))
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, injected, err
 		}
 		req.Header.Set("Content-Type", "application/json")
 		if trimmed := bytes.TrimSpace(apiKey); len(trimmed) > 0 && !bytes.ContainsAny(trimmed, "\r\n") {
@@ -262,20 +263,20 @@ func (j *OpenAICompatTurnJudge) callClassifier(ctx context.Context, apiKey []byt
 		}
 		resp, err := j.client.Do(req)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, injected, err
 		}
 		defer func() { _ = resp.Body.Close() }()
 		raw, rErr := io.ReadAll(io.LimitReader(resp.Body, turnJudgeMaxRespBytes+1))
 		if rErr != nil || len(raw) > turnJudgeMaxRespBytes {
-			return resp.StatusCode, nil, errors.New("turn_judge: response read failed or exceeded 32 KiB cap")
+			return resp.StatusCode, nil, injected, errors.New("turn_judge: response read failed or exceeded 32 KiB cap")
 		}
-		return resp.StatusCode, raw, nil
+		return resp.StatusCode, raw, injected, nil
 	}
 
-	status, raw, err := doOnce(sendThinkFalse)
-	if err == nil && status == http.StatusBadRequest && sendThinkFalse && ctx.Err() == nil {
-		// At most ONE bounded compatibility retry without think:false within same <=800ms deadline (Codex P1-8).
-		status, raw, err = doOnce(false)
+	status, raw, injected, err := doOnce(sendThinkFalse)
+	if err == nil && status == http.StatusBadRequest && injected && ctx.Err() == nil {
+		// At most ONE bounded compatibility retry without non-standard thinking params within same <=800ms deadline (Codex P1-8, Issue #10).
+		status, raw, _, err = doOnce(false)
 	}
 	if err != nil || status < 200 || status >= 300 {
 		return TurnDecision{}, 0, 0, false

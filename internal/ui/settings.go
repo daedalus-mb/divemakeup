@@ -1403,7 +1403,7 @@ func localizedSettingsError(lang Language, err error) string {
 		return c.ErrPlainHTTP
 	case strings.Contains(msg, "clef_account_id"):
 		return c.ErrClefAccountID
-	case strings.Contains(msg, "custom_base_url") || strings.Contains(msg, "planner.base_url") || strings.Contains(msg, "structured_base_url"):
+	case strings.Contains(msg, "custom_base_url") || strings.Contains(msg, "planner.base_url") || strings.Contains(msg, "structured_base_url") || strings.Contains(msg, "omlx_base_url") || strings.Contains(msg, "lemonade_base_url"):
 		return c.ErrInvalidBaseURL
 	case strings.Contains(msg, "custom_model") || strings.Contains(msg, "qwen_model") || strings.Contains(msg, "gemini_model") || strings.Contains(msg, "openai_model") || strings.Contains(msg, "clef_model") || strings.Contains(msg, "planner.model") || strings.Contains(msg, "structured_model"):
 		return c.ErrInvalidModelID
@@ -1423,6 +1423,8 @@ func localizedSettingsError(lang Language, err error) string {
 		return c.ErrSoftCostExceeds
 	case errors.Is(err, config.ErrSecretStoreUnsupported) || strings.Contains(msg, "secret store") || strings.Contains(msg, "keychain") || strings.Contains(msg, "credential"):
 		return c.ErrKeychainLocked
+	case strings.Contains(msg, "global shortcut") || strings.Contains(msg, "hotkey") || strings.Contains(msg, "portal") || strings.Contains(msg, "wayland"):
+		return c.ErrHotkeyBindFailed
 	case strings.Contains(msg, "timeout") || strings.Contains(msg, "timed out") || strings.Contains(msg, "deadline exceeded"):
 		return c.ErrProbeTimeout
 	case strings.Contains(msg, "unreachable") || strings.Contains(msg, "tls") || strings.Contains(msg, "dial"):

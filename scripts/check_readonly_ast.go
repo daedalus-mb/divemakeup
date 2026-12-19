@@ -81,6 +81,8 @@ var allowedNativeSymbols = map[string]struct{}{
 	"CFStringCreateWithCString":              {},
 	"CFStringGetCString":                     {},
 	"CFNumberGetValue":                       {},
+	"CFNumberGetTypeID":                      {},
+	"CFNumberIsFloatType":                    {},
 	"CFGetTypeID":                            {},
 	"CFBooleanGetTypeID":                     {},
 	"CFBooleanGetValue":                      {},

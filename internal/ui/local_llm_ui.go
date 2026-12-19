@@ -38,6 +38,7 @@ type LocalLLMSnapshot struct {
 	LemonadeModels       []string          `json:"lemonade_models"`
 	OMLXReachable        bool              `json:"omlx_reachable"`
 	OMLXAuthRequired     bool              `json:"omlx_auth_required"`
+	OMLXBaseURL          string            `json:"omlx_base_url,omitempty"`
 	OMLXModels           []string          `json:"omlx_models"`
 	ErrorText            string            `json:"error_text"`
 	LauncherConnected    bool              `json:"launcher_connected"`
@@ -59,6 +60,7 @@ func PreserveExternalProbes(dst *LocalLLMSnapshot, prev LocalLLMSnapshot) {
 	dst.LemonadeModels = prev.LemonadeModels
 	dst.OMLXReachable = prev.OMLXReachable
 	dst.OMLXAuthRequired = prev.OMLXAuthRequired
+	dst.OMLXBaseURL = prev.OMLXBaseURL
 	dst.OMLXModels = prev.OMLXModels
 }
 
@@ -75,6 +77,7 @@ type ExternalLocalProbeResult struct {
 	LemonadeModels       []string
 	OMLXReachable        bool
 	OMLXAuthRequired     bool
+	OMLXBaseURL          string
 	OMLXModels           []string
 }
 
@@ -95,6 +98,9 @@ func ApplyExternalProbes(dst *LocalLLMSnapshot, res ExternalLocalProbeResult) {
 	dst.LemonadeModels = res.LemonadeModels
 	dst.OMLXReachable = res.OMLXReachable
 	dst.OMLXAuthRequired = res.OMLXAuthRequired
+	if strings.TrimSpace(res.OMLXBaseURL) != "" {
+		dst.OMLXBaseURL = strings.TrimSpace(res.OMLXBaseURL)
+	}
 	dst.OMLXModels = res.OMLXModels
 }
 
@@ -108,6 +114,8 @@ type LocalLLMUISection struct {
 	LemonadeModel    *ui.Signal[string]
 	LemonadeBaseURL  *ui.Signal[string]
 	OMLXModel        *ui.Signal[string]
+	OMLXBaseURL      *ui.Signal[string]
+	SavedOMLXBaseURL string // Last persisted oMLX loopback URL; unsaved edits never receive the stored token during probe (Codex P1-2).
 	CustomGGUFPath   *ui.Signal[string]
 	CustomMMProjPath *ui.Signal[string]
 	ShowAdvanced     *ui.Signal[bool]
@@ -141,6 +149,7 @@ func NewLocalLLMUISection(cfg config.Config) *LocalLLMUISection {
 		PackageFlavor:   "thin",
 		LoopbackBaseURL: cfg.LocalLLM.LoopbackBaseURL(),
 		LemonadeBaseURL: cfg.LocalLLM.EffectiveLemonadeBaseURL(),
+		OMLXBaseURL:     cfg.LocalLLM.EffectiveOMLXBaseURL(),
 	}
 	hasCustomPaths := strings.TrimSpace(cfg.LocalLLM.CustomGGUFPath) != "" || strings.TrimSpace(cfg.LocalLLM.CustomMMProjPath) != ""
 	return &LocalLLMUISection{
@@ -152,6 +161,8 @@ func NewLocalLLMUISection(cfg config.Config) *LocalLLMUISection {
 		LemonadeModel:    ui.NewSignal(strings.TrimSpace(cfg.LocalLLM.LemonadeModel)),
 		LemonadeBaseURL:  ui.NewSignal(cfg.LocalLLM.EffectiveLemonadeBaseURL()),
 		OMLXModel:        ui.NewSignal(strings.TrimSpace(cfg.LocalLLM.OMLXModel)),
+		OMLXBaseURL:      ui.NewSignal(cfg.LocalLLM.EffectiveOMLXBaseURL()),
+		SavedOMLXBaseURL: cfg.LocalLLM.EffectiveOMLXBaseURL(),
 		CustomGGUFPath:   ui.NewSignal(strings.TrimSpace(cfg.LocalLLM.CustomGGUFPath)),
 		CustomMMProjPath: ui.NewSignal(strings.TrimSpace(cfg.LocalLLM.CustomMMProjPath)),
 		ShowAdvanced:     ui.NewSignal(hasCustomPaths),
@@ -191,6 +202,10 @@ func (sec *LocalLLMUISection) SyncFromConfig(cfg config.Config) {
 	if sec.OMLXModel != nil {
 		sec.OMLXModel.Set(strings.TrimSpace(cfg.LocalLLM.OMLXModel))
 	}
+	if sec.OMLXBaseURL != nil {
+		sec.OMLXBaseURL.Set(cfg.LocalLLM.EffectiveOMLXBaseURL())
+	}
+	sec.SavedOMLXBaseURL = cfg.LocalLLM.EffectiveOMLXBaseURL()
 	sec.CustomGGUFPath.Set(strings.TrimSpace(cfg.LocalLLM.CustomGGUFPath))
 	sec.CustomMMProjPath.Set(strings.TrimSpace(cfg.LocalLLM.CustomMMProjPath))
 	if sec.ShowAdvanced != nil {
@@ -224,6 +239,15 @@ func (sec *LocalLLMUISection) ApplyToConfig(cfg *config.Config) {
 	}
 	if sec.OMLXModel != nil {
 		cfg.LocalLLM.OMLXModel = strings.TrimSpace(sec.OMLXModel.Get())
+	}
+	if sec.OMLXBaseURL != nil {
+		rawOMLX := strings.TrimSpace(sec.OMLXBaseURL.Get())
+		if norm, ok := config.NormalizeOMLXLoopbackURL(rawOMLX); ok {
+			cfg.LocalLLM.OMLXBaseURL = norm
+		} else {
+			// Preserve invalid user input verbatim so cfg.Validate() surfaces a clear validation error.
+			cfg.LocalLLM.OMLXBaseURL = rawOMLX
+		}
 	}
 	cfg.LocalLLM.CustomGGUFPath = strings.TrimSpace(sec.CustomGGUFPath.Get())
 	cfg.LocalLLM.CustomMMProjPath = strings.TrimSpace(sec.CustomMMProjPath.Get())
@@ -313,6 +337,15 @@ func (sec *LocalLLMUISection) ResolvedEndpointAndModel(mode config.LocalRuntimeM
 		return baseURL, model, online
 	case config.LocalRuntimeOMLX:
 		baseURL = config.DefaultOMLXBaseURL
+		if sec.OMLXBaseURL != nil && strings.TrimSpace(sec.OMLXBaseURL.Get()) != "" {
+			if norm, ok := config.NormalizeOMLXLoopbackURL(sec.OMLXBaseURL.Get()); ok {
+				baseURL = norm
+			}
+		} else if strings.TrimSpace(snap.OMLXBaseURL) != "" {
+			if norm, ok := config.NormalizeOMLXLoopbackURL(snap.OMLXBaseURL); ok {
+				baseURL = norm
+			}
+		}
 		online = snap.OMLXReachable
 		if sec.OMLXModel != nil {
 			model = strings.TrimSpace(sec.OMLXModel.Get())
@@ -578,14 +611,70 @@ func ProbeExternalLocalServers(ctx context.Context) (ollamaOK bool, ollamaModels
 
 // ProbeExternalLocalServersWithAuth concurrently discovers Ollama (:11434), LM Studio (:1234),
 // AMD Lemonade Server (:13305 /v1 or /api/v1), and Apple Silicon oMLX (:8000 /v1) strictly over
-// loopback with redirects disabled. Optional local-only Bearer tokens are read ONLY from the
-// dedicated isolated slots (SecretKeyLocalLemonadeAPIKey / SecretKeyLocalOMLXAPIKey) and zeroed immediately.
+// loopback with redirects and HTTP proxies disabled.
 func ProbeExternalLocalServersWithAuth(ctx context.Context, readToken func(config.SecretKey) ([]byte, error)) ExternalLocalProbeResult {
+	return ProbeExternalLocalServersWithOptions(ctx, config.DefaultOMLXBaseURL, config.DefaultOMLXBaseURL, config.DefaultEmbeddedLocalPort, readToken)
+}
+
+// ProbeExternalLocalServersWithOptions is like ProbeExternalLocalServersWithAuth but allows passing
+// a user-configured strict-loopback oMLX base URL (e.g. http://127.0.0.1:11436/v1; Issue #9).
+// Security guardrail (Codex P1-2):
+//   - Any oMLX URL whose port conflicts with Ollama, LM Studio, Lemonade, or the embedded server port
+//     is skipped without sending any HTTP request.
+//   - The stored SecretKeyLocalOMLXAPIKey is ONLY sent when omlxBaseURL has the same normalized
+//     origin as savedOMLXBaseURL, preventing an unsaved edited port from receiving a prior port's token.
+func ProbeExternalLocalServersWithOptions(
+	ctx context.Context,
+	omlxBaseURL string,
+	savedOMLXBaseURL string,
+	embeddedPort int,
+	readToken func(config.SecretKey) ([]byte, error),
+) ExternalLocalProbeResult {
 	c := &http.Client{
 		Timeout: 900 * time.Millisecond,
+		Transport: &http.Transport{
+			Proxy: nil, // Never route loopback discovery through corporate/system HTTP proxies.
+		},
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
+	}
+	if embeddedPort < 1024 || embeddedPort > 65535 {
+		embeddedPort = config.DefaultEmbeddedLocalPort
+	}
+	omlxOrigin := "http://127.0.0.1:8000"
+	omlxNorm := config.DefaultOMLXBaseURL
+	trimmedOMLX := strings.TrimSpace(omlxBaseURL)
+	if trimmedOMLX != "" {
+		if norm, ok := config.NormalizeOMLXLoopbackURL(trimmedOMLX); ok {
+			testCfg := config.LocalLLMConfig{Port: embeddedPort, OMLXBaseURL: norm}
+			if testCfg.HasEmbeddedPortConflict() {
+				// Conflicting managed port (e.g. :11434 Ollama): refuse to probe as oMLX!
+				omlxOrigin = ""
+				omlxNorm = ""
+			} else {
+				omlxNorm = norm
+				omlxOrigin = strings.TrimSuffix(norm, "/v1")
+			}
+		} else {
+			// Invalid unsaved oMLX URL: skip oMLX probe instead of probing :8000 with wrong expectations.
+			omlxOrigin = ""
+			omlxNorm = ""
+		}
+	}
+	savedNorm := config.DefaultOMLXBaseURL
+	if norm, ok := config.NormalizeOMLXLoopbackURL(savedOMLXBaseURL); ok {
+		savedNorm = norm
+	}
+	allowOMLXToken := omlxNorm != "" && normalizedOriginFromURL(omlxNorm) == normalizedOriginFromURL(savedNorm)
+	scopedReadToken := readToken
+	if readToken != nil && !allowOMLXToken {
+		scopedReadToken = func(sk config.SecretKey) ([]byte, error) {
+			if sk == config.SecretKeyLocalOMLXAPIKey {
+				return nil, config.ErrSecretNotFound
+			}
+			return readToken(sk)
+		}
 	}
 	return probeExternalLocalServersWithEndpoints(
 		ctx,
@@ -593,8 +682,8 @@ func ProbeExternalLocalServersWithAuth(ctx context.Context, readToken func(confi
 		"http://127.0.0.1:11434",
 		"http://127.0.0.1:1234",
 		"http://127.0.0.1:13305",
-		"http://127.0.0.1:8000",
-		readToken,
+		omlxOrigin,
+		scopedReadToken,
 	)
 }
 
@@ -634,6 +723,9 @@ func probeExternalLocalServersWithEndpoints(
 	}()
 	go func() {
 		defer wg.Done()
+		if strings.TrimSpace(omlxOrigin) == "" {
+			return
+		}
 		var tok []byte
 		if readToken != nil {
 			if raw, err := readToken(config.SecretKeyLocalOMLXAPIKey); err == nil {
@@ -644,6 +736,7 @@ func probeExternalLocalServersWithEndpoints(
 		ok, authReq, models := probeOpenAIModelsLoopbackURL(ctx, c, strings.TrimRight(omlxOrigin, "/")+"/v1/models", tok)
 		res.OMLXReachable = ok
 		res.OMLXAuthRequired = authReq
+		res.OMLXBaseURL = strings.TrimRight(omlxOrigin, "/") + "/v1"
 		res.OMLXModels = models
 	}()
 	wg.Wait()
@@ -683,7 +776,8 @@ func probeOllamaLoopbackURL(ctx context.Context, c *http.Client, endpoint string
 	}
 	var parsed struct {
 		Models []struct {
-			Name string `json:"name"`
+			Name       string `json:"name"`
+			RemoteHost string `json:"remote_host"`
 		} `json:"models"`
 	}
 	if json.NewDecoder(resp.Body).Decode(&parsed) != nil {
@@ -691,9 +785,16 @@ func probeOllamaLoopbackURL(ctx context.Context, c *http.Client, endpoint string
 	}
 	var models []string
 	for _, m := range parsed.Models {
-		if name := strings.TrimSpace(m.Name); name != "" {
-			models = append(models, name)
+		name := strings.TrimSpace(m.Name)
+		if name == "" {
+			continue
 		}
+		// Exclude Ollama remote cloud proxy tags (:cloud or explicit remote_host) from local-only
+		// discovery so users in Local Privacy mode never accidentally send screenshots to a remote host.
+		if strings.TrimSpace(m.RemoteHost) != "" || strings.HasSuffix(strings.ToLower(name), ":cloud") {
+			continue
+		}
+		models = append(models, name)
 	}
 	return true, models
 }

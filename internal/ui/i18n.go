@@ -369,6 +369,7 @@ type Copy struct {
 	ErrKeychainLocked     string
 	ErrNetworkUnreachable string
 	ErrProbeTimeout       string
+	ErrHotkeyBindFailed   string
 	ErrGenericSettings    string
 }
 
@@ -655,6 +656,7 @@ func copyEN() Copy {
 		ErrKeychainLocked:     "OS credential store is locked — unlock Keychain / Credential Manager and retry.",
 		ErrNetworkUnreachable: "Network unreachable or TLS handshake failed — check endpoint and connectivity.",
 		ErrProbeTimeout:       "Request timed out — check network latency or endpoint responsiveness.",
+		ErrHotkeyBindFailed:   "Global shortcut could not be registered — check for OS shortcut conflicts or desktop portal permissions.",
 		ErrGenericSettings:    "Configuration validation or connection check failed — verify settings and retry.",
 	}
 }
@@ -919,6 +921,7 @@ func copyZH() Copy {
 		ErrKeychainLocked:     "系统凭据库已锁定或不可用，请解锁钥匙串后重试。",
 		ErrNetworkUnreachable: "网络不可达或 TLS 握手失败，请检查地址与网络连接。",
 		ErrProbeTimeout:       "连接测试超时，请检查网络或服务响应。",
+		ErrHotkeyBindFailed:   "全局快捷键注册失败，请检查是否与其他快捷键冲突或桌面权限限制。",
 		ErrGenericSettings:    "配置校验或连通性检查失败，请核对参数后重试。",
 	}
 }
