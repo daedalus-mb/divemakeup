@@ -97,7 +97,7 @@ func TestV053WindowsUnicodeUserPathEndToEnd(t *testing.T) {
 	}
 	defer func() { _ = srv.Close() }()
 
-	ticketPath := filepath.Join(unicodeRoot, "ui-ticket.json")
+	ticketPath := filepath.Join(unicodeRoot, "ui.ticket")
 	if err := ipc.WriteTicketFileExclusive(ticketPath, ipc.Ticket{
 		PrincipalID: "ui-win-unicode",
 		Role:        domain.RoleUI,
