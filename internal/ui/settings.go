@@ -20,6 +20,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/engine/tutor"
+	"github.com/web-casa/divemakeup/internal/skills"
 )
 
 // SettingsTab selects the active section inside Dive Makeup's Unified Control Center.
@@ -181,6 +182,7 @@ type SettingsState struct {
 	V041                 *V041ControlSection
 	KeyVault             *V042KeyVault
 	LocalLLM             *LocalLLMUISection
+	Skills               *SkillsPanelState
 	Displays             *ui.Signal[*[]DisplayChoice]
 	ShareConfig          *ui.Signal[*config.ShareConfig]
 	MicEnabled           *ui.Signal[bool]
@@ -334,6 +336,7 @@ func NewSettingsState(langSig *ui.Signal[Language], initialCfg config.Config, ke
 		cloudURL = config.DefaultCustomBaseURL
 		cloudMod = config.DefaultCustomModel
 	}
+	builtinSkillsReg, _ := skills.NewRegistry(skills.RegistryOptions{IncludeBuiltin: true})
 	return &SettingsState{
 		Lang:                    langSig,
 		LangPref:                ui.NewSignal(langPref),
@@ -397,6 +400,7 @@ func NewSettingsState(langSig *ui.Signal[Language], initialCfg config.Config, ke
 		V041:                    NewV041ControlSection(cfg),
 		KeyVault:                kv,
 		LocalLLM:                NewLocalLLMUISection(cfg),
+		Skills:                  NewSkillsPanelState(langSig, builtinSkillsReg),
 		Displays:                ui.NewSignal(&dispCopy),
 		ShareConfig:             ui.NewSignal(&shareCopy),
 		MicEnabled:              ui.NewSignal(cfg.Audio.MicEnabled),
@@ -3019,4 +3023,10 @@ func renderPracticeReplayTab(state *SettingsState, lang Language, c Copy) {
 			ui.Text(c.SettingsOpenReplayBtn).Style(s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
 		})
 	})
+
+	// Desktop Skills & Record a Skill Panel (M1 read-only compatible; runs identically in Direct, MAS Sandbox & MS Store)
+	if state.Skills != nil {
+		renderGlacierDivider()
+		RenderSkillsPanel(state.Skills)
+	}
 }
