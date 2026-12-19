@@ -194,30 +194,51 @@ type bufferedToolOutput struct {
 	payload []byte
 }
 
+// qwenPendingCall buffers streaming function_call metadata and argument deltas bounded by
+// MaxToolCallsPerResponse and MaxToolArgumentsBytes so truncated or missing .done events can
+// be reconciled cleanly on output_item.done or response.done (v0.5.3 / Codex P1-8).
+type qwenPendingCall struct {
+	callID   string
+	name     string
+	buf      strings.Builder
+	overflow bool
+}
+
 type qwenTurnState struct {
-	seq                uint64
-	sessionID          string
-	turnID             string
-	epoch              uint64
-	phase              turnPhase
-	obsID              string
-	displayRev         uint64
-	targetRev          uint64
-	defaultTileID      string
-	commitSentOnWire   bool
-	committedOnce      sync.Once
-	committedCh        chan struct{}
-	commitErrCh        chan error
-	activeResponseID   string
-	responseHadTools   bool
-	audioWasStreamed   bool
-	callsInResponse    int
-	callsInTurn        int
-	toolContinuations  int
-	contReservation    *control.Reservation
-	seenCalls          map[string]struct{}
-	pendingToolOutputs []bufferedToolOutput
-	cancel             context.CancelFunc
+	seq                 uint64
+	sessionID           string
+	turnID              string
+	epoch               uint64
+	phase               turnPhase
+	obsID               string
+	displayRev          uint64
+	targetRev           uint64
+	defaultTileID       string
+	commitSentOnWire    bool
+	committedOnce       sync.Once
+	committedCh         chan struct{}
+	commitErrCh         chan error
+	activeResponseID    string
+	responseHadTools    bool
+	audioWasStreamed    bool
+	callsInResponse     int
+	callsInTurn         int
+	toolContinuations   int
+	contReservation     *control.Reservation
+	seenCalls           map[string]struct{}
+	argBuffers          map[string]*qwenPendingCall
+	argBufferOrder      []string
+	deferredRejects     map[string]string
+	deferredRejectOrder []string
+	pendingToolOutputs  []bufferedToolOutput
+	cancel              context.CancelFunc
+}
+
+func (t *qwenTurnState) clearResponseToolBuffersLocked() {
+	t.argBuffers = nil
+	t.argBufferOrder = nil
+	t.deferredRejects = nil
+	t.deferredRejectOrder = nil
 }
 
 func (t *qwenTurnState) markCommitted() {
@@ -731,6 +752,7 @@ func (p *Provider) SubmitTurn(ctx context.Context, in realtime.TurnInput) error 
 		}
 		if p.activeTurn == turn {
 			turn.pendingToolOutputs = nil
+			turn.clearResponseToolBuffersLocked()
 			turn.phase = phaseTerminal
 			p.activeTurn = nil
 		}
@@ -976,6 +998,7 @@ func (p *Provider) retireActiveTurnLocked(t *qwenTurnState, prevEpoch uint64) (t
 		t.contReservation = nil
 	}
 	t.pendingToolOutputs = nil
+	t.clearResponseToolBuffersLocked()
 	p.activeTurn = nil
 
 	if needClear {
@@ -1461,6 +1484,7 @@ func (p *Provider) handleServerEvent(connCtx context.Context, ev serverEvent) {
 			t.phase = phaseGenerating
 			t.responseHadTools = false
 			t.callsInResponse = 0
+			t.clearResponseToolBuffersLocked()
 			p.recordRespBillingLocked(respID, respBillingInfo{
 				sessionID: t.sessionID,
 				epoch:     t.epoch,
@@ -1541,11 +1565,18 @@ func (p *Provider) handleServerEvent(connCtx context.Context, ev serverEvent) {
 			p.mu.Unlock()
 		}
 
+	case "response.output_item.added":
+		p.handleOutputItemAdded(ev)
+
 	case "response.function_call_arguments.delta":
-		// Explicitly ignored: NEVER act on partial tool JSON arguments (Codex P0-11 D).
+		// Buffer deltas strictly within per-response/per-call bounds for recovery; NEVER execute on partial JSON (Codex P0-11 D, P1-8).
+		p.handleFunctionCallDelta(ev)
 
 	case "response.function_call_arguments.done":
 		p.handleFunctionCallDone(connCtx, ev)
+
+	case "response.output_item.done":
+		p.handleOutputItemDone(connCtx, ev)
 
 	case "response.done":
 		p.handleResponseDone(connCtx, ev)
@@ -1620,6 +1651,112 @@ func (p *Provider) matchGeneratingResponse(respID string) (sessionID string, epo
 	return t.sessionID, t.epoch, t.turnID, t.activeResponseID, true
 }
 
+func (p *Provider) ensurePendingCallLocked(t *qwenTurnState, callID string) *qwenPendingCall {
+	if t.argBuffers == nil {
+		t.argBuffers = make(map[string]*qwenPendingCall, MaxToolCallsPerResponse)
+	}
+	if pc, ok := t.argBuffers[callID]; ok {
+		return pc
+	}
+	if len(t.argBuffers) >= MaxToolCallsPerResponse {
+		return nil
+	}
+	pc := &qwenPendingCall{callID: callID}
+	t.argBuffers[callID] = pc
+	t.argBufferOrder = append(t.argBufferOrder, callID)
+	return pc
+}
+
+func (p *Provider) recordDeferredRejectLocked(t *qwenTurnState, callID, errCode string) (exceededCap bool) {
+	if t.deferredRejects == nil {
+		t.deferredRejects = make(map[string]string, MaxToolCallsPerResponse)
+	}
+	if _, exists := t.deferredRejects[callID]; exists {
+		t.deferredRejects[callID] = errCode
+		return false
+	}
+	if t.callsInResponse+len(t.deferredRejects) >= MaxToolCallsPerResponse ||
+		t.callsInTurn+len(t.deferredRejects) >= MaxToolCallsPerTurn {
+		return true
+	}
+	t.deferredRejects[callID] = errCode
+	t.deferredRejectOrder = append(t.deferredRejectOrder, callID)
+	return false
+}
+
+func (p *Provider) handleOutputItemAdded(ev serverEvent) {
+	if ev.Item == nil || ev.Item.Type != "function_call" {
+		return
+	}
+	respID, ok := validBoundedServerID(ev.ResponseID)
+	if !ok {
+		return
+	}
+	callID, ok := validBoundedServerID(ev.Item.CallID)
+	if !ok {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	t := p.activeTurn
+	if t == nil || t.phase != phaseGenerating || t.epoch <= p.maxRevokedEpoch || t.seq <= p.invalidatedTurnSeq {
+		return
+	}
+	if t.activeResponseID == "" || respID != t.activeResponseID {
+		return
+	}
+	if _, dup := t.seenCalls[callID]; dup {
+		return
+	}
+	if pc := p.ensurePendingCallLocked(t, callID); pc != nil {
+		if name := strings.TrimSpace(ev.Item.Name); name != "" && len(name) <= MaxServerIDBytes {
+			pc.name = name
+		}
+	}
+}
+
+func (p *Provider) handleFunctionCallDelta(ev serverEvent) {
+	if ev.Delta == "" {
+		return
+	}
+	respID, ok := validBoundedServerID(ev.ResponseID)
+	if !ok {
+		return
+	}
+	callID, ok := validBoundedServerID(ev.CallID)
+	if !ok {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	t := p.activeTurn
+	if t == nil || t.phase != phaseGenerating || t.epoch <= p.maxRevokedEpoch || t.seq <= p.invalidatedTurnSeq {
+		return
+	}
+	if t.activeResponseID == "" || respID != t.activeResponseID {
+		return
+	}
+	if _, dup := t.seenCalls[callID]; dup {
+		return
+	}
+	pc := p.ensurePendingCallLocked(t, callID)
+	if pc == nil {
+		return
+	}
+	if name := strings.TrimSpace(ev.Name); name != "" && len(name) <= MaxServerIDBytes && pc.name == "" {
+		pc.name = name
+	}
+	if pc.overflow {
+		return
+	}
+	if pc.buf.Len()+len(ev.Delta) > MaxToolArgumentsBytes {
+		pc.overflow = true
+		pc.buf.Reset()
+		return
+	}
+	pc.buf.WriteString(ev.Delta)
+}
+
 func (p *Provider) handleFunctionCallDone(connCtx context.Context, ev serverEvent) {
 	callID, ok := validBoundedServerID(ev.CallID)
 	if !ok {
@@ -1631,7 +1768,25 @@ func (p *Provider) handleFunctionCallDone(connCtx context.Context, ev serverEven
 		p.emitWarning("tool_call_invalid_response_id", "function_call_arguments.done missing or oversized response_id")
 		return
 	}
+	p.tryDispatchToolCall(connCtx, respID, callID, ev.Name, ev.Arguments)
+}
 
+func (p *Provider) handleOutputItemDone(connCtx context.Context, ev serverEvent) {
+	if ev.Item == nil || ev.Item.Type != "function_call" {
+		return
+	}
+	callID, ok := validBoundedServerID(ev.Item.CallID)
+	if !ok {
+		return
+	}
+	respID, ok := validBoundedServerID(ev.ResponseID)
+	if !ok {
+		return
+	}
+	p.tryDispatchToolCall(connCtx, respID, callID, ev.Item.Name, ev.Item.Arguments)
+}
+
+func (p *Provider) tryDispatchToolCall(connCtx context.Context, respID, callID, rawName, rawArgs string) {
 	p.mu.Lock()
 	gen := p.connGen
 	t := p.activeTurn
@@ -1647,9 +1802,152 @@ func (p *Provider) handleFunctionCallDone(connCtx context.Context, ev serverEven
 		p.mu.Unlock()
 		return
 	}
-	// Enforce per-response and per-turn tool-call caps to prevent unbounded retention DoS (Codex P1-10).
+	// Resolve name & delta fallback snapshot before unlocking for CPU parse.
+	effName := strings.TrimSpace(rawName)
+	var fallbackArgs string
+	var deltaOverflowed bool
+	if pc := t.argBuffers[callID]; pc != nil {
+		if effName == "" {
+			effName = pc.name
+		}
+		deltaOverflowed = pc.overflow
+		if !pc.overflow && pc.buf.Len() > 0 {
+			fallbackArgs = pc.buf.String()
+		}
+	}
+	tSeq := t.seq
+	tctx := turnAnnotationContext{
+		SessionID:       t.sessionID,
+		Epoch:           t.epoch,
+		TurnID:          t.turnID,
+		ObservationID:   t.obsID,
+		DisplayRevision: t.displayRev,
+		TargetRevision:  t.targetRev,
+		DefaultTileID:   t.defaultTileID,
+	}
+	p.mu.Unlock()
+
+	// Codex B P1-4: Oversized authoritative terminal arguments (> MaxToolArgumentsBytes) or
+	// overflowed delta buffers are TERMINAL rejections — NEVER replace an oversized terminal
+	// payload with a smaller delta buffer. Restrict delta fallback strictly to empty or
+	// truncated (<= MaxToolArgumentsBytes) payloads.
+	rawOversized := len(rawArgs) > MaxToolArgumentsBytes
+	env, cmds, err := parseAnnotateScreenToolCall(effName, rawArgs, tctx)
+	if err != nil && !rawOversized && !deltaOverflowed && fallbackArgs != "" && fallbackArgs != rawArgs && effName == AnnotateScreenToolName {
+		if fEnv, fCmds, fErr := parseAnnotateScreenToolCall(effName, fallbackArgs, tctx); fErr == nil {
+			env, cmds, err = fEnv, fCmds, nil
+		}
+	}
+
+	if err != nil {
+		// Terminal rejection for disallowed tools or explicitly oversized terminal arguments (Codex B P1-4).
+		isDefinitiveDisallowed := errors.Is(err, ErrDisallowedTool) && effName != ""
+		isTerminalRejection := isDefinitiveDisallowed || rawOversized
+		if !isTerminalRejection {
+			p.mu.Lock()
+			var capExceeded bool
+			var sid, tid string
+			var ep uint64
+			if p.connGen == gen && p.activeTurn == t && t.phase == phaseGenerating &&
+				t.activeResponseID == respID && t.epoch > p.maxRevokedEpoch && t.seq > p.invalidatedTurnSeq {
+				if _, dup := t.seenCalls[callID]; !dup {
+					if p.recordDeferredRejectLocked(t, callID, "invalid_arguments") {
+						p.retireResponseLocked(respID)
+						t.clearResponseToolBuffersLocked()
+						t.pendingToolOutputs = nil
+						t.phase = phaseTerminal
+						p.activeTurn = nil
+						sid, ep, tid = t.sessionID, t.epoch, t.turnID
+						capExceeded = true
+					}
+				}
+			}
+			p.mu.Unlock()
+			if capExceeded {
+				p.emitCritical(connCtx, realtime.Event{
+					Kind:       realtime.EventError,
+					SessionID:  sid,
+					Epoch:      ep,
+					TurnID:     tid,
+					ResponseID: respID,
+					ReasonCode: "tool_call_limit_exceeded",
+					Err:        errors.New("qwen: per-turn tool call limit exceeded"),
+				})
+			}
+			return
+		}
+
+		// Definitive disallowed tool or oversized terminal payload: claim callID immediately under p.mu.
+		errCode := "invalid_arguments"
+		if isDefinitiveDisallowed {
+			errCode = "disallowed_tool"
+		}
+		outPayload, mErr := buildFunctionCallOutputPayload(p.nextEventID("fco"), callID, false, 0, errCode)
+		p.mu.Lock()
+		if p.connGen != gen || p.activeTurn != t || t.phase != phaseGenerating ||
+			t.activeResponseID != respID || t.epoch <= p.maxRevokedEpoch || t.seq <= p.invalidatedTurnSeq {
+			p.mu.Unlock()
+			return
+		}
+		if _, dup := t.seenCalls[callID]; dup {
+			p.mu.Unlock()
+			return
+		}
+		if t.callsInResponse >= MaxToolCallsPerResponse || t.callsInTurn >= MaxToolCallsPerTurn {
+			p.retireResponseLocked(respID)
+			t.clearResponseToolBuffersLocked()
+			t.pendingToolOutputs = nil
+			t.phase = phaseTerminal
+			p.activeTurn = nil
+			sid, ep, tid := t.sessionID, t.epoch, t.turnID
+			p.mu.Unlock()
+			p.emitCritical(connCtx, realtime.Event{
+				Kind:       realtime.EventError,
+				SessionID:  sid,
+				Epoch:      ep,
+				TurnID:     tid,
+				ResponseID: respID,
+				ReasonCode: "tool_call_limit_exceeded",
+				Err:        errors.New("qwen: per-turn tool call limit exceeded"),
+			})
+			return
+		}
+		t.seenCalls[callID] = struct{}{}
+		delete(t.deferredRejects, callID)
+		delete(t.argBuffers, callID)
+		t.callsInResponse++
+		t.callsInTurn++
+		t.responseHadTools = true
+		if mErr == nil && len(t.pendingToolOutputs) < MaxToolCallsPerResponse {
+			t.pendingToolOutputs = append(t.pendingToolOutputs, bufferedToolOutput{
+				connGen: gen,
+				turnSeq: tSeq,
+				respID:  respID,
+				epoch:   tctx.Epoch,
+				payload: outPayload,
+			})
+		}
+		p.mu.Unlock()
+		p.emitWarning(errCode, "rejected model tool call")
+		return
+	}
+
+	// Valid parsed call: atomically claim seenCalls[callID], verify caps, and buffer output under p.mu.
+	outPayload, mErr := buildFunctionCallOutputPayload(p.nextEventID("fco"), callID, true, len(cmds), "")
+	p.mu.Lock()
+	if p.connGen != gen || p.activeTurn != t || t.phase != phaseGenerating ||
+		t.activeResponseID != respID || t.epoch <= p.maxRevokedEpoch || t.seq <= p.invalidatedTurnSeq {
+		p.mu.Unlock()
+		return
+	}
+	if _, dup := t.seenCalls[callID]; dup {
+		p.mu.Unlock()
+		return
+	}
 	if t.callsInResponse >= MaxToolCallsPerResponse || t.callsInTurn >= MaxToolCallsPerTurn {
 		p.retireResponseLocked(respID)
+		t.clearResponseToolBuffersLocked()
+		t.pendingToolOutputs = nil
 		t.phase = phaseTerminal
 		p.activeTurn = nil
 		sid, ep, tid := t.sessionID, t.epoch, t.turnID
@@ -1665,51 +1963,22 @@ func (p *Provider) handleFunctionCallDone(connCtx context.Context, ev serverEven
 		})
 		return
 	}
-
 	t.seenCalls[callID] = struct{}{}
+	delete(t.deferredRejects, callID)
+	delete(t.argBuffers, callID)
 	t.callsInResponse++
 	t.callsInTurn++
 	t.responseHadTools = true
-	tSeq := t.seq
-	tctx := turnAnnotationContext{
-		SessionID:       t.sessionID,
-		Epoch:           t.epoch,
-		TurnID:          t.turnID,
-		ObservationID:   t.obsID,
-		DisplayRevision: t.displayRev,
-		TargetRevision:  t.targetRev,
-		DefaultTileID:   t.defaultTileID,
+	if mErr == nil && len(t.pendingToolOutputs) < MaxToolCallsPerResponse {
+		t.pendingToolOutputs = append(t.pendingToolOutputs, bufferedToolOutput{
+			connGen: gen,
+			turnSeq: tSeq,
+			respID:  respID,
+			epoch:   tctx.Epoch,
+			payload: outPayload,
+		})
 	}
 	p.mu.Unlock()
-
-	bufferToolOutput := func(outPayload []byte) {
-		p.mu.Lock()
-		if p.connGen == gen && p.activeTurn == t && t.phase == phaseGenerating &&
-			t.activeResponseID == respID && t.epoch > p.maxRevokedEpoch &&
-			t.seq > p.invalidatedTurnSeq && len(t.pendingToolOutputs) < MaxToolCallsPerResponse {
-			t.pendingToolOutputs = append(t.pendingToolOutputs, bufferedToolOutput{
-				connGen: gen,
-				turnSeq: tSeq,
-				respID:  respID,
-				epoch:   tctx.Epoch,
-				payload: outPayload,
-			})
-		}
-		p.mu.Unlock()
-	}
-
-	env, cmds, err := parseAnnotateScreenToolCall(ev.Name, ev.Arguments, tctx)
-	if err != nil {
-		errCode := "invalid_arguments"
-		if errors.Is(err, ErrDisallowedTool) {
-			errCode = "disallowed_tool"
-		}
-		p.emitWarning(errCode, "rejected model tool call")
-		if outPayload, mErr := buildFunctionCallOutputPayload(p.nextEventID("fco"), callID, false, 0, errCode); mErr == nil {
-			bufferToolOutput(outPayload)
-		}
-		return
-	}
 
 	p.emitCritical(connCtx, realtime.Event{
 		Kind:          realtime.EventAnnotationBatch,
@@ -1720,19 +1989,205 @@ func (p *Provider) handleFunctionCallDone(connCtx context.Context, ev serverEven
 		AnnotationEnv: env,
 		Annotations:   cmds,
 	})
+}
 
-	if outPayload, mErr := buildFunctionCallOutputPayload(p.nextEventID("fco"), callID, true, len(cmds), ""); mErr == nil {
-		bufferToolOutput(outPayload)
+type reconciledWarning struct {
+	code   string
+	detail string
+}
+
+// reconcileResponseToolsLocked runs inside handleResponseDone under p.mu BEFORE retiring respID,
+// recovering any missed or truncated function_call items from response.output or accumulated delta
+// buffers and flushing any unrecovered deferred rejections with strict at-most-once semantics (Codex P1-8).
+func (p *Provider) reconcileResponseToolsLocked(gen uint64, t *qwenTurnState, respID string, outputs []serverOutputItem) (batches []realtime.Event, warnings []reconciledWarning, capExceeded bool) {
+	tctx := turnAnnotationContext{
+		SessionID:       t.sessionID,
+		Epoch:           t.epoch,
+		TurnID:          t.turnID,
+		ObservationID:   t.obsID,
+		DisplayRevision: t.displayRev,
+		TargetRevision:  t.targetRev,
+		DefaultTileID:   t.defaultTileID,
 	}
+
+	appendWarning := func(code, detail string) {
+		if len(warnings) < MaxToolCallsPerResponse {
+			warnings = append(warnings, reconciledWarning{code: code, detail: detail})
+		}
+	}
+
+	admitOne := func(callID, rawName, rawArgs string) bool {
+		if _, dup := t.seenCalls[callID]; dup {
+			return true
+		}
+		if t.callsInResponse >= MaxToolCallsPerResponse || t.callsInTurn >= MaxToolCallsPerTurn {
+			capExceeded = true
+			return false
+		}
+		effName := strings.TrimSpace(rawName)
+		var fallbackArgs string
+		var deltaOverflowed bool
+		if pc := t.argBuffers[callID]; pc != nil {
+			if effName == "" {
+				effName = pc.name
+			}
+			deltaOverflowed = pc.overflow
+			if !pc.overflow && pc.buf.Len() > 0 {
+				fallbackArgs = pc.buf.String()
+			}
+		}
+		rawOversized := len(rawArgs) > MaxToolArgumentsBytes
+		env, cmds, err := parseAnnotateScreenToolCall(effName, rawArgs, tctx)
+		if err != nil && !rawOversized && !deltaOverflowed && fallbackArgs != "" && fallbackArgs != rawArgs && effName == AnnotateScreenToolName {
+			if fEnv, fCmds, fErr := parseAnnotateScreenToolCall(effName, fallbackArgs, tctx); fErr == nil {
+				env, cmds, err = fEnv, fCmds, nil
+			}
+		}
+		t.seenCalls[callID] = struct{}{}
+		delete(t.deferredRejects, callID)
+		delete(t.argBuffers, callID)
+		t.callsInResponse++
+		t.callsInTurn++
+		t.responseHadTools = true
+
+		if err != nil {
+			errCode := "invalid_arguments"
+			if errors.Is(err, ErrDisallowedTool) {
+				errCode = "disallowed_tool"
+			}
+			appendWarning(errCode, "rejected model tool call")
+			if outPayload, mErr := buildFunctionCallOutputPayload(p.nextEventID("fco"), callID, false, 0, errCode); mErr == nil && len(t.pendingToolOutputs) < MaxToolCallsPerResponse {
+				t.pendingToolOutputs = append(t.pendingToolOutputs, bufferedToolOutput{
+					connGen: gen,
+					turnSeq: t.seq,
+					respID:  respID,
+					epoch:   tctx.Epoch,
+					payload: outPayload,
+				})
+			}
+			return true
+		}
+
+		batches = append(batches, realtime.Event{
+			Kind:          realtime.EventAnnotationBatch,
+			SessionID:     tctx.SessionID,
+			Epoch:         tctx.Epoch,
+			TurnID:        tctx.TurnID,
+			ResponseID:    respID,
+			AnnotationEnv: env,
+			Annotations:   cmds,
+		})
+		if outPayload, mErr := buildFunctionCallOutputPayload(p.nextEventID("fco"), callID, true, len(cmds), ""); mErr == nil && len(t.pendingToolOutputs) < MaxToolCallsPerResponse {
+			t.pendingToolOutputs = append(t.pendingToolOutputs, bufferedToolOutput{
+				connGen: gen,
+				turnSeq: t.seq,
+				respID:  respID,
+				epoch:   tctx.Epoch,
+				payload: outPayload,
+			})
+		}
+		return true
+	}
+
+	// 1. Authoritative response.output items first (bounded inspection to prevent warning flooding; Pi B P2-2).
+	invalidIDCount := 0
+	for _, item := range outputs {
+		if item.Type != "function_call" {
+			continue
+		}
+		callID, ok := validBoundedServerID(item.CallID)
+		if !ok {
+			invalidIDCount++
+			appendWarning("tool_call_invalid_id", "response.done function_call missing or oversized call_id")
+			if invalidIDCount >= MaxToolCallsPerResponse {
+				break
+			}
+			continue
+		}
+		if !admitOne(callID, item.Name, item.Arguments) {
+			return nil, nil, true
+		}
+	}
+
+	// 2. Any call observed via output_item.added / deltas whose .done and response.output were both omitted.
+	// Overflowed delta buffers emit bounded rejection + warning instead of silent drop (Pi B P2-1).
+	for _, callID := range t.argBufferOrder {
+		pc := t.argBuffers[callID]
+		if pc == nil {
+			continue
+		}
+		if _, dup := t.seenCalls[callID]; dup {
+			continue
+		}
+		if pc.overflow {
+			if t.callsInResponse >= MaxToolCallsPerResponse || t.callsInTurn >= MaxToolCallsPerTurn {
+				return nil, nil, true
+			}
+			t.seenCalls[callID] = struct{}{}
+			delete(t.deferredRejects, callID)
+			delete(t.argBuffers, callID)
+			t.callsInResponse++
+			t.callsInTurn++
+			t.responseHadTools = true
+			appendWarning("invalid_arguments", "tool call arguments exceeded byte limit")
+			if outPayload, mErr := buildFunctionCallOutputPayload(p.nextEventID("fco"), callID, false, 0, "invalid_arguments"); mErr == nil && len(t.pendingToolOutputs) < MaxToolCallsPerResponse {
+				t.pendingToolOutputs = append(t.pendingToolOutputs, bufferedToolOutput{
+					connGen: gen,
+					turnSeq: t.seq,
+					respID:  respID,
+					epoch:   tctx.Epoch,
+					payload: outPayload,
+				})
+			}
+			continue
+		}
+		if pc.buf.Len() == 0 {
+			continue
+		}
+		if !admitOne(callID, pc.name, pc.buf.String()) {
+			return nil, nil, true
+		}
+	}
+
+	// 3. Flush any remaining unrecovered deferred rejections once (at-most-once function_call_output).
+	for _, callID := range t.deferredRejectOrder {
+		errCode, stillPending := t.deferredRejects[callID]
+		if !stillPending {
+			continue
+		}
+		if _, dup := t.seenCalls[callID]; dup {
+			continue
+		}
+		if t.callsInResponse >= MaxToolCallsPerResponse || t.callsInTurn >= MaxToolCallsPerTurn {
+			return nil, nil, true
+		}
+		t.seenCalls[callID] = struct{}{}
+		t.callsInResponse++
+		t.callsInTurn++
+		t.responseHadTools = true
+		appendWarning(errCode, "rejected model tool call")
+		if outPayload, mErr := buildFunctionCallOutputPayload(p.nextEventID("fco"), callID, false, 0, errCode); mErr == nil && len(t.pendingToolOutputs) < MaxToolCallsPerResponse {
+			t.pendingToolOutputs = append(t.pendingToolOutputs, bufferedToolOutput{
+				connGen: gen,
+				turnSeq: t.seq,
+				respID:  respID,
+				epoch:   tctx.Epoch,
+				payload: outPayload,
+			})
+		}
+	}
+	return batches, warnings, false
 }
 
 func (p *Provider) handleResponseDone(connCtx context.Context, ev serverEvent) {
 	var rawRespID, status string
 	var usage *serverUsageObj
+	var respOutputs []serverOutputItem
 	if ev.Response != nil {
 		rawRespID = ev.Response.ID
 		status = strings.ToLower(strings.TrimSpace(ev.Response.Status))
 		usage = ev.Response.Usage
+		respOutputs = ev.Response.Output
 	}
 	if rawRespID == "" {
 		rawRespID = ev.ResponseID
@@ -1763,69 +2218,88 @@ func (p *Provider) handleResponseDone(connCtx context.Context, ev serverEvent) {
 	var wantContinue bool
 	var hitContinuationCap bool
 	var pendingOutputs []bufferedToolOutput
+	var reconciledBatches []realtime.Event
+	var reconciledWarnings []reconciledWarning
 
 	if matchesActive {
 		sid = t.sessionID
 		tid = t.turnID
 		ep = t.epoch
 		tSeq = t.seq
+
+		// Single-transaction tool-call reconciliation BEFORE retiring respID (Codex P1-8).
+		var reconcileCapExceeded bool
+		if status == "completed" && t.epoch > p.maxRevokedEpoch && t.seq > p.invalidatedTurnSeq {
+			reconciledBatches, reconciledWarnings, reconcileCapExceeded = p.reconcileResponseToolsLocked(gen, t, respID, respOutputs)
+		}
+		t.clearResponseToolBuffersLocked()
 		p.retireResponseLocked(respID)
 		pendingOutputs = t.pendingToolOutputs
 		t.pendingToolOutputs = nil
 
-		switch status {
-		case "completed":
-			if t.epoch <= p.maxRevokedEpoch || t.seq <= p.invalidatedTurnSeq {
-				pendingOutputs = nil
-				t.phase = phaseTerminal
-				p.activeTurn = nil
-			} else if t.responseHadTools {
-				if t.toolContinuations < p.opts.MaxToolContinuations {
-					t.toolContinuations++
-					t.activeResponseID = ""
-					t.responseHadTools = false
-					t.callsInResponse = 0
-					t.phase = phaseAwaitingResponse
-					wantContinue = true
+		if reconcileCapExceeded {
+			pendingOutputs = nil
+			reconciledBatches = nil
+			reconciledWarnings = nil
+			t.phase = phaseTerminal
+			p.activeTurn = nil
+			emitTurnError = true
+			errReason = "tool_call_limit_exceeded"
+		} else {
+			switch status {
+			case "completed":
+				if t.epoch <= p.maxRevokedEpoch || t.seq <= p.invalidatedTurnSeq {
+					pendingOutputs = nil
+					t.phase = phaseTerminal
+					p.activeTurn = nil
+				} else if t.responseHadTools {
+					if t.toolContinuations < p.opts.MaxToolContinuations {
+						t.toolContinuations++
+						t.activeResponseID = ""
+						t.responseHadTools = false
+						t.callsInResponse = 0
+						t.phase = phaseAwaitingResponse
+						wantContinue = true
+					} else {
+						pendingOutputs = nil
+						hitContinuationCap = true
+						emitAudioDone = t.audioWasStreamed
+						emitTurnComplete = true
+						t.phase = phaseTerminal
+						p.activeTurn = nil
+					}
 				} else {
 					pendingOutputs = nil
-					hitContinuationCap = true
 					emitAudioDone = t.audioWasStreamed
 					emitTurnComplete = true
 					t.phase = phaseTerminal
 					p.activeTurn = nil
 				}
-			} else {
+
+			case "cancelled":
+				// Server-side or client-side cancellation releases activeTurn cleanly and discards buffered tool outputs (Codex P1-07/P1-8).
 				pendingOutputs = nil
-				emitAudioDone = t.audioWasStreamed
-				emitTurnComplete = true
 				t.phase = phaseTerminal
 				p.activeTurn = nil
+				emitTurnError = true
+				errReason = "response_cancelled"
+
+			case "failed", "incomplete":
+				// Unsuccessful responses NEVER dispatch tool outputs or continuations and MUST release activeTurn (Codex P1-07/P1-8).
+				pendingOutputs = nil
+				t.phase = phaseTerminal
+				p.activeTurn = nil
+				emitAudioDone = t.audioWasStreamed
+				emitTurnError = true
+				errReason = "response_" + status
+
+			default:
+				pendingOutputs = nil
+				t.phase = phaseTerminal
+				p.activeTurn = nil
+				emitTurnError = true
+				errReason = "response_unknown_status"
 			}
-
-		case "cancelled":
-			// Server-side or client-side cancellation releases activeTurn cleanly and discards buffered tool outputs (Codex P1-07/P1-8).
-			pendingOutputs = nil
-			t.phase = phaseTerminal
-			p.activeTurn = nil
-			emitTurnError = true
-			errReason = "response_cancelled"
-
-		case "failed", "incomplete":
-			// Unsuccessful responses NEVER dispatch tool outputs or continuations and MUST release activeTurn (Codex P1-07/P1-8).
-			pendingOutputs = nil
-			t.phase = phaseTerminal
-			p.activeTurn = nil
-			emitAudioDone = t.audioWasStreamed
-			emitTurnError = true
-			errReason = "response_" + status
-
-		default:
-			pendingOutputs = nil
-			t.phase = phaseTerminal
-			p.activeTurn = nil
-			emitTurnError = true
-			errReason = "response_unknown_status"
 		}
 	} else if hasBilling {
 		// Delayed/cancelled response whose turn already moved on: preserve exact TurnID & Epoch for billing (Codex P1-08)!
@@ -1839,6 +2313,13 @@ func (p *Provider) handleResponseDone(connCtx context.Context, ev serverEvent) {
 		return
 	}
 	p.mu.Unlock()
+
+	for _, w := range reconciledWarnings {
+		p.emitWarning(w.code, w.detail)
+	}
+	for _, bEv := range reconciledBatches {
+		p.emitCritical(connCtx, bEv)
+	}
 
 	// Settle continuation reservation if one was held on this response, and ALWAYS emit EventUsage
 	// BEFORE deciding whether to dispatch a continuation (Codex P0-05, P1-08).

@@ -227,6 +227,20 @@ func runClassicTask(
 	defer config.ZeroBytes(resolved.APIKey)
 	logger.Info("resolved classic planner", "source", resolved.Source, "protocol", resolved.Protocol, "model", resolved.Model)
 
+	groundingMode := ""
+	if persistedCfg.Grounding.Enabled {
+		groundingMode = string(persistedCfg.Grounding.EffectiveMode())
+	} else if persistedCfg.Grounding.Mode == config.GroundingModeAXOnly {
+		groundingMode = string(config.GroundingModeAXOnly)
+	}
+	plannerSendImage := shouldSendPlannerImages(persistedCfg, resolved, groundingMode)
+	var plannerMaxImages int
+	var plannerMaxImageBytes int64
+	if plannerSendImage {
+		plannerMaxImages = persistedCfg.Planner.EffectiveMaxImagesPerTask()
+		plannerMaxImageBytes = persistedCfg.Planner.EffectiveMaxImageBytesPerTask()
+	}
+
 	var planner classic.Planner
 	switch resolved.Protocol {
 	case config.CustomProtocolAnthropic:
@@ -234,6 +248,7 @@ func runClassicTask(
 			Endpoint:    resolved.Endpoint,
 			Model:       resolved.Model,
 			APIKeyBytes: resolved.APIKey,
+			SendImage:   plannerSendImage,
 		})
 		if pErr != nil {
 			logger.Error("init Anthropic classic planner failed", "err", pErr)
@@ -246,6 +261,7 @@ func runClassicTask(
 			Endpoint:    resolved.Endpoint,
 			Model:       resolved.Model,
 			APIKeyBytes: resolved.APIKey,
+			SendImage:   plannerSendImage,
 		})
 		if pErr != nil {
 			logger.Error("init OpenAI Responses classic planner failed", "err", pErr)
@@ -258,6 +274,7 @@ func runClassicTask(
 			Endpoint:    resolved.Endpoint,
 			Model:       resolved.Model,
 			APIKeyBytes: resolved.APIKey,
+			SendImage:   plannerSendImage,
 		})
 		if pErr != nil {
 			logger.Error("init OpenAI-compat classic planner failed", "err", pErr)
@@ -266,14 +283,8 @@ func runClassicTask(
 		defer op.Close()
 		planner = op
 	}
-	decider := buildRuntimeDecisionRouter(persistedCfg.Decision, secReader)
-	vlmGrounder := buildRuntimeVLMGrounder(persistedCfg.Grounding, secReader)
-	groundingMode := ""
-	if persistedCfg.Grounding.Enabled {
-		groundingMode = string(persistedCfg.Grounding.EffectiveMode())
-	} else if persistedCfg.Grounding.Mode == config.GroundingModeAXOnly {
-		groundingMode = string(config.GroundingModeAXOnly)
-	}
+	decider := buildRuntimeDecisionRouterWithLocal(persistedCfg.Decision, persistedCfg.LocalLLM, secReader)
+	vlmGrounder := buildRuntimeVLMGrounderWithLocal(persistedCfg.Grounding, persistedCfg.LocalLLM, secReader)
 
 	var excludePIDs []int
 	if excludePID > 0 {
@@ -337,6 +348,8 @@ func runClassicTask(
 		GroundingMode:        groundingMode,
 		VLMGrounder:          vlmGrounder,
 		AXSnapshotFn:         axSnapshotFn,
+		MaxImagesPerTask:     plannerMaxImages,
+		MaxImageBytesPerTask: plannerMaxImageBytes,
 		// Substantive PostVerifier: checks real UI/window/digest state change, NOT timestamp-based ObservationID (Codex P1-1, ZCode P1-1).
 		PostVerifier: func(_ context.Context, before, after domain.ObservationSnapshot, _ domain.Action) (bool, string) {
 			if after.SelfPolluted {

@@ -52,8 +52,10 @@ func (f *CachedFrame) MaterializeJPEG(quality int) ([]byte, error) {
 // lazy JPEG materialization, and event-driven WaitForScreenSettle notifications.
 type AdaptiveCaptureCache struct {
 	mu           sync.Mutex
+	prevImage    *image.RGBA
 	latest       *CachedFrame
 	seq          uint64
+	prevChangeAt time.Time
 	lastChangeAt time.Time
 	burstUntil   time.Time
 	nowFn        func() time.Time
@@ -107,7 +109,20 @@ func (c *AdaptiveCaptureCache) PushFrame(img *image.RGBA) *CachedFrame {
 	c.mu.Lock()
 	c.seq++
 	dirty := c.latest == nil || c.latest.Digest != digest
-	if dirty {
+	if dirty && c.latest != nil && IsTemporalCaretFlicker(c.prevImage, c.latest.Image, owned) {
+		// Multi-frame temporal A->B->A oscillation confined strictly to a narrow vertical caret
+		// region with zero net change outside: do NOT endlessly postpone WaitForScreenSettle (v0.5.3 / Codex P2-15).
+		// Note: This applies ONLY to settle timing and NEVER alters VerifyDoneClaim pixel checks.
+		dirty = false
+		if !c.prevChangeAt.IsZero() {
+			c.lastChangeAt = c.prevChangeAt
+		}
+	} else if dirty {
+		if !c.lastChangeAt.IsZero() {
+			c.prevChangeAt = c.lastChangeAt
+		} else {
+			c.prevChangeAt = now
+		}
 		c.lastChangeAt = now
 	}
 	frame := &CachedFrame{
@@ -116,6 +131,9 @@ func (c *AdaptiveCaptureCache) PushFrame(img *image.RGBA) *CachedFrame {
 		Dirty:      dirty,
 		Image:      owned,
 		Digest:     digest,
+	}
+	if c.latest != nil {
+		c.prevImage = c.latest.Image
 	}
 	c.latest = frame
 	ch := c.notifyCh
@@ -237,4 +255,78 @@ func fastSampledRGBAHash(img *image.RGBA) string {
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+const (
+	caretMaxWidthPx  = 6  // Covers 1px–3px carets at 1x and 2x DPI.
+	caretMinHeightPx = 6  // Excludes tiny 1–5px noise specks.
+	caretMaxHeightPx = 44 // Covers 10pt–22pt text carets at 1x and 2x DPI without matching tall bars/menus.
+)
+
+// IsTemporalCaretFlicker detects a strict 3-frame A -> B -> A oscillation whose changed pixels
+// between A and B lie entirely inside a single narrow vertical caret bounding box (<=6px wide,
+// 6..44px tall, height >= 2*width) with zero pixel changes anywhere else.
+// Used EXCLUSIVELY by AdaptiveCaptureCache settle timing (NEVER by VerifyDoneClaim).
+func IsTemporalCaretFlicker(prev2, prev1, cur *image.RGBA) bool {
+	if prev2 == nil || prev1 == nil || cur == nil {
+		return false
+	}
+	b2 := prev2.Bounds()
+	b1 := prev1.Bounds()
+	bc := cur.Bounds()
+	w, h := b2.Dx(), b2.Dy()
+	if w <= 0 || h <= 0 || b1.Dx() != w || b1.Dy() != h || bc.Dx() != w || bc.Dy() != h {
+		return false
+	}
+	// Exact A -> B -> A return guarantees zero net change anywhere outside the oscillating caret.
+	if !bytes.Equal(prev2.Pix, cur.Pix) {
+		return false
+	}
+	if bytes.Equal(prev2.Pix, prev1.Pix) {
+		return false
+	}
+	minX, minY := w, h
+	maxX, maxY := -1, -1
+	changedPixels := 0
+	for y := 0; y < h; y++ {
+		row2 := prev2.Pix[y*prev2.Stride : y*prev2.Stride+w*4]
+		row1 := prev1.Pix[y*prev1.Stride : y*prev1.Stride+w*4]
+		if bytes.Equal(row2, row1) {
+			continue
+		}
+		for x := 0; x < w; x++ {
+			off := x * 4
+			if row2[off] != row1[off] || row2[off+1] != row1[off+1] || row2[off+2] != row1[off+2] || row2[off+3] != row1[off+3] {
+				changedPixels++
+				if x < minX {
+					minX = x
+				}
+				if x > maxX {
+					maxX = x
+				}
+				if y < minY {
+					minY = y
+				}
+				if y > maxY {
+					maxY = y
+				}
+				// Early fail-out once diff bounding box exceeds narrow vertical caret limits.
+				if maxX-minX+1 > caretMaxWidthPx || maxY-minY+1 > caretMaxHeightPx {
+					return false
+				}
+			}
+		}
+	}
+	if maxX < minX || maxY < minY {
+		return false
+	}
+	diffW := maxX - minX + 1
+	diffH := maxY - minY + 1
+	if diffW > caretMaxWidthPx || diffH < caretMinHeightPx || diffH > caretMaxHeightPx {
+		return false
+	}
+	// Must be strictly vertical AND dense (>=75% solid bar fill) so hollow/icon status pulses
+	// or sparse multi-pixel markers are NOT mistaken for a solid text caret (Codex Shard A P2-5).
+	boxArea := diffW * diffH
+	return diffH >= diffW*2 && changedPixels*4 >= boxArea*3
 }

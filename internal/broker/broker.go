@@ -592,6 +592,17 @@ func (b *SafetyBroker) CancelPrincipalAction(caller ipc.VerifiedPrincipal, actio
 		}
 		b.finishPendingActionLocked(actionID, domain.OutcomeRejected)
 		b.mu.Unlock()
+		// If dispatch() is already running pre-dispatch target verification for this exact pending action,
+		// cancel its verifyCtx immediately so it aborts in <1ms without holding dispatchMu.
+		b.cancelMu.Lock()
+		var verifyCancel context.CancelFunc
+		if b.inflightActionID == actionID && b.inflightLeaseGen == leaseGen && b.inflightCancel != nil {
+			verifyCancel = b.inflightCancel
+		}
+		b.cancelMu.Unlock()
+		if verifyCancel != nil {
+			verifyCancel()
+		}
 		return true, b.epochs.Current(), nil
 	}
 	b.mu.Unlock()
@@ -832,6 +843,19 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 	targetWin := resolvedTargetWindow(proposal, obs)
 	proposal.Action.TargetPID = targetWin.PID
 
+	// Resolve explicit coordinate-less ActionScroll ONCE into a concrete verified TargetPoint
+	// before approval summary, approval digest, patch verification, and OS execution (Codex P0-2).
+	if proposal.Action.Kind == domain.ActionScroll && proposal.Action.CoordinateLess {
+		if !targetWin.Bounds.Valid() {
+			return failReserved("coordinate-less scroll requires valid active window bounds", ErrTargetVerification)
+		}
+		proposal.Action.TargetPoint = domain.Point{
+			X: targetWin.Bounds.X + targetWin.Bounds.Width/2,
+			Y: targetWin.Bounds.Y + targetWin.Bounds.Height/2,
+		}
+		proposal.Action.CoordinateLess = false
+	}
+
 	riskEval := decision.EvaluateRiskFailClosed(
 		ctx,
 		b.decider,
@@ -928,7 +952,7 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 		RegionDigest:    obs.TargetRegionDigest,
 		BeforeFrame:     beforeFrame,
 	}
-	return b.dispatch(ctx, proposal, &directTarget, policyRev, leaseGen, irreversible, false)
+	return b.dispatch(ctx, proposal, &directTarget, policyRev, leaseGen, irreversible, false, time.Time{})
 }
 
 // SubmitApproval processes an approval response strictly from an IPC-verified RoleApproval process,
@@ -1020,8 +1044,8 @@ func (b *SafetyBroker) SubmitApproval(ctx context.Context, approver ipc.Verified
 	}
 
 	// Pre-dispatch re-verification happens INSIDE dispatchMu right before OS Execute (Pi P0-1)
-	// so window/visual/UIPI drift during review OR while waiting on dispatchMu fails closed.
-	return b.dispatch(ctx, ch.proposal, &ch.target, ch.policyRevision, ch.leaseGen, ch.irreversible, true)
+	// with strict post-approval observation freshness bound to approvedAt from b.nowFn() (Codex P1-4).
+	return b.dispatch(ctx, ch.proposal, &ch.target, ch.policyRevision, ch.leaseGen, ch.irreversible, true, now)
 }
 
 func (b *SafetyBroker) checkGlobalGates(proposal domain.ActionProposal) error {
@@ -1147,13 +1171,17 @@ func (b *SafetyBroker) verifyTarget(ctx context.Context, proposal domain.ActionP
 	if obs.ActiveWindow.Bounds.Valid() {
 		switch proposal.Action.Kind {
 		case domain.ActionMove, domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick, domain.ActionDrag, domain.ActionScroll:
-			if !obs.ActiveWindow.Bounds.Contains(proposal.Action.TargetPoint) {
+			if expected == nil && proposal.Action.Kind == domain.ActionScroll && proposal.Action.CoordinateLess {
+				// Validated and resolved immediately in Propose to obs.ActiveWindow.Bounds center.
+			} else if !obs.ActiveWindow.Bounds.Contains(proposal.Action.TargetPoint) {
 				return domain.ObservationSnapshot{}, fmt.Errorf("%w: target point outside verified active window bounds", ErrTargetVerification)
 			}
 			if proposal.Action.Kind == domain.ActionDrag && !obs.ActiveWindow.Bounds.Contains(proposal.Action.EndPoint) {
 				return domain.ObservationSnapshot{}, fmt.Errorf("%w: drag end point outside verified active window bounds", ErrTargetVerification)
 			}
 		}
+	} else if expected == nil && proposal.Action.Kind == domain.ActionScroll && proposal.Action.CoordinateLess {
+		return domain.ObservationSnapshot{}, fmt.Errorf("%w: coordinate-less scroll requires valid active window bounds", ErrTargetVerification)
 	}
 	if expected != nil {
 		if !expected.Window.SameInstance(obs.ActiveWindow) {
@@ -1190,11 +1218,22 @@ func (b *SafetyBroker) FailPendingChallenges(reason string) int {
 	return count
 }
 
-func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionProposal, expected *approvalTarget, policyRev, leaseGen uint64, irreversible bool, fromApproval bool) (domain.ActionResult, error) {
+func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionProposal, expected *approvalTarget, policyRev, leaseGen uint64, irreversible bool, fromApproval bool, approvedAt time.Time) (domain.ActionResult, error) {
 	b.dispatchMu.Lock()
 	defer b.dispatchMu.Unlock()
 
+	// Keep inflightCancel continuously owned from pre-dispatch verification all the way through
+	// executor.Execute (zero unprotected gap for CancelAction; Pi Shard A P1-4, Codex Shard A P1-3).
+	var activeVerifyCancel context.CancelFunc
+	releaseVerifyCancel := func() {
+		if activeVerifyCancel != nil {
+			b.clearInflightCancel()
+			activeVerifyCancel()
+			activeVerifyCancel = nil
+		}
+	}
 	failDispatch := func(reason string, retErr error) (domain.ActionResult, error) {
+		releaseVerifyCancel()
 		b.mu.Lock()
 		b.finishPendingActionLocked(proposal.ActionID, domain.OutcomeRejected)
 		b.mu.Unlock()
@@ -1222,29 +1261,44 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 	}
 
 	// Authoritative pre-dispatch target verification INSIDE dispatchMu right before OS submission
-	// (closes Decision-latency & approval-to-dispatch TOCTOU windows — Pi P0-1, Codex P0-2, Pi Shard 1 P1-1/P2-1/P2-2).
+	// (closes Decision-latency & approval-to-dispatch TOCTOU windows — Pi P0-1, Codex P0-2, Codex P1-4).
 	if proposal.Action.Kind != domain.ActionRelease {
-		if expected != nil && expected.BeforeFrame != nil && isPointerPatchAction(proposal.Action.Kind) {
-			// Register cancelable verification context so HandleTakeover aborts settle waits in <1ms.
-			verifyCtx, verifyCancel := context.WithCancel(ctx)
-			b.cancelMu.Lock()
-			if b.draining.Load() || b.stopping.Load() || !b.monitorHealthy.Load() || !b.epochs.IsValid(proposal.Epoch) {
-				b.cancelMu.Unlock()
-				verifyCancel()
-				return failDispatch(ErrStaleEpoch.Error(), ErrStaleEpoch)
+		// Check strict post-approval observation freshness: when fromApproval is true, obs MUST be
+		// captured strictly at or after approvedAt (zero pre-approval cache reuse; Codex P1-4).
+		verifyFresh := func(sctx context.Context) (domain.ObservationSnapshot, error) {
+			obs, err := b.verifyTarget(sctx, proposal, expected)
+			if err != nil {
+				return domain.ObservationSnapshot{}, err
 			}
-			b.inflightCancel = verifyCancel
-			b.inflightActionID = proposal.ActionID
-			b.inflightLeaseGen = leaseGen
-			b.cancelMu.Unlock()
+			if fromApproval && !approvedAt.IsZero() && obs.CapturedAt.Before(approvedAt) {
+				return domain.ObservationSnapshot{}, fmt.Errorf("%w: post-approval observation predates approval acceptance", ErrTargetVerification)
+			}
+			return obs, nil
+		}
 
+		// Register cancelable verification context on ALL write paths (pointer & non-pointer) so
+		// HandleTakeover aborts settle or slow capture in <1ms and bounded by MaxPreDispatchSampleTimeout.
+		verifyCtx, verifyCancel := context.WithTimeout(ctx, MaxPreDispatchSampleTimeout+b.preDispatchSettleDelay)
+		b.cancelMu.Lock()
+		if b.draining.Load() || b.stopping.Load() || !b.monitorHealthy.Load() || !b.epochs.IsValid(proposal.Epoch) {
+			b.cancelMu.Unlock()
+			verifyCancel()
+			return failDispatch(ErrStaleEpoch.Error(), ErrStaleEpoch)
+		}
+		b.inflightCancel = verifyCancel
+		b.inflightActionID = proposal.ActionID
+		b.inflightLeaseGen = leaseGen
+		b.cancelMu.Unlock()
+		activeVerifyCancel = verifyCancel
+
+		if expected != nil && expected.BeforeFrame != nil && isPointerPatchAction(proposal.Action.Kind) {
 			var verifyErr error
 			targetPt := image.Pt(int(math.Round(proposal.Action.TargetPoint.X)), int(math.Round(proposal.Action.TargetPoint.Y)))
 			matched, _, changedRatio, pErr := VerifyTargetPatchStable(
 				verifyCtx,
 				expected.BeforeFrame,
 				func(sctx context.Context) (*image.RGBA, bool) {
-					afterObs, err := b.verifyTarget(sctx, proposal, expected)
+					afterObs, err := verifyFresh(sctx)
 					if err != nil {
 						verifyErr = err
 						return nil, false
@@ -1268,9 +1322,10 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 				DefaultPatchChannelDelta,
 				b.preDispatchSettleDelay,
 			)
-			b.clearInflightCancel()
-			verifyCancel()
 
+			if ctxErr := verifyCtx.Err(); ctxErr != nil {
+				return failDispatch(fmt.Sprintf("pre-dispatch patch verify cancelled/expired: %v", ctxErr), fmt.Errorf("%w: %v", ErrTargetVerification, ctxErr))
+			}
 			if pErr != nil {
 				return failDispatch(fmt.Sprintf("pre-dispatch patch verify aborted: %v", pErr), fmt.Errorf("%w: %v", ErrTargetVerification, pErr))
 			}
@@ -1282,7 +1337,12 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 				return failDispatch(err.Error(), err)
 			}
 		} else {
-			if _, err := b.verifyTarget(ctx, proposal, expected); err != nil {
+			_, err := verifyFresh(verifyCtx)
+			// Fail closed even if a slow verifier ignored verifyCtx cancellation and returned late (Codex A P1-3).
+			if ctxErr := verifyCtx.Err(); ctxErr != nil {
+				return failDispatch(fmt.Sprintf("pre-dispatch target verification cancelled/expired: %v", ctxErr), fmt.Errorf("%w: %v", ErrTargetVerification, ctxErr))
+			}
+			if err != nil {
 				return failDispatch(fmt.Sprintf("pre-dispatch target verification failed: %v", err), err)
 			}
 		}
@@ -1296,10 +1356,12 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 	if !leaseValid {
 		b.finishPendingActionLocked(proposal.ActionID, domain.OutcomeRejected)
 		b.mu.Unlock()
+		releaseVerifyCancel()
 		return b.rejected(proposal, ErrNoWriteLease.Error()), ErrNoWriteLease
 	}
 	if !hasRec || rec.state != actionPending {
 		b.mu.Unlock()
+		releaseVerifyCancel()
 		return b.rejected(proposal, ErrDuplicateActionID.Error()), ErrDuplicateActionID
 	}
 	rec.state = actionDispatching
@@ -1396,10 +1458,12 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 		}
 	}
 
-	// Final atomic revocation & cancel registration under cancelMu (Pi P1-1 + ZCode F):
-	// HandleTakeover / SetTakeoverMonitorHealthy(false) sets stopping/revokes epoch BEFORE
-	// acquiring cancelMu in cancelInflight(), establishing total ordering with zero race window.
+	// Final atomic revocation & cancel handoff under cancelMu (Pi P1-1, Pi Shard A P1-4 + ZCode F):
+	// HandleTakeover / CancelAction / SetTakeoverMonitorHealthy(false) revokes epoch BEFORE
+	// acquiring cancelMu, while activeVerifyCancel remains registered until atomically swapped
+	// to execCtx's cancel — leaving ZERO unprotected window between verify and Execute.
 	if err := ctx.Err(); err != nil {
+		releaseVerifyCancel()
 		rollbackPendingHolds()
 		finishAction(domain.OutcomeRejected)
 		return b.rejected(proposal, "context cancelled"), err
@@ -1407,7 +1471,14 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 	execCtx, cancel := context.WithCancel(ctx)
 	b.cancelMu.Lock()
 	if b.draining.Load() || b.stopping.Load() || !b.monitorHealthy.Load() || !b.epochs.IsValid(proposal.Epoch) {
+		b.inflightCancel = nil
+		b.inflightActionID = ""
+		b.inflightLeaseGen = 0
 		b.cancelMu.Unlock()
+		if activeVerifyCancel != nil {
+			activeVerifyCancel()
+			activeVerifyCancel = nil
+		}
 		cancel()
 		rollbackPendingHolds()
 		finishAction(domain.OutcomeRejected)
@@ -1420,6 +1491,10 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 	b.inflightActionID = proposal.ActionID
 	b.inflightLeaseGen = leaseGen
 	b.cancelMu.Unlock()
+	if activeVerifyCancel != nil {
+		activeVerifyCancel()
+		activeVerifyCancel = nil
+	}
 
 	submittedAt := b.nowFn().UTC()
 	outcome, err := b.executor.Execute(execCtx, proposal.Action)
@@ -1851,6 +1926,11 @@ func resolvedTargetWindow(proposal domain.ActionProposal, obs domain.Observation
 func validateActionSyntax(a domain.Action) error {
 	if a.TargetPID != 0 {
 		return fmt.Errorf("%w: proposer must not set target_pid", ErrUnsupportedAction)
+	}
+	if a.CoordinateLess {
+		if a.Kind != domain.ActionScroll || a.TargetPoint.X != 0 || a.TargetPoint.Y != 0 {
+			return fmt.Errorf("%w: coordinate_less is only valid for ActionScroll with zero target_point", ErrUnsupportedAction)
+		}
 	}
 	if a.Kind == domain.ActionFocusWindow && strings.TrimSpace(a.TargetWindowID) == "" {
 		return fmt.Errorf("%w: focus_window requires target_window_id", ErrUnsupportedAction)

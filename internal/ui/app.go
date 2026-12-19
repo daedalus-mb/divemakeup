@@ -27,6 +27,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/media"
 	"github.com/web-casa/divemakeup/internal/platform/observe"
 	"github.com/web-casa/divemakeup/internal/privacy"
+	"github.com/web-casa/divemakeup/internal/telemetry"
 	"github.com/web-casa/divemakeup/internal/uiclient"
 )
 
@@ -373,11 +374,13 @@ type DesktopApp struct {
 	smokeErr       atomic.Value
 
 	// Ordered latest-wins persistence for rapid UI preference switches (Codex P2-2).
-	prefSaveMu              sync.Mutex
-	langSeq                 atomic.Uint64
-	themeSeq                atomic.Uint64
-	onProtectionChangeFunc  atomic.Value // func(bool) invoked on main thread when HideWindowsFromScreenShare changes
-	onLiveBarDockChangeFunc atomic.Value // func(config.LiveBarDock) invoked on main thread when UI.LiveBarDock changes
+	prefSaveMu                    sync.Mutex
+	langSeq                       atomic.Uint64
+	themeSeq                      atomic.Uint64
+	onProtectionChangeFunc        atomic.Value // func(bool) invoked on main thread when HideWindowsFromScreenShare changes
+	onLiveBarDockChangeFunc       atomic.Value // func(config.LiveBarDock) invoked on main thread when UI.LiveBarDock changes
+	onShowQuickInputWithDraftFunc atomic.Value // func(string) invoked on main thread for opt-in short-utterance confirmation (v0.5.3)
+	onVisualDodgeActionFunc       atomic.Value // func(string, domain.Point, []dsl.AnnotationCommand) invoked on main thread for LiveBar visual anti-occlusion (v0.5.3)
 
 	stopOnce  sync.Once
 	unsub     func()
@@ -616,6 +619,28 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 						app.LiveBar.SetTranscript(full)
 					})
 				}
+			},
+			OnShortUtterance: func(transcript string) {
+				trimmed := strings.TrimSpace(transcript)
+				if trimmed == "" {
+					return
+				}
+				if fn, ok := app.onShowQuickInputWithDraftFunc.Load().(func(string)); ok && fn != nil {
+					fn(trimmed)
+					return
+				}
+				app.Dispatcher.Post(WindowRoleQuickInput, func() {
+					if app.QuickInput != nil && app.QuickInput.Draft != nil {
+						app.QuickInput.Draft.Set(trimmed)
+					}
+				})
+			},
+			OnEmptyUtterance: func() {
+				app.Dispatcher.Post(WindowRoleLiveBar, func() {
+					if app.LiveBar != nil {
+						app.LiveBar.SetTranscript(emptyVoiceHintLabel(app.LiveBar.Lang.Get()))
+					}
+				})
 			},
 			OnSandboxVerified: func(res tutor.SandboxResult) {
 				st := app.Core.OnboardingState()
@@ -990,6 +1015,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 				LauncherConnected: true,
 			}
 		}
+		app.Settings.LocalLLM.OnReadLocalToken = app.Core.ReadLocalToken
 		app.Settings.LocalLLM.OnRefreshStatus = func(ctx context.Context) (LocalLLMSnapshot, error) {
 			app.ipcMu.Lock()
 			lc := app.launcherClient
@@ -1476,6 +1502,61 @@ func (a *DesktopApp) Run() error {
 				}
 			})
 		})
+		a.onVisualDodgeActionFunc.Store(func(displayID string, inset domain.Point, cmds []dsl.AnnotationCommand) {
+			mygo.RunOnMain(func() {
+				displays := mygo.Screen.Displays()
+				if len(displays) == 0 {
+					return
+				}
+				target := displays[0]
+				matched := false
+				for _, d := range displays {
+					if d.Primary && !matched {
+						target = d
+					}
+					if displayID != "" && canonicalDisplayID(runtime.GOOS, d.ID, d.Label) == displayID {
+						target = d
+						matched = true
+						break
+					}
+				}
+				origin := domain.Point{X: float64(target.Bounds.X), Y: float64(target.Bounds.Y)}
+				acts := annotationVisualDodgeActions(origin, inset, cmds)
+				if len(acts) == 0 {
+					return
+				}
+				lx, ly := liveWin.Position()
+				lw, lh := liveWin.Size()
+				if lw <= 0 {
+					lw = liveBarWindowWidth
+				}
+				if lh <= 0 {
+					lh = liveBarCompactH
+				}
+				panelRect := domain.Rect{X: float64(lx), Y: float64(ly), Width: float64(lw), Height: float64(lh)}
+				waRect := domain.Rect{
+					X: float64(target.WorkArea.X), Y: float64(target.WorkArea.Y),
+					Width: float64(target.WorkArea.Width), Height: float64(target.WorkArea.Height),
+				}
+				if !waRect.Valid() {
+					waRect = domain.Rect{
+						X: float64(target.Bounds.X), Y: float64(target.Bounds.Y),
+						Width: float64(target.Bounds.Width), Height: float64(target.Bounds.Height),
+					}
+				}
+				if newPos, dodged := ComputeDodgePositionForActions(panelRect, acts, waRect, waRect); dodged {
+					liveWin.SetPosition(int(newPos.X), int(newPos.Y))
+				}
+			})
+		})
+		a.OverlayManager.SetOnBatchApplied(func(displayID string, inset domain.Point, cmds []dsl.AnnotationCommand) {
+			if len(cmds) == 0 {
+				return
+			}
+			if fn, ok := a.onVisualDodgeActionFunc.Load().(func(string, domain.Point, []dsl.AnnotationCommand)); ok && fn != nil {
+				fn(displayID, inset, cmds)
+			}
+		})
 		a.LiveBar.OnDesiredHeight = func(h int) {
 			if h < liveBarCompactH {
 				h = liveBarCompactH
@@ -1929,18 +2010,19 @@ func (a *DesktopApp) Run() error {
 							snap = s
 						}
 					}
-					olOK, olModels, lmOK, lmModels := ProbeExternalLocalServers(pCtx)
-					snap.OllamaReachable = olOK
-					snap.OllamaModels = olModels
-					snap.LMStudioReachable = lmOK
-					snap.LMStudioModels = lmModels
+					ext := ProbeExternalLocalServersWithAuth(pCtx, sec.OnReadLocalToken)
+					ApplyExternalProbes(&snap, ext)
 					a.Dispatcher.Post(WindowRoleSettings, func() {
 						if a.Settings != nil && a.Settings.LocalLLM != nil {
-							a.Settings.LocalLLM.SetSnapshotIfLatest(gen, snap)
-							if snap.DownloadingID != "" {
-								a.Settings.LocalLLM.StartDownloadPolling(func(fn func()) {
-									a.Dispatcher.Post(WindowRoleSettings, fn)
-								})
+							if a.Settings.LocalLLM.SetSnapshotIfLatest(gen, snap) {
+								if strings.TrimSpace(ext.LemonadeBaseURL) != "" && a.Settings.LocalLLM.LemonadeBaseURL != nil {
+									a.Settings.LocalLLM.LemonadeBaseURL.Set(ext.LemonadeBaseURL)
+								}
+								if snap.DownloadingID != "" {
+									a.Settings.LocalLLM.StartDownloadPolling(func(fn func()) {
+										a.Dispatcher.Post(WindowRoleSettings, fn)
+									})
+								}
 							}
 						}
 					})
@@ -2348,6 +2430,17 @@ func (a *DesktopApp) Run() error {
 			inputWin.Show()
 			inputWin.Focus()
 		}
+		a.onShowQuickInputWithDraftFunc.Store(func(draft string) {
+			mygo.RunOnMain(func() {
+				a.Dispatcher.Post(WindowRoleQuickInput, func() {
+					a.QuickInput.ErrorText.Set("")
+					a.QuickInput.Draft.Set(draft)
+				})
+				inputWin.SetTitle(copyFor(a.QuickInput.Lang.Get()).InputTitle)
+				inputWin.Show()
+				inputWin.Focus()
+			})
+		})
 		a.LiveBar.OnOpenSetting = openSettings
 		a.LiveBar.OnOpenPermissions = func() {
 			openControlCenter(TabScreenPerms)
@@ -2435,7 +2528,7 @@ func (a *DesktopApp) Run() error {
 			if err := ExportSanitizedSupportReport(outPath, rep); err != nil {
 				return "", "", err
 			}
-			return string(raw), outPath, nil
+			return string(raw), telemetry.RedactUserHomePath(outPath), nil
 		}
 
 		// Wire two-step user consent mode switching strictly through dive-launcher's local control socket (ADR-0004).
@@ -2921,4 +3014,92 @@ func (a *DesktopApp) Run() error {
 		}
 	}
 	return nil
+}
+
+func emptyVoiceHintLabel(lang Language) string {
+	switch lang {
+	case LangZH:
+		return "未听清有效语音，请重试"
+	case LangZHTW:
+		return "未聽清有效語音，請重試"
+	case LangJA:
+		return "音声を聞き取れませんでした。もう一度お試しください"
+	case LangDE:
+		return "Keine Sprache erkannt — bitte erneut versuchen"
+	case LangKO:
+		return "음성이 인식되지 않았습니다. 다시 시도해 주세요"
+	case LangES:
+		return "No se detectó voz — inténtalo de nuevo"
+	case LangFR:
+		return "Aucune voix détectée — veuillez réessayer"
+	default:
+		return "No speech detected — please try again"
+	}
+}
+
+// annotationVisualDodgeActions translates ALL committed visual overlay commands in a batch
+// into global-screen-space synthetic point/segment queries for ComputeDodgePositionForActions
+// (visual anti-occlusion only — adds both display origin and overlay inset; Codex B P2-7, Pi B P1-1).
+func annotationVisualDodgeActions(displayOrigin, inset domain.Point, cmds []dsl.AnnotationCommand) []domain.Action {
+	offset := func(p domain.Point) domain.Point {
+		return domain.Point{
+			X: displayOrigin.X + inset.X + p.X,
+			Y: displayOrigin.Y + inset.Y + p.Y,
+		}
+	}
+	var out []domain.Action
+	for _, cmd := range cmds {
+		if cmd.Op == dsl.AnnotClear || len(cmd.Points) == 0 {
+			continue
+		}
+		switch cmd.Op {
+		case dsl.AnnotLine, dsl.AnnotPolyline:
+			if len(cmd.Points) >= 2 {
+				for i := 0; i+1 < len(cmd.Points); i++ {
+					out = append(out, domain.Action{
+						Kind:        domain.ActionDrag,
+						TargetPoint: offset(cmd.Points[i]),
+						EndPoint:    offset(cmd.Points[i+1]),
+					})
+				}
+				continue
+			}
+		case dsl.AnnotRect:
+			if len(cmd.Points) >= 2 {
+				p0, p1 := offset(cmd.Points[0]), offset(cmd.Points[1])
+				tl := domain.Point{X: p0.X, Y: p0.Y}
+				tr := domain.Point{X: p1.X, Y: p0.Y}
+				br := domain.Point{X: p1.X, Y: p1.Y}
+				bl := domain.Point{X: p0.X, Y: p1.Y}
+				out = append(out,
+					domain.Action{Kind: domain.ActionDrag, TargetPoint: tl, EndPoint: tr},
+					domain.Action{Kind: domain.ActionDrag, TargetPoint: tr, EndPoint: br},
+					domain.Action{Kind: domain.ActionDrag, TargetPoint: br, EndPoint: bl},
+					domain.Action{Kind: domain.ActionDrag, TargetPoint: bl, EndPoint: tl},
+					domain.Action{Kind: domain.ActionClick, TargetPoint: domain.Point{X: (p0.X + p1.X) / 2, Y: (p0.Y + p1.Y) / 2}},
+				)
+				continue
+			}
+		case dsl.AnnotCircle:
+			center := offset(cmd.Points[0])
+			out = append(out, domain.Action{Kind: domain.ActionClick, TargetPoint: center})
+			if cmd.Radius > 0 {
+				r := cmd.Radius
+				out = append(out,
+					domain.Action{Kind: domain.ActionClick, TargetPoint: domain.Point{X: center.X - r, Y: center.Y}},
+					domain.Action{Kind: domain.ActionClick, TargetPoint: domain.Point{X: center.X + r, Y: center.Y}},
+					domain.Action{Kind: domain.ActionClick, TargetPoint: domain.Point{X: center.X, Y: center.Y - r}},
+					domain.Action{Kind: domain.ActionClick, TargetPoint: domain.Point{X: center.X, Y: center.Y + r}},
+				)
+			}
+			continue
+		}
+		for _, pt := range cmd.Points {
+			out = append(out, domain.Action{
+				Kind:        domain.ActionClick,
+				TargetPoint: offset(pt),
+			})
+		}
+	}
+	return out
 }

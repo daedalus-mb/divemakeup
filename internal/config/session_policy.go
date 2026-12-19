@@ -44,10 +44,14 @@ type SessionPolicy struct {
 	decisionFallbackKey          SecretKey
 	grounding                    GroundingConfig
 	speech                       SpeechConfig
+	localLLM                     LocalLLMConfig
 	plannerEnabled               bool
 	plannerProtocol              CustomProtocol
 	plannerBaseURL               string
 	plannerModel                 string
+	plannerSendImage             bool
+	plannerMaxImages             int
+	plannerMaxImageBytes         int64
 	shareMode                    domain.ShareMode
 	authorizedDisplayIDs         []string
 	includeSecondaryTile         bool
@@ -158,10 +162,14 @@ func BuildSessionPolicy(in SessionPolicyInput) (SessionPolicy, error) {
 		decisionFallbackKey:          FallbackSecretKeyForDecision(in.Config.Decision),
 		grounding:                    in.Config.Grounding,
 		speech:                       in.Config.Speech,
+		localLLM:                     in.Config.LocalLLM,
 		plannerEnabled:               in.Config.Planner.Enabled,
 		plannerProtocol:              in.Config.Planner.EffectiveProtocol(),
 		plannerBaseURL:               strings.TrimSpace(in.Config.Planner.BaseURL),
 		plannerModel:                 strings.TrimSpace(in.Config.Planner.Model),
+		plannerSendImage:             in.Config.Planner.SendImage,
+		plannerMaxImages:             in.Config.Planner.EffectiveMaxImagesPerTask(),
+		plannerMaxImageBytes:         in.Config.Planner.EffectiveMaxImageBytesPerTask(),
 		shareMode:                    mode,
 		authorizedDisplayIDs:         authDisplays,
 		includeSecondaryTile:         includeSecondary,
@@ -199,6 +207,7 @@ func (p SessionPolicy) ReasoningEffort() string        { return p.reasoningEffor
 func (p SessionPolicy) DecisionVerifyMode() VerifyMode { return p.decisionVerifyMode }
 func (p SessionPolicy) Grounding() GroundingConfig     { return p.grounding }
 func (p SessionPolicy) Speech() SpeechConfig           { return p.speech }
+func (p SessionPolicy) LocalLLM() LocalLLMConfig       { return p.localLLM }
 func (p SessionPolicy) CustomAPIKeyOptional() bool {
 	return p.provider == ProviderCustom && IsLoopbackEndpoint(p.endpoint)
 }
@@ -207,6 +216,7 @@ func (p SessionPolicy) SecretKey() SecretKey                 { return p.secretKe
 func (p SessionPolicy) DecisionStrategy() DecisionStrategy   { return p.decisionStrategy }
 func (p SessionPolicy) DecisionBackend() DecisionBackend     { return p.decisionBackend }
 func (p SessionPolicy) DecisionModel() string                { return p.decisionModel }
+func (p SessionPolicy) DecisionEndpoint() string             { return p.decisionEndpoint }
 func (p SessionPolicy) DecisionSecretKey() SecretKey         { return p.decisionSecretKey }
 func (p SessionPolicy) DecisionFallbackSecretKey() SecretKey { return p.decisionFallbackKey }
 func (p SessionPolicy) PlannerEnabled() bool                 { return p.plannerEnabled }
@@ -306,8 +316,20 @@ func (p SessionPolicy) RequiresReauthorization(next SessionPolicy) (bool, []stri
 	if p.grounding != next.grounding {
 		diffs = append(diffs, "grounding_model")
 	}
-	if p.plannerEnabled != next.plannerEnabled || (p.plannerEnabled && (p.plannerProtocol != next.plannerProtocol || p.plannerBaseURL != next.plannerBaseURL || p.plannerModel != next.plannerModel)) {
+	if p.plannerEnabled != next.plannerEnabled ||
+		(p.plannerEnabled && (p.plannerProtocol != next.plannerProtocol ||
+			p.plannerBaseURL != next.plannerBaseURL ||
+			p.plannerModel != next.plannerModel ||
+			p.plannerSendImage != next.plannerSendImage ||
+			(next.plannerSendImage && (p.plannerMaxImages != next.plannerMaxImages || p.plannerMaxImageBytes != next.plannerMaxImageBytes)))) {
 		diffs = append(diffs, "planner_model")
+	}
+	if p.localLLM.EffectiveRuntimeMode() != next.localLLM.EffectiveRuntimeMode() ||
+		p.localLLM.EffectivePort() != next.localLLM.EffectivePort() ||
+		p.localLLM.EffectiveLemonadeBaseURL() != next.localLLM.EffectiveLemonadeBaseURL() ||
+		strings.TrimSpace(p.localLLM.LemonadeModel) != strings.TrimSpace(next.localLLM.LemonadeModel) ||
+		strings.TrimSpace(p.localLLM.OMLXModel) != strings.TrimSpace(next.localLLM.OMLXModel) {
+		diffs = append(diffs, "local_llm")
 	}
 	if p.shareMode != next.shareMode {
 		diffs = append(diffs, "share_mode")
@@ -433,7 +455,15 @@ func computePolicyHash(p SessionPolicy) string {
 		writeStr("planner_protocol", string(p.plannerProtocol))
 		writeStr("planner_base_url", p.plannerBaseURL)
 		writeStr("planner_model", p.plannerModel)
+		writeStr("planner_send_image", fmt.Sprintf("%t", p.plannerSendImage))
+		if p.plannerSendImage {
+			writeStr("planner_max_images", fmt.Sprintf("%d", p.plannerMaxImages))
+			writeStr("planner_max_image_bytes", fmt.Sprintf("%d", p.plannerMaxImageBytes))
+		}
 	}
+	writeStr("local_runtime_mode", string(p.localLLM.EffectiveRuntimeMode()))
+	writeStr("local_port", fmt.Sprintf("%d", p.localLLM.EffectivePort()))
+	writeStr("local_lemonade_url", p.localLLM.EffectiveLemonadeBaseURL())
 	writeStr("share_mode", fmt.Sprintf("%d", p.shareMode))
 	writeSlice("displays", p.authorizedDisplayIDs)
 	writeStr("secondary", fmt.Sprintf("%t", p.includeSecondaryTile))

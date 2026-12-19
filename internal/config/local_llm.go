@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -12,6 +14,8 @@ const (
 	LocalRuntimeEmbedded LocalRuntimeMode = "embedded" // Managed MIT llama-server owned by dive-launcher
 	LocalRuntimeOllama   LocalRuntimeMode = "ollama"   // User's local Ollama (http://127.0.0.1:11434/v1)
 	LocalRuntimeLMStudio LocalRuntimeMode = "lmstudio" // User's local LM Studio (http://127.0.0.1:1234/v1)
+	LocalRuntimeLemonade LocalRuntimeMode = "lemonade" // AMD Lemonade Server (http://127.0.0.1:13305/v1 or /api/v1)
+	LocalRuntimeOMLX     LocalRuntimeMode = "omlx"     // Apple Silicon oMLX (http://127.0.0.1:8000/v1)
 )
 
 // LocalAccelerator selects GPU/CPU backend preference for the embedded llama-server.
@@ -31,17 +35,28 @@ const (
 	DefaultOllamaVisionModel   = "qwen3-vl:4b"
 	DefaultOllamaPlannerModel  = "gemma4:e4b"
 	DefaultEmbeddedLocalPort   = 18492
+	DefaultOllamaPort          = 11434
+	DefaultLMStudioPort        = 1234
+	DefaultLemonadePort        = 13305
+	DefaultOMLXPort            = 8000
+	DefaultLemonadeBaseURL     = "http://127.0.0.1:13305/v1"
+	DefaultOMLXBaseURL         = "http://127.0.0.1:8000/v1"
+	DefaultLemonadeSTTModel    = "Whisper-Large-v3-Turbo"
+	DefaultLemonadeTTSModel    = "kokoro-v1"
 	DefaultEmbeddedContextSize = 8192
 )
 
 // LocalLLMConfig configures Dive Makeup's embedded managed llama-server runtime or external
-// local Ollama/LM Studio discovery. Strictly loopback-only (127.0.0.1).
+// local Ollama/LM Studio/Lemonade/oMLX discovery. Strictly loopback-only.
 type LocalLLMConfig struct {
 	Enabled          bool             `json:"enabled,omitempty"`
 	RuntimeMode      LocalRuntimeMode `json:"runtime_mode,omitempty"`
 	ActiveModelID    string           `json:"active_model_id,omitempty"`
 	OllamaModel      string           `json:"ollama_model,omitempty"`
 	LMStudioModel    string           `json:"lmstudio_model,omitempty"`
+	LemonadeModel    string           `json:"lemonade_model,omitempty"`
+	LemonadeBaseURL  string           `json:"lemonade_base_url,omitempty"`
+	OMLXModel        string           `json:"omlx_model,omitempty"`
 	CustomGGUFPath   string           `json:"custom_gguf_path,omitempty"`
 	CustomMMProjPath string           `json:"custom_mmproj_path,omitempty"`
 	Accelerator      LocalAccelerator `json:"accelerator,omitempty"`
@@ -53,7 +68,7 @@ type LocalLLMConfig struct {
 // EffectiveRuntimeMode returns the normalized local runtime mode (defaults to embedded).
 func (l LocalLLMConfig) EffectiveRuntimeMode() LocalRuntimeMode {
 	switch l.RuntimeMode {
-	case LocalRuntimeEmbedded, LocalRuntimeOllama, LocalRuntimeLMStudio:
+	case LocalRuntimeEmbedded, LocalRuntimeOllama, LocalRuntimeLMStudio, LocalRuntimeLemonade, LocalRuntimeOMLX:
 		return l.RuntimeMode
 	default:
 		return LocalRuntimeEmbedded
@@ -94,25 +109,87 @@ func (l LocalLLMConfig) EffectiveContextSize() int {
 	return DefaultEmbeddedContextSize
 }
 
+// EffectiveLemonadeBaseURL returns the validated loopback base URL for AMD Lemonade Server
+// (propagating whichever OpenAI path prefix — /v1 or /api/v1 — was detected or configured).
+func (l LocalLLMConfig) EffectiveLemonadeBaseURL() string {
+	if norm, ok := normalizeLemonadeLoopbackURL(l.LemonadeBaseURL); ok {
+		return norm
+	}
+	return DefaultLemonadeBaseURL
+}
+
+func normalizeLemonadeLoopbackURL(rawURL string) (string, bool) {
+	host, port, path, ok := parseStrictLoopbackBaseURL(rawURL)
+	if !ok || port != DefaultLemonadePort {
+		return "", false
+	}
+	switch path {
+	case "/v1", "/api/v1":
+		if strings.Contains(host, ":") {
+			return fmt.Sprintf("http://[%s]:%d%s", host, port, path), true
+		}
+		return fmt.Sprintf("http://%s:%d%s", host, port, path), true
+	default:
+		return "", false
+	}
+}
+
+// parseStrictLoopbackBaseURL validates that rawURL is a clean http:// loopback endpoint with an
+// explicit port in [1024, 65535], no userinfo, no query, and no fragment.
+func parseStrictLoopbackBaseURL(rawURL string) (host string, port int, cleanPath string, ok bool) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" || !IsLoopbackEndpoint(trimmed) {
+		return "", 0, "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u == nil {
+		return "", 0, "", false
+	}
+	if !strings.EqualFold(u.Scheme, "http") {
+		return "", 0, "", false
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", 0, "", false
+	}
+	h := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if h != "127.0.0.1" && h != "localhost" && h != "::1" {
+		return "", 0, "", false
+	}
+	portStr := u.Port()
+	if portStr == "" {
+		return "", 0, "", false
+	}
+	p, err := strconv.Atoi(portStr)
+	if err != nil || p < 1024 || p > 65535 {
+		return "", 0, "", false
+	}
+	cleanPath = strings.TrimRight(strings.TrimSpace(u.Path), "/")
+	return h, p, cleanPath, true
+}
+
 // LoopbackBaseURL returns the canonical 127.0.0.1 OpenAI-compatible base URL for this local runtime.
 func (l LocalLLMConfig) LoopbackBaseURL() string {
 	return l.LoopbackBaseURLForMode(l.EffectiveRuntimeMode())
 }
 
-// LoopbackBaseURLForMode returns the canonical 127.0.0.1 OpenAI-compatible base URL for mode.
+// LoopbackBaseURLForMode returns the canonical loopback OpenAI-compatible base URL for mode.
 func (l LocalLLMConfig) LoopbackBaseURLForMode(mode LocalRuntimeMode) string {
 	switch mode {
 	case LocalRuntimeOllama:
 		return "http://127.0.0.1:11434/v1"
 	case LocalRuntimeLMStudio:
 		return "http://127.0.0.1:1234/v1"
+	case LocalRuntimeLemonade:
+		return l.EffectiveLemonadeBaseURL()
+	case LocalRuntimeOMLX:
+		return DefaultOMLXBaseURL
 	default:
 		return fmt.Sprintf("http://127.0.0.1:%d/v1", l.EffectivePort())
 	}
 }
 
 // EffectiveModelForMode returns the served/selected model identifier for the given local runtime mode.
-// For Ollama and LM Studio, returns the persisted user choice (or DefaultOllamaVisionModel only as a
+// For external local runtimes, returns the persisted user choice (or DefaultOllamaVisionModel only as a
 // placeholder when no custom selection is saved yet — callers must check live discovery before claiming readiness).
 func (l LocalLLMConfig) EffectiveModelForMode(mode LocalRuntimeMode) string {
 	switch mode {
@@ -126,6 +203,16 @@ func (l LocalLLMConfig) EffectiveModelForMode(mode LocalRuntimeMode) string {
 			return s
 		}
 		return DefaultOllamaVisionModel
+	case LocalRuntimeLemonade:
+		if s := strings.TrimSpace(l.LemonadeModel); s != "" {
+			return s
+		}
+		return DefaultOllamaVisionModel
+	case LocalRuntimeOMLX:
+		if s := strings.TrimSpace(l.OMLXModel); s != "" {
+			return s
+		}
+		return DefaultOllamaVisionModel
 	default:
 		if spec, ok := LookupLocalModel(l.EffectiveModelID()); ok && strings.TrimSpace(spec.ServedModelName) != "" {
 			return spec.ServedModelName
@@ -134,20 +221,66 @@ func (l LocalLLMConfig) EffectiveModelForMode(mode LocalRuntimeMode) string {
 	}
 }
 
-// MatchManagedLocalMode checks whether rawURL matches one of Dive Makeup's three known local engine
-// endpoints (embedded configured port, Ollama :11434, or LM Studio :1234). Arbitrary custom loopback
-// ports (e.g. :8080) intentionally return ("", false) so hand-configured Custom endpoints are preserved.
+// HasEmbeddedPortConflict reports whether the configured embedded port collides with a reserved
+// external local backend port (Ollama :11434, LM Studio :1234, Lemonade :13305, oMLX :8000).
+func (l LocalLLMConfig) HasEmbeddedPortConflict() bool {
+	p := l.EffectivePort()
+	return p == DefaultOllamaPort || p == DefaultLMStudioPort || p == DefaultLemonadePort || p == DefaultOMLXPort
+}
+
+// MatchManagedLocalMode checks whether rawURL strictly matches one of Dive Makeup's five known local
+// engine base URLs (embedded configured port, Ollama :11434, LM Studio :1234, Lemonade :13305 [/v1 or /api/v1],
+// or oMLX :8000). Rejects URLs with userinfo/query/fragment/invalid ports and returns ("", false) on
+// port ambiguity or arbitrary custom loopback ports (e.g. :8080) so hand-configured Custom endpoints are preserved.
 func (l LocalLLMConfig) MatchManagedLocalMode(rawURL string) (LocalRuntimeMode, bool) {
-	norm := strings.ToLower(strings.TrimRight(strings.TrimSpace(rawURL), "/"))
-	switch norm {
-	case strings.ToLower(strings.TrimRight(l.LoopbackBaseURLForMode(LocalRuntimeEmbedded), "/")),
-		fmt.Sprintf("http://localhost:%d/v1", l.EffectivePort()),
-		"http://127.0.0.1:18492/v1", "http://localhost:18492/v1":
+	return l.matchManagedLocalURL(rawURL, false)
+}
+
+// MatchManagedLocalEndpointURL is like MatchManagedLocalMode but also accepts known OpenAI-compatible
+// leaf endpoint paths (e.g. /v1/chat/completions, /v1/responses, /v1/models, /api/v1/chat/completions,
+// /v1/audio/transcriptions, /v1/audio/speech) used after endpoint normalization.
+func (l LocalLLMConfig) MatchManagedLocalEndpointURL(rawURL string) (LocalRuntimeMode, bool) {
+	return l.matchManagedLocalURL(rawURL, true)
+}
+
+func (l LocalLLMConfig) matchManagedLocalURL(rawURL string, allowLeafPaths bool) (LocalRuntimeMode, bool) {
+	if l.HasEmbeddedPortConflict() {
+		return "", false
+	}
+	_, port, path, ok := parseStrictLoopbackBaseURL(rawURL)
+	if !ok {
+		return "", false
+	}
+	matchesPrefix := func(base string) bool {
+		if path == base {
+			return true
+		}
+		if !allowLeafPaths {
+			return false
+		}
+		switch path {
+		case base + "/chat/completions",
+			base + "/responses",
+			base + "/models",
+			base + "/audio/transcriptions",
+			base + "/audio/speech",
+			base + "/messages":
+			return true
+		default:
+			return false
+		}
+	}
+	switch {
+	case port == l.EffectivePort() && matchesPrefix("/v1"):
 		return LocalRuntimeEmbedded, true
-	case "http://127.0.0.1:11434/v1", "http://localhost:11434/v1":
+	case port == DefaultOllamaPort && matchesPrefix("/v1"):
 		return LocalRuntimeOllama, true
-	case "http://127.0.0.1:1234/v1", "http://localhost:1234/v1":
+	case port == DefaultLMStudioPort && matchesPrefix("/v1"):
 		return LocalRuntimeLMStudio, true
+	case port == DefaultLemonadePort && (matchesPrefix("/v1") || matchesPrefix("/api/v1")):
+		return LocalRuntimeLemonade, true
+	case port == DefaultOMLXPort && matchesPrefix("/v1"):
+		return LocalRuntimeOMLX, true
 	default:
 		return "", false
 	}
@@ -162,7 +295,7 @@ func HasCuratedLlamaRuntime(goos, goarch string) bool {
 // Validate checks bounds and enum values for LocalLLMConfig.
 func (l LocalLLMConfig) Validate() error {
 	switch l.RuntimeMode {
-	case "", LocalRuntimeEmbedded, LocalRuntimeOllama, LocalRuntimeLMStudio:
+	case "", LocalRuntimeEmbedded, LocalRuntimeOllama, LocalRuntimeLMStudio, LocalRuntimeLemonade, LocalRuntimeOMLX:
 	default:
 		return fmt.Errorf("%w: unsupported local_llm.runtime_mode %q", ErrInvalidConfig, l.RuntimeMode)
 	}
@@ -180,6 +313,17 @@ func (l LocalLLMConfig) Validate() error {
 	if err := validateShortIdentifier("local_llm.lmstudio_model", l.LMStudioModel, maxModelNameLen, false); err != nil {
 		return err
 	}
+	if err := validateShortIdentifier("local_llm.lemonade_model", l.LemonadeModel, maxModelNameLen, false); err != nil {
+		return err
+	}
+	if err := validateShortIdentifier("local_llm.omlx_model", l.OMLXModel, maxModelNameLen, false); err != nil {
+		return err
+	}
+	if s := strings.TrimSpace(l.LemonadeBaseURL); s != "" {
+		if _, ok := normalizeLemonadeLoopbackURL(s); !ok {
+			return fmt.Errorf("%w: local_llm.lemonade_base_url must be http://127.0.0.1:13305/v1 or /api/v1", ErrInvalidConfig)
+		}
+	}
 	if len(strings.TrimSpace(l.CustomGGUFPath)) > maxCustomURLLen {
 		return fmt.Errorf("%w: local_llm.custom_gguf_path too long", ErrInvalidConfig)
 	}
@@ -188,6 +332,9 @@ func (l LocalLLMConfig) Validate() error {
 	}
 	if l.Port != 0 && (l.Port < 1024 || l.Port > 65535) {
 		return fmt.Errorf("%w: local_llm.port must be in [1024, 65535]", ErrInvalidConfig)
+	}
+	if l.Port != 0 && l.HasEmbeddedPortConflict() {
+		return fmt.Errorf("%w: local_llm.port %d conflicts with reserved external local backend port", ErrInvalidConfig, l.Port)
 	}
 	if l.ContextSize != 0 && (l.ContextSize < 2048 || l.ContextSize > 131072) {
 		return fmt.Errorf("%w: local_llm.context_size must be in [2048, 131072]", ErrInvalidConfig)

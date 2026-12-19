@@ -18,26 +18,30 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/control"
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/dsl"
 	"github.com/web-casa/divemakeup/internal/engine/realtime"
+	"github.com/web-casa/divemakeup/internal/engine/tutor"
 	"github.com/web-casa/divemakeup/internal/media/speech"
 )
 
 const (
-	MaxImageBase64Bytes   = 1024 * 1024
-	maxResponseBodyBytes  = 2 * 1024 * 1024
-	defaultTurnTimeout    = 45 * time.Second
-	defaultProbeTimeout   = 10 * time.Second
-	maxHistoryTurns       = 6
-	eventChannelSize      = 64
-	anthropicAPIVersion   = "2023-06-01"
-	annotationFenceOpen   = "```dive-annotations"
-	annotationFenceClose  = "```"
-	defaultMaxReplyTokens = 1024
+	MaxImageBase64Bytes    = 1024 * 1024
+	maxResponseBodyBytes   = 2 * 1024 * 1024
+	defaultTurnTimeout     = 45 * time.Second
+	defaultProbeTimeout    = 10 * time.Second
+	maxHistoryTurns        = 12
+	historyPruneBatchTurns = 6
+	maxHistoryBytes        = 64 * 1024
+	eventChannelSize       = 64
+	anthropicAPIVersion    = "2023-06-01"
+	annotationFenceOpen    = "```dive-annotations"
+	annotationFenceClose   = "```"
+	defaultMaxReplyTokens  = 1024
 )
 
 const defaultTutorSystemPrompt = `You are Dive Makeup, a read-only visual desktop tutor.
@@ -64,14 +68,16 @@ var _ realtime.Provider = (*Provider)(nil)
 
 // Options configures a single-use custom HTTP multimodal Tutor provider.
 type Options struct {
-	Secrets         config.SecretReader
-	Budget          *control.SessionBudget
-	Instructions    string
-	TurnTimeout     time.Duration
-	DisableThinking bool               // Passes think:false for Ollama/Qwen3/DeepSeek reasoning suppression (v0.3.0).
-	ReasoningEffort string             // Optional reasoning_effort ("none","low","medium","high").
-	STT             speech.Transcriber // Optional standalone STT unlocking voice PTT/Hands-Free for Custom models.
-	TTS             *speech.TTSClient  // Optional standalone TTS unlocking spoken playback for Custom models.
+	Secrets               config.SecretReader
+	Budget                *control.SessionBudget
+	Instructions          string
+	TurnTimeout           time.Duration
+	DisableThinking       bool                  // Passes think:false for Ollama/Qwen3/DeepSeek reasoning suppression (v0.3.0).
+	ReasoningEffort       string                // Optional reasoning_effort ("none","low","medium","high").
+	LocalLLM              config.LocalLLMConfig // Optional local runtime config for port-bound / isolated local token lookup.
+	STT                   speech.Transcriber    // Optional standalone STT unlocking voice PTT/Hands-Free for Custom models.
+	TTS                   *speech.TTSClient     // Optional standalone TTS unlocking spoken playback for Custom models.
+	ConfirmShortUtterance bool                  // Opt-in guard: route <=2 CJK / 1-word STT transcripts to QuickInput draft before LLM call (v0.5.3).
 }
 
 type chatHistoryItem struct {
@@ -97,6 +103,7 @@ type Provider struct {
 	model        string
 	activeEpoch  uint64
 	revokedEpoch uint64
+	turnSeq      uint64
 	turnCancel   context.CancelFunc
 	history      []chatHistoryItem
 	httpClient   *http.Client
@@ -253,6 +260,8 @@ func (p *Provider) SubmitTurn(ctx context.Context, in realtime.TurnInput) error 
 	turnCtx, cancel := context.WithTimeout(ctx, p.opts.TurnTimeout)
 	p.turnCancel = cancel
 	p.activeEpoch = in.Epoch
+	p.turnSeq++
+	myTurnSeq := p.turnSeq
 	historySnap := append([]chatHistoryItem(nil), p.history...)
 	baseURL := p.baseURL
 	protocol := p.protocol
@@ -264,7 +273,7 @@ func (p *Provider) SubmitTurn(ctx context.Context, in realtime.TurnInput) error 
 	go func() {
 		defer p.wg.Done()
 		defer cancel()
-		p.runTurn(turnCtx, ctx, sid, baseURL, protocol, model, historySnap, in)
+		p.runTurn(turnCtx, ctx, sid, myTurnSeq, baseURL, protocol, model, historySnap, in)
 	}()
 	return nil
 }
@@ -275,33 +284,58 @@ func (p *Provider) isEpochRevokedOrClosed(epoch uint64) bool {
 	return p.closed || epoch <= p.revokedEpoch
 }
 
-func (p *Provider) runTurn(turnCtx, parentCtx context.Context, sid, baseURL string, protocol config.CustomProtocol, model string, history []chatHistoryItem, in realtime.TurnInput) {
+func (p *Provider) isTurnSuperseded(turnSeq, epoch uint64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.closed || epoch <= p.revokedEpoch || turnSeq != p.turnSeq
+}
+
+func (p *Provider) runTurn(turnCtx, parentCtx context.Context, sid string, turnSeq uint64, baseURL string, protocol config.CustomProtocol, model string, history []chatHistoryItem, in realtime.TurnInput) {
 	var apiKey []byte
 	var err error
 	if config.IsLoopbackEndpoint(baseURL) {
-		// Codex P0-2: Loopback targets may ONLY use the port-bound managed local token (or remain
-		// unauthenticated for Ollama / LM Studio). NEVER send stored cloud Custom API keys to loopback.
-		if localTok, ok := config.ResolveManagedLocalTokenForURL(baseURL); ok {
-			apiKey = localTok
+		// Strict loopback isolation: Loopback targets may ONLY use the port-bound managed llama-server
+		// token or an isolated local Keychain slot (Lemonade / oMLX). NEVER send cloud API keys to loopback.
+		var getFn func(config.SecretKey) ([]byte, error)
+		if p.opts.Secrets != nil {
+			getFn = p.opts.Secrets.Get
 		}
+		localTok, lErr := config.ResolveLocalTokenForURL(p.opts.LocalLLM, "", baseURL, getFn)
+		if lErr != nil {
+			if !p.isTurnSuperseded(turnSeq, in.Epoch) {
+				p.emitIfEpochValid(in.Epoch, realtime.Event{
+					Kind:       realtime.EventError,
+					SessionID:  sid,
+					Epoch:      in.Epoch,
+					TurnID:     in.TurnID,
+					ObservedAt: time.Now(),
+					Err:        lErr,
+				})
+			}
+			return
+		}
+		apiKey = localTok
 	} else {
 		apiKey, err = p.opts.Secrets.Get(config.SecretKeyCustomAPIKey)
 		if err != nil {
-			p.emitIfEpochValid(in.Epoch, realtime.Event{
-				Kind:       realtime.EventError,
-				SessionID:  sid,
-				Epoch:      in.Epoch,
-				TurnID:     in.TurnID,
-				ObservedAt: time.Now(),
-				Err:        err,
-			})
+			if !p.isTurnSuperseded(turnSeq, in.Epoch) {
+				p.emitIfEpochValid(in.Epoch, realtime.Event{
+					Kind:       realtime.EventError,
+					SessionID:  sid,
+					Epoch:      in.Epoch,
+					TurnID:     in.TurnID,
+					ObservedAt: time.Now(),
+					Err:        err,
+				})
+			}
 			return
 		}
 	}
 	defer config.ZeroBytes(apiKey)
 
 	rawUserText := strings.TrimSpace(in.Text)
-	if rawUserText == "" && len(in.AudioPCM16) > 0 && p.opts.STT != nil {
+	wasVoiceTurn := rawUserText == "" && len(in.AudioPCM16) > 0 && p.opts.STT != nil
+	if wasVoiceTurn {
 		var flat bytes.Buffer
 		for _, ch := range in.AudioPCM16 {
 			_, _ = flat.Write(ch)
@@ -309,7 +343,7 @@ func (p *Provider) runTurn(turnCtx, parentCtx context.Context, sid, baseURL stri
 		if flat.Len() > 0 {
 			transcribed, sttErr := p.opts.STT.Transcribe(turnCtx, flat.Bytes(), 16000)
 			if sttErr != nil {
-				if p.isEpochRevokedOrClosed(in.Epoch) || errors.Is(parentCtx.Err(), context.Canceled) {
+				if p.isTurnSuperseded(turnSeq, in.Epoch) || errors.Is(parentCtx.Err(), context.Canceled) {
 					return
 				}
 				p.emitIfEpochValid(in.Epoch, realtime.Event{
@@ -324,17 +358,60 @@ func (p *Provider) runTurn(turnCtx, parentCtx context.Context, sid, baseURL stri
 				return
 			}
 			rawUserText = strings.TrimSpace(transcribed)
-			if rawUserText != "" {
-				p.emitIfEpochValid(in.Epoch, realtime.Event{
-					Kind:       realtime.EventUserTranscript,
-					SessionID:  sid,
-					Epoch:      in.Epoch,
-					TurnID:     in.TurnID,
-					ObservedAt: time.Now(),
-					Text:       rawUserText,
-				})
-			}
 		}
+		// Drop superseded/cancelled turns immediately after STT before emitting any turn events (Codex B P2-6).
+		if p.isTurnSuperseded(turnSeq, in.Epoch) || errors.Is(parentCtx.Err(), context.Canceled) || turnCtx.Err() != nil {
+			return
+		}
+		// v0.5.3 / Codex P1-12: NEVER inject synthetic prompts on empty/noise STT output.
+		if tutor.IsEmptyOrNoiseTranscript(rawUserText) {
+			p.emitIfEpochValid(in.Epoch, realtime.Event{
+				Kind:       realtime.EventWarning,
+				SessionID:  sid,
+				Epoch:      in.Epoch,
+				TurnID:     in.TurnID,
+				ObservedAt: time.Now(),
+				ReasonCode: "stt_empty_or_noise",
+				Text:       rawUserText,
+			})
+			p.emitIfEpochValid(in.Epoch, realtime.Event{
+				Kind:       realtime.EventTurnComplete,
+				SessionID:  sid,
+				Epoch:      in.Epoch,
+				TurnID:     in.TurnID,
+				ObservedAt: time.Now(),
+			})
+			return
+		}
+		// Opt-in short-utterance guard (strictly exempts emergency stop words): route to QuickInput
+		// draft confirmation BEFORE invoking the LLM so accidental coughs/clicks waste 0 tokens.
+		if p.opts.ConfirmShortUtterance && tutor.IsShortAccidentalUtterance(rawUserText) {
+			p.emitIfEpochValid(in.Epoch, realtime.Event{
+				Kind:       realtime.EventWarning,
+				SessionID:  sid,
+				Epoch:      in.Epoch,
+				TurnID:     in.TurnID,
+				ObservedAt: time.Now(),
+				ReasonCode: "stt_short_confirm",
+				Text:       rawUserText,
+			})
+			p.emitIfEpochValid(in.Epoch, realtime.Event{
+				Kind:       realtime.EventTurnComplete,
+				SessionID:  sid,
+				Epoch:      in.Epoch,
+				TurnID:     in.TurnID,
+				ObservedAt: time.Now(),
+			})
+			return
+		}
+		p.emitIfEpochValid(in.Epoch, realtime.Event{
+			Kind:       realtime.EventUserTranscript,
+			SessionID:  sid,
+			Epoch:      in.Epoch,
+			TurnID:     in.TurnID,
+			ObservedAt: time.Now(),
+			Text:       rawUserText,
+		})
 	}
 	userText := rawUserText
 	if userText == "" {
@@ -375,15 +452,15 @@ func (p *Provider) runTurn(turnCtx, parentCtx context.Context, sid, baseURL stri
 	case config.CustomProtocolAnthropic:
 		replyText, inTok, outTok, err = p.callAnthropic(turnCtx, baseURL, model, apiKey, sysPrompt, history, userText, jpegB64)
 	case config.CustomProtocolOpenAIResponses:
-		replyText, inTok, outTok, err = p.callOpenAIResponses(turnCtx, baseURL, model, apiKey, sysPrompt, history, userText, jpegB64)
+		replyText, inTok, outTok, err = p.callOpenAIResponses(turnCtx, sid, baseURL, model, apiKey, sysPrompt, history, userText, jpegB64)
 	default:
-		replyText, inTok, outTok, err = p.callOpenAI(turnCtx, baseURL, model, apiKey, sysPrompt, history, userText, jpegB64)
+		replyText, inTok, outTok, err = p.callOpenAI(turnCtx, sid, baseURL, model, apiKey, sysPrompt, history, userText, jpegB64)
 	}
 	if err != nil {
 		// Distinguish explicit cancellation/revocation from adapter turn timeout (Astra R03):
 		// a live turn hitting TurnTimeout MUST emit a terminal EventError so TutorEngine clears
 		// activeTurnID and releases its budget reservation.
-		if p.isEpochRevokedOrClosed(in.Epoch) || errors.Is(parentCtx.Err(), context.Canceled) {
+		if p.isTurnSuperseded(turnSeq, in.Epoch) || errors.Is(parentCtx.Err(), context.Canceled) {
 			return
 		}
 		if errors.Is(turnCtx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
@@ -412,17 +489,15 @@ func (p *Provider) runTurn(turnCtx, parentCtx context.Context, sid, baseURL stri
 		return
 	}
 
+	if p.isTurnSuperseded(turnSeq, in.Epoch) {
+		return
+	}
+
 	cleanText, env, cmds := extractAnnotations(replyText, sid, in.Epoch, in.TurnID, obsID, dispRv, tgtRv, tileID)
 
 	p.mu.Lock()
-	if in.Epoch > p.revokedEpoch && !p.closed {
-		p.history = append(p.history,
-			chatHistoryItem{Role: "user", Text: rawUserText},
-			chatHistoryItem{Role: "assistant", Text: cleanText},
-		)
-		if len(p.history) > maxHistoryTurns*2 {
-			p.history = p.history[len(p.history)-maxHistoryTurns*2:]
-		}
+	if in.Epoch > p.revokedEpoch && !p.closed && turnSeq == p.turnSeq {
+		p.history = appendAndPruneHistory(p.history, rawUserText, cleanText)
 	}
 	p.mu.Unlock()
 
@@ -496,7 +571,56 @@ func (p *Provider) runTurn(turnCtx, parentCtx context.Context, sid, baseURL stri
 	})
 }
 
-func (p *Provider) callOpenAI(ctx context.Context, baseURL, model string, apiKey []byte, sysPrompt string, history []chatHistoryItem, userText, jpegB64 string) (string, int64, int64, error) {
+// appendAndPruneHistory appends an atomic (user, assistant) pair, prunes in whole multi-turn
+// blocks to maximize provider prompt-cache prefix reuse across consecutive turns, and enforces
+// a hard total byte ceiling without breaking role alternation (v0.5.3 / Codex P1-10).
+func appendAndPruneHistory(history []chatHistoryItem, userText, assistantText string) []chatHistoryItem {
+	// Cap individual message length to half the total ceiling so a single pair can never blow maxHistoryBytes.
+	halfCap := maxHistoryBytes / 2
+	userText = truncateUTF8Bytes(userText, halfCap)
+	assistantText = truncateUTF8Bytes(assistantText, halfCap)
+	history = append(history,
+		chatHistoryItem{Role: "user", Text: userText},
+		chatHistoryItem{Role: "assistant", Text: assistantText},
+	)
+	// Block-prune oldest historyPruneBatchTurns pairs when exceeding maxHistoryTurns pairs.
+	if len(history) > maxHistoryTurns*2 {
+		drop := historyPruneBatchTurns * 2
+		if drop >= len(history) {
+			drop = len(history) - 2
+		}
+		if drop%2 != 0 {
+			drop++
+		}
+		history = append([]chatHistoryItem(nil), history[drop:]...)
+	}
+	// Hard byte ceiling: drop oldest complete (user, assistant) pairs until within maxHistoryBytes.
+	for len(history) > 2 && historyTotalBytes(history) > maxHistoryBytes {
+		history = append([]chatHistoryItem(nil), history[2:]...)
+	}
+	return history
+}
+
+func historyTotalBytes(history []chatHistoryItem) int {
+	total := 0
+	for _, item := range history {
+		total += len(item.Text)
+	}
+	return total
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+func (p *Provider) callOpenAI(ctx context.Context, sessionID, baseURL, model string, apiKey []byte, sysPrompt string, history []chatHistoryItem, userText, jpegB64 string) (string, int64, int64, error) {
 	messages := make([]map[string]any, 0, len(history)+2)
 	messages = append(messages, map[string]any{"role": "system", "content": sysPrompt})
 	for _, h := range history {
@@ -520,6 +644,11 @@ func (p *Provider) callOpenAI(ctx context.Context, baseURL, model string, apiKey
 		"model":      model,
 		"messages":   messages,
 		"max_tokens": defaultMaxReplyTokens,
+	}
+	if config.IsOfficialOpenAIEndpoint(baseURL) {
+		if key := config.StableAnonymousCacheKey("tutor", sessionID); key != "" {
+			payloadObj["prompt_cache_key"] = key
+		}
 	}
 	if p.opts.DisableThinking {
 		payloadObj["think"] = false
@@ -618,10 +747,20 @@ func (p *Provider) callAnthropic(ctx context.Context, baseURL, model string, api
 	userBlocks = append(userBlocks, map[string]any{"type": "text", "text": userText})
 	messages = append(messages, map[string]any{"role": "user", "content": userBlocks})
 
+	var systemField any = sysPrompt
+	if config.IsOfficialAnthropicEndpoint(baseURL) {
+		systemField = []map[string]any{
+			{
+				"type":          "text",
+				"text":          sysPrompt,
+				"cache_control": map[string]string{"type": "ephemeral"},
+			},
+		}
+	}
 	bodyBytes, err := json.Marshal(map[string]any{
 		"model":      model,
 		"max_tokens": defaultMaxReplyTokens,
-		"system":     sysPrompt,
+		"system":     systemField,
 		"messages":   messages,
 	})
 	if err != nil {
@@ -680,7 +819,7 @@ func (p *Provider) callAnthropic(ctx context.Context, baseURL, model string, api
 // callOpenAIResponses invokes OpenAI's /v1/responses protocol with mandatory "store": false,
 // typed input_text/input_image items, and strict fail-closed handling of failed/incomplete/refusal
 // responses (v0.5.1 Batch 3.3).
-func (p *Provider) callOpenAIResponses(ctx context.Context, baseURL, model string, apiKey []byte, sysPrompt string, history []chatHistoryItem, userText, jpegB64 string) (string, int64, int64, error) {
+func (p *Provider) callOpenAIResponses(ctx context.Context, sessionID, baseURL, model string, apiKey []byte, sysPrompt string, history []chatHistoryItem, userText, jpegB64 string) (string, int64, int64, error) {
 	inputItems := make([]map[string]any, 0, len(history)+1)
 	for _, h := range history {
 		if strings.TrimSpace(h.Text) == "" {
@@ -691,6 +830,7 @@ func (p *Provider) callOpenAIResponses(ctx context.Context, baseURL, model strin
 			partType = "output_text"
 		}
 		inputItems = append(inputItems, map[string]any{
+			"type": "message",
 			"role": h.Role,
 			"content": []map[string]any{
 				{"type": partType, "text": h.Text},
@@ -707,17 +847,24 @@ func (p *Provider) callOpenAIResponses(ctx context.Context, baseURL, model strin
 		})
 	}
 	inputItems = append(inputItems, map[string]any{
+		"type":    "message",
 		"role":    "user",
 		"content": userParts,
 	})
 
-	bodyBytes, err := json.Marshal(map[string]any{
+	payloadObj := map[string]any{
 		"model":             model,
 		"store":             false,
 		"max_output_tokens": defaultMaxReplyTokens,
 		"instructions":      sysPrompt,
 		"input":             inputItems,
-	})
+	}
+	if config.IsOfficialOpenAIEndpoint(baseURL) {
+		if key := config.StableAnonymousCacheKey("tutor", sessionID); key != "" {
+			payloadObj["prompt_cache_key"] = key
+		}
+	}
+	bodyBytes, err := json.Marshal(payloadObj)
 	if err != nil {
 		return "", 0, 0, err
 	}

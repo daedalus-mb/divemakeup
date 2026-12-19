@@ -214,9 +214,11 @@ func TestBuildRuntimeVLMGrounderWiringAndLocalAuth(t *testing.T) {
 	if res == nil {
 		t.Fatal("expected non-nil VLMResolver when grounding is enabled")
 	}
+	// 2. Enabled grounding on loopback MUST NOT leak cloud SecretKeyGroundingAPIKey (strict loopback isolation),
+	// while still succeeding unauthenticated against local servers.
 	pt, conf, err := res.Resolve(context.Background(), "Save button", jpegBuf.Bytes())
-	if err != nil || pt.X != 500 || pt.Y != 250 || conf != 0.9 || gotAuth != "Bearer sk-ground-dedicated" {
-		t.Fatalf("unexpected grounding resolve: pt=%+v conf=%.2f auth=%q err=%v", pt, conf, gotAuth, err)
+	if err != nil || pt.X != 500 || pt.Y != 250 || conf != 0.9 || gotAuth != "" {
+		t.Fatalf("unexpected loopback grounding resolve (cloud key must NOT be sent to loopback): pt=%+v conf=%.2f auth=%q err=%v", pt, conf, gotAuth, err)
 	}
 
 	// 3. When a managed local token file matches the loopback port, it takes precedence over stale keys.
@@ -230,5 +232,48 @@ func TestBuildRuntimeVLMGrounderWiringAndLocalAuth(t *testing.T) {
 	pt, _, err = res.Resolve(context.Background(), "Save button", jpegBuf.Bytes())
 	if err != nil || pt.X != 500 || gotAuth != "Bearer dive-local-ephemeral-999" {
 		t.Fatalf("expected managed local token precedence on matching port, auth=%q err=%v", gotAuth, err)
+	}
+
+	// 4. Grounding Protocol=openai_responses wires /v1/responses cleanly (Codex A P2-4, Pi A P1-2).
+	var respPath string
+	respSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		respPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"{\"found\":true,\"x\":250,\"y\":500,\"confidence\":0.91}"}]}]}`))
+	}))
+	defer respSrv.Close()
+	respRes := buildRuntimeVLMGrounderWithLocal(config.GroundingConfig{
+		Enabled:  true,
+		Mode:     config.GroundingModeVLMOnly,
+		Protocol: config.CustomProtocolOpenAIResponses,
+		BaseURL:  respSrv.URL + "/v1",
+		Model:    "gpt-6.2-sol",
+	}, config.LocalLLMConfig{}, config.NewMemorySecretStore())
+	if respRes == nil {
+		t.Fatal("expected non-nil VLMResolver for openai_responses protocol")
+	}
+	pt2, _, err := respRes.Resolve(context.Background(), "Cancel", jpegBuf.Bytes())
+	if err != nil || respPath != "/v1/responses" || pt2.X != 250 || pt2.Y != 250 {
+		t.Fatalf("openai_responses grounding resolve: path=%q pt=%+v err=%v", respPath, pt2, err)
+	}
+}
+
+func TestV053PlannerSendImageOriginBinding(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Planner.Enabled = true
+	cfg.Planner.BaseURL = "http://127.0.0.1:11434/v1"
+	cfg.Planner.SendImage = true
+
+	if !shouldSendPlannerImages(cfg, resolvedClassicPlanner{Source: "config.planner", Endpoint: "http://127.0.0.1:11434/v1/chat/completions"}, "vlm_only") {
+		t.Fatal("expected SendImage=true for persisted config.planner")
+	}
+	if shouldSendPlannerImages(cfg, resolvedClassicPlanner{Source: "config.planner", Endpoint: "http://127.0.0.1:11434/v1/chat/completions"}, string(config.GroundingModeAXOnly)) {
+		t.Fatal("ax_only mode must ALWAYS disable planner screenshot uploads")
+	}
+	if shouldSendPlannerImages(cfg, resolvedClassicPlanner{Source: "cli", Endpoint: "https://other.example.com/v1/chat/completions"}, "vlm_only") {
+		t.Fatal("CLI override to different host MUST NOT inherit persisted Planner.SendImage=true")
+	}
+	if !shouldSendPlannerImages(cfg, resolvedClassicPlanner{Source: "cli", Endpoint: "http://127.0.0.1:11434/v1/responses"}, "vlm_only") {
+		t.Fatal("same-origin CLI override should preserve explicit Planner.SendImage=true")
 	}
 }

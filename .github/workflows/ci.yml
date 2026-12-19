@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   gates-linux:
-    name: Gates, AST Isolation, 4-Target Cross-Build & Linux Packaging
+    name: Gates, AST Isolation, 6-Target Cross-Build & Linux Packaging
     runs-on: ubuntu-latest
     env:
       TMPDIR: /tmp

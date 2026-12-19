@@ -124,6 +124,192 @@ func ComputeDodgePosition(panelRect domain.Rect, clickTarget domain.Point, workA
 	return domain.Point{X: newX, Y: newY}
 }
 
+// ComputeDodgePositionForAction is a visual guidance anti-occlusion helper (NOT a cross-process
+// broker execution lock — Codex P2-16). It repositions the floating LiveBar away from an annotated
+// target point, coordinate-less scroll center, or drag trajectory crossing the panel (using exact
+// Liang-Barsky segment-rect intersection). If no strictly collision-free slot exists inside
+// workArea, it returns the current panel position with dodged=false instead of jittering.
+func ComputeDodgePositionForAction(panelRect domain.Rect, action domain.Action, activeWindowBounds domain.Rect, workArea domain.Rect) (domain.Point, bool) {
+	return ComputeDodgePositionForActions(panelRect, []domain.Action{action}, activeWindowBounds, workArea)
+}
+
+// ComputeDodgePositionForActions extends ComputeDodgePositionForAction to avoid ALL target points,
+// coordinate-less scroll centers, and drag/polyline segments in a batch simultaneously (Codex B P2-7, Pi B P1-1).
+func ComputeDodgePositionForActions(panelRect domain.Rect, actions []domain.Action, activeWindowBounds domain.Rect, workArea domain.Rect) (domain.Point, bool) {
+	const margin = 24.0
+	cur := domain.Point{X: panelRect.X, Y: panelRect.Y}
+	if !panelRect.Valid() || !workArea.Valid() || len(actions) == 0 {
+		return cur, false
+	}
+	expand := func(r domain.Rect) domain.Rect {
+		return domain.Rect{
+			X:      r.X - margin,
+			Y:      r.Y - margin,
+			Width:  r.Width + 2*margin,
+			Height: r.Height + 2*margin,
+		}
+	}
+
+	checks := make([]func(domain.Rect) bool, 0, len(actions))
+	for _, action := range actions {
+		act := action
+		switch act.Kind {
+		case domain.ActionDrag:
+			if !act.TargetPoint.Valid() || !act.EndPoint.Valid() {
+				continue
+			}
+			p0, p1 := act.TargetPoint, act.EndPoint
+			checks = append(checks, func(r domain.Rect) bool {
+				return segmentIntersectsRect(p0, p1, expand(r))
+			})
+		case domain.ActionScroll:
+			pt := act.TargetPoint
+			if act.CoordinateLess || (pt.X == 0 && pt.Y == 0) {
+				if !activeWindowBounds.Valid() {
+					continue
+				}
+				pt = domain.Point{
+					X: activeWindowBounds.X + activeWindowBounds.Width/2,
+					Y: activeWindowBounds.Y + activeWindowBounds.Height/2,
+				}
+			}
+			if !pt.Valid() {
+				continue
+			}
+			targetPt := pt
+			checks = append(checks, func(r domain.Rect) bool {
+				return expand(r).Contains(targetPt)
+			})
+		case domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick, domain.ActionMove:
+			if !act.TargetPoint.Valid() {
+				continue
+			}
+			targetPt := act.TargetPoint
+			checks = append(checks, func(r domain.Rect) bool {
+				return expand(r).Contains(targetPt)
+			})
+		}
+	}
+	if len(checks) == 0 {
+		return cur, false
+	}
+
+	collides := func(r domain.Rect) bool {
+		for _, chk := range checks {
+			if chk(r) {
+				return true
+			}
+		}
+		return false
+	}
+
+	if !collides(panelRect) {
+		return cur, false
+	}
+
+	clampPos := func(x, y float64) domain.Point {
+		maxX := workArea.X + workArea.Width - panelRect.Width
+		if maxX < workArea.X {
+			x = workArea.X
+		} else {
+			x = math.Max(workArea.X, math.Min(x, maxX))
+		}
+		maxY := workArea.Y + workArea.Height - panelRect.Height
+		if maxY < workArea.Y {
+			y = workArea.Y
+		} else {
+			y = math.Max(workArea.Y, math.Min(y, maxY))
+		}
+		return domain.Point{X: math.Round(x), Y: math.Round(y)}
+	}
+
+	topY := workArea.Y + margin
+	botY := workArea.Y + workArea.Height - panelRect.Height - margin
+	leftX := workArea.X + margin
+	rightX := workArea.X + workArea.Width - panelRect.Width - margin
+	centerX := workArea.X + (workArea.Width-panelRect.Width)/2
+	midY := workArea.Y + (workArea.Height-panelRect.Height)/2
+
+	candidates := []domain.Point{
+		clampPos(panelRect.X, botY),
+		clampPos(panelRect.X, topY),
+		clampPos(centerX, botY),
+		clampPos(centerX, topY),
+		clampPos(leftX, botY),
+		clampPos(rightX, botY),
+		clampPos(leftX, topY),
+		clampPos(rightX, topY),
+		clampPos(leftX, midY),
+		clampPos(rightX, midY),
+	}
+
+	found := false
+	best := cur
+	bestDist := math.Inf(1)
+	for _, cand := range candidates {
+		candRect := domain.Rect{X: cand.X, Y: cand.Y, Width: panelRect.Width, Height: panelRect.Height}
+		if collides(candRect) {
+			continue
+		}
+		d := math.Hypot(cand.X-cur.X, cand.Y-cur.Y)
+		if !found || d < bestDist {
+			found = true
+			best = cand
+			bestDist = d
+		}
+	}
+	if !found {
+		return cur, false
+	}
+	return best, true
+}
+
+// segmentIntersectsRect performs exact Liang-Barsky parametric clipping to test whether closed
+// segment p0->p1 intersects closed rectangle r.
+func segmentIntersectsRect(p0, p1 domain.Point, r domain.Rect) bool {
+	if !p0.Valid() || !p1.Valid() || !r.Valid() {
+		return false
+	}
+	dx := p1.X - p0.X
+	dy := p1.Y - p0.Y
+	t0, t1 := 0.0, 1.0
+	clip := func(p, q float64) bool {
+		if p == 0 {
+			return q >= 0
+		}
+		t := q / p
+		if p < 0 {
+			if t > t1 {
+				return false
+			}
+			if t > t0 {
+				t0 = t
+			}
+		} else {
+			if t < t0 {
+				return false
+			}
+			if t < t1 {
+				t1 = t
+			}
+		}
+		return true
+	}
+	if !clip(-dx, p0.X-r.X) {
+		return false
+	}
+	if !clip(dx, r.X+r.Width-p0.X) {
+		return false
+	}
+	if !clip(-dy, p0.Y-r.Y) {
+		return false
+	}
+	if !clip(dy, r.Y+r.Height-p0.Y) {
+		return false
+	}
+	return t0 <= t1
+}
+
 // AvoidRegionKind classifies UI obstacles for smart reply-card placement (v0.5.1 Batch 2.4).
 type AvoidRegionKind uint8
 

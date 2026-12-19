@@ -148,6 +148,8 @@ type Config struct {
 	VLMGrounder            grounding.VLMResolver
 	AXElementsFn           func(ctx context.Context, pid int) []grounding.Element
 	AXSnapshotFn           func(ctx context.Context, pid int) (elements []grounding.Element, truncated bool) // Preferred over AXElementsFn so Truncated propagates fail-closed (Pi Shard 2 P1-1).
+	MaxImagesPerTask       int                                                                               // Optional per-task ceiling on screenshots passed to Planner (0 = unrestricted/planner-controlled).
+	MaxImageBytesPerTask   int64                                                                             // Optional per-task byte ceiling on screenshots passed to Planner (0 = unrestricted/planner-controlled).
 }
 
 // RunResult summarizes a completed or safely paused Classic Engine run.
@@ -326,6 +328,17 @@ func (e *Engine) runInternal(
 	consecutiveUnchanged := 0
 	var pendingVerifiedBefore *screenPerceptualDigest
 	advisoryHint := ""
+	plannerImagesSent := 0
+	var plannerImageBytesSent int64
+	type pendingInspectState struct {
+		jpeg        []byte
+		transform   grounding.ZoomTransform
+		windowID    string
+		displayRev  uint64
+		targetRev   uint64
+		frameDigest screenPerceptualDigest
+	}
+	var pendingInspect *pendingInspectState
 
 	// Track logical action sequence independently from unsubmitted planner refusals so refusals
 	// neither create actionID gaps nor inflate StepsRun (Pi Shard 2 P2-6).
@@ -389,14 +402,66 @@ func (e *Engine) runInternal(
 		}
 
 		// 2. Discrete model planning call (never sees secrets or sensitive/polluted frames).
+		// Enforce per-task planner screenshot count/byte budget when configured (Codex P1-9).
+		// Validate pendingInspect against fresh observation provenance BEFORE delivery so a stale
+		// zoom crop from a changed window/revision/frame is NEVER used (Codex B P1-1, ZCode B P2-1).
+		plannerObs := before
+		var inspectJPEG []byte
+		var inspectTransform *grounding.ZoomTransform
+		stepAdvisory := advisoryHint
+		if pendingInspect != nil {
+			curDigest := computeInteriorPerceptualDigest(before.EncodedJPEG)
+			sameObs := before.ActiveWindow.WindowID == pendingInspect.windowID &&
+				before.DisplayRevision == pendingInspect.displayRev &&
+				before.TargetRevision == pendingInspect.targetRev &&
+				curDigest.unchangedFrom(pendingInspect.frameDigest)
+			if sameObs {
+				inspectJPEG = pendingInspect.jpeg
+				ztCopy := pendingInspect.transform
+				inspectTransform = &ztCopy
+			} else {
+				staleNote := "Previous inspect zoom crop was discarded because the screen changed; fresh full frame provided."
+				if stepAdvisory == "" {
+					stepAdvisory = staleNote
+				} else {
+					stepAdvisory = stepAdvisory + " " + staleNote
+				}
+			}
+			pendingInspect = nil
+		}
+
+		activeImgLen := len(plannerObs.EncodedJPEG)
+		if len(inspectJPEG) > 0 {
+			activeImgLen = len(inspectJPEG)
+		}
+		if activeImgLen > 0 && (e.cfg.MaxImagesPerTask > 0 || e.cfg.MaxImageBytesPerTask > 0) {
+			overCount := e.cfg.MaxImagesPerTask > 0 && plannerImagesSent >= e.cfg.MaxImagesPerTask
+			overBytes := e.cfg.MaxImageBytesPerTask > 0 && plannerImageBytesSent+int64(activeImgLen) > e.cfg.MaxImageBytesPerTask
+			if overCount || overBytes {
+				plannerObs.EncodedJPEG = nil
+				inspectJPEG = nil
+				inspectTransform = nil
+				budgetNote := "Planner screenshot budget reached for this task; screenshot omitted for this step."
+				if stepAdvisory == "" {
+					stepAdvisory = budgetNote
+				} else {
+					stepAdvisory = stepAdvisory + " " + budgetNote
+				}
+			} else {
+				plannerImagesSent++
+				plannerImageBytesSent += int64(activeImgLen)
+			}
+		}
 		tInf := time.Now()
 		plan, err := e.cfg.Planner.Plan(ctx, PlanRequest{
-			TaskID:       taskID,
-			Prompt:       prompt,
-			StepSeq:      seq,
-			History:      res.Transcript,
-			Observation:  before,
-			AdvisoryHint: advisoryHint,
+			TaskID:           taskID,
+			Prompt:           prompt,
+			StepSeq:          seq,
+			History:          res.Transcript,
+			Observation:      plannerObs,
+			InspectJPEG:      inspectJPEG,
+			InspectTransform: inspectTransform,
+			AdvisoryHint:     stepAdvisory,
 		})
 		if e.cfg.Clocks != nil {
 			e.cfg.Clocks.Record(telemetry.ClockInf, time.Since(tInf))
@@ -436,6 +501,68 @@ func (e *Engine) runInternal(
 			res.Checkpoint = buildCheckpoint(false, true)
 			return res, nil
 		}
+		// 2a. Zero-side-effect read-only 2x zoom inspect step (v0.5.3): consumes 1 step budget,
+		// NEVER proposes an OS write action, and fails closed if ROI intersects any sensitive region.
+		if plan.InspectROI != nil && plan.Action == nil {
+			if e.cfg.GroundingMode == "ax_only" {
+				res.Status = RunPausedPrivacy
+				res.Detail = "classic: inspect screenshot crop is forbidden in ax_only mode"
+				res.Checkpoint = buildCheckpoint(false, true)
+				return res, errors.New(res.Detail)
+			}
+			sensRects, sensErr := sensitiveRectsInFramePx(before)
+			if sensErr != nil {
+				res.Status = RunPausedPrivacy
+				res.Detail = sensErr.Error()
+				res.Checkpoint = buildCheckpoint(false, true)
+				return res, sensErr
+			}
+			zoomJPEG, zt, zErr := grounding.CropAndZoomJPEG(before.EncodedJPEG, *plan.InspectROI, sensRects, grounding.DefaultZoomFactor)
+			if errors.Is(zErr, grounding.ErrInspectSensitiveROI) {
+				res.Status = RunPausedPrivacy
+				res.Detail = zErr.Error()
+				res.Checkpoint = buildCheckpoint(false, true)
+				return res, zErr
+			}
+			actionID := fmt.Sprintf("%s-s%03d", taskID, seq)
+			res.StepsRun++
+			if zErr != nil {
+				res.Transcript = append(res.Transcript, StepTranscript{
+					Seq:        seq,
+					ActionID:   actionID,
+					ActionKind: "inspect",
+					Summary:    sanitizePlannerText("inspect failed: " + zErr.Error()),
+					Outcome:    "failed",
+					Verified:   false,
+				})
+				advisoryHint = "Previous inspect_roi was invalid or out of bounds; choose a valid ROI inside the frame or propose a concrete action."
+				seq++
+				continue
+			}
+			pendingInspect = &pendingInspectState{
+				jpeg:        zoomJPEG,
+				transform:   zt,
+				windowID:    before.ActiveWindow.WindowID,
+				displayRev:  before.DisplayRevision,
+				targetRev:   before.TargetRevision,
+				frameDigest: computeInteriorPerceptualDigest(before.EncodedJPEG),
+			}
+			sum := plan.Summary
+			if sum == "" {
+				sum = fmt.Sprintf("inspect 2x zoom (%.0f,%.0f %.0fx%.0f)", zt.CropRect.X, zt.CropRect.Y, zt.CropRect.Width, zt.CropRect.Height)
+			}
+			res.Transcript = append(res.Transcript, StepTranscript{
+				Seq:        seq,
+				ActionID:   actionID,
+				ActionKind: "inspect",
+				Summary:    sum,
+				Outcome:    "verified",
+				Verified:   true,
+			})
+			advisoryHint = ""
+			seq++
+			continue
+		}
 		if plan.Action == nil {
 			res.Status = RunFailed
 			res.Detail = "planner returned nil action"
@@ -452,6 +579,16 @@ func (e *Engine) runInternal(
 
 		// 3. Local fail-closed risk pre-evaluation (broker re-enforces authoritatively server-side).
 		act := *plan.Action
+		// Deterministic crop -> full-frame coordinate unprojection when the planner acted on a
+		// 2x inspect zoom image (Codex B P1-2, ZCode B P1-1).
+		if inspectTransform != nil {
+			if err := mapActionCropToFull(&act, *inspectTransform); err != nil {
+				res.Status = RunPausedRejected
+				res.Detail = fmt.Sprintf("classic: map inspect crop coordinates to full frame failed: %v", err)
+				res.Checkpoint = buildCheckpoint(false, true)
+				return res, err
+			}
+		}
 		if act.TargetWindowID == "" {
 			act.TargetWindowID = before.ActiveWindow.WindowID
 		}
@@ -799,4 +936,87 @@ func outcomeLabel(o domain.Outcome) string {
 	default:
 		return "unknown"
 	}
+}
+
+// mapActionCropToFull maps pointer/drag/scroll coordinates returned in zoomed inspect crop space
+// deterministically back to full-frame pixel space before grounding, risk evaluation, or proposal.
+func mapActionCropToFull(act *domain.Action, zt grounding.ZoomTransform) error {
+	if act == nil {
+		return nil
+	}
+	switch act.Kind {
+	case domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick, domain.ActionMove:
+		pt, err := zt.MapCropToFull(act.TargetPoint)
+		if err != nil {
+			return err
+		}
+		act.TargetPoint = pt
+	case domain.ActionDrag:
+		p0, err := zt.MapCropToFull(act.TargetPoint)
+		if err != nil {
+			return err
+		}
+		p1, err := zt.MapCropToFull(act.EndPoint)
+		if err != nil {
+			return err
+		}
+		act.TargetPoint = p0
+		act.EndPoint = p1
+	case domain.ActionScroll:
+		if !act.CoordinateLess && (act.TargetPoint.X != 0 || act.TargetPoint.Y != 0) {
+			pt, err := zt.MapCropToFull(act.TargetPoint)
+			if err != nil {
+				return err
+			}
+			act.TargetPoint = pt
+		}
+	}
+	return nil
+}
+
+// sensitiveRectsInFramePx converts OverlayLocal/DIP SensitiveRects into EncodedJPEG pixel space so
+// fail-closed inspect privacy checks remain exact across HiDPI/Retina displays (Pi Shard B P1-2).
+// When SensitiveRects are present on a multi-tile frame whose per-tile ownership is ambiguous,
+// fails closed with grounding.ErrInspectSensitiveROI rather than silently degrading to 1x.
+func sensitiveRectsInFramePx(obs domain.ObservationSnapshot) ([]domain.Rect, error) {
+	if len(obs.SensitiveRects) == 0 {
+		return nil, nil
+	}
+	if len(obs.Layout.Tiles) > 1 {
+		return nil, grounding.ErrInspectSensitiveROI
+	}
+	var sx, sy, offX, offY float64 = 1.0, 1.0, 0.0, 0.0
+	if len(obs.Layout.Tiles) == 1 {
+		tile := obs.Layout.Tiles[0]
+		contentRect := tile.ContentTileRect()
+		if !contentRect.Valid() {
+			contentRect = tile.TileRect
+		}
+		if contentRect.Valid() && tile.LogicalBounds.Valid() {
+			sx = contentRect.Width / tile.LogicalBounds.Width
+			sy = contentRect.Height / tile.LogicalBounds.Height
+			offX = contentRect.X
+			offY = contentRect.Y
+		} else if obs.Layout.EncodedSize.Valid() && tile.LogicalBounds.Valid() {
+			sx = obs.Layout.EncodedSize.Width / tile.LogicalBounds.Width
+			sy = obs.Layout.EncodedSize.Height / tile.LogicalBounds.Height
+		}
+	}
+	out := make([]domain.Rect, 0, len(obs.SensitiveRects)*2)
+	for _, r := range obs.SensitiveRects {
+		if !r.Valid() {
+			continue
+		}
+		if sx != 1.0 || sy != 1.0 || offX != 0 || offY != 0 {
+			out = append(out, domain.Rect{
+				X:      offX + r.X*sx,
+				Y:      offY + r.Y*sy,
+				Width:  r.Width * sx,
+				Height: r.Height * sy,
+			})
+		}
+		// Include raw rect as well for callers supplying frame-pixel coordinates directly.
+		out = append(out, r)
+	}
+	return out, nil
 }

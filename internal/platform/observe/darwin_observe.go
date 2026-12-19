@@ -85,6 +85,7 @@ type darwinSyms struct {
 	cgDisplayModeRelease        func(mode uintptr)
 	cgDisplayRotation           func(display uint32) float64
 	cgWindowListCopyWindowInfo  func(option uint32, relativeToWindow uint32) uintptr
+	cgSessionCopyCurrentDict    func() uintptr
 	cgRectMakeWithDictRep       func(dict uintptr, rect *cgRect) bool
 	cgImageGetWidth             func(img uintptr) uintptr
 	cgImageGetHeight            func(img uintptr) uintptr
@@ -105,6 +106,9 @@ type darwinSyms struct {
 	cfStringCreate       func(alloc uintptr, cStr *byte, enc uint32) uintptr
 	cfStringGetCString   func(str uintptr, buf *byte, bufSize int64, enc uint32) bool
 	cfNumberGetValue     func(num uintptr, numType int32, valPtr unsafe.Pointer) bool
+	cfGetTypeID          func(cf uintptr) uintptr
+	cfBooleanGetTypeID   func() uintptr
+	cfBooleanGetValue    func(b uintptr) bool
 
 	// Carbon HIToolbox (read-only secure keyboard input check)
 	isSecureEventInputEnabled func() bool
@@ -199,6 +203,7 @@ func (d *darwinSyms) init() error {
 			registerLibFuncSafe(&d.cgDisplayModeRelease, cg, "CGDisplayModeRelease"),
 			registerLibFuncSafe(&d.cgDisplayRotation, cg, "CGDisplayRotation"),
 			registerLibFuncSafe(&d.cgWindowListCopyWindowInfo, cg, "CGWindowListCopyWindowInfo"),
+			registerLibFuncSafe(&d.cgSessionCopyCurrentDict, cg, "CGSessionCopyCurrentDictionary"),
 			registerLibFuncSafe(&d.cgRectMakeWithDictRep, cg, "CGRectMakeWithDictionaryRepresentation"),
 			registerLibFuncSafe(&d.cgImageGetWidth, cg, "CGImageGetWidth"),
 			registerLibFuncSafe(&d.cgImageGetHeight, cg, "CGImageGetHeight"),
@@ -217,6 +222,9 @@ func (d *darwinSyms) init() error {
 			registerLibFuncSafe(&d.cfStringCreate, cf, "CFStringCreateWithCString"),
 			registerLibFuncSafe(&d.cfStringGetCString, cf, "CFStringGetCString"),
 			registerLibFuncSafe(&d.cfNumberGetValue, cf, "CFNumberGetValue"),
+			registerLibFuncSafe(&d.cfGetTypeID, cf, "CFGetTypeID"),
+			registerLibFuncSafe(&d.cfBooleanGetTypeID, cf, "CFBooleanGetTypeID"),
+			registerLibFuncSafe(&d.cfBooleanGetValue, cf, "CFBooleanGetValue"),
 			registerLibFuncSafe(&d.isSecureEventInputEnabled, carbon, "IsSecureEventInputEnabled"),
 		} {
 			if err != nil {
@@ -544,12 +552,59 @@ func (b *darwinBackend) listOnScreenWindows(secureInput bool) ([]darwinWindowEnt
 	return entries, nil
 }
 
+func (d *darwinSyms) cfDictLookupBool(dict uintptr, keyName string) (val bool, present bool, typeOK bool) {
+	if dict == 0 || d.cfStringCreate == nil || d.cfDictGetValue == nil || d.cfGetTypeID == nil || d.cfBooleanGetTypeID == nil || d.cfBooleanGetValue == nil {
+		return false, false, false
+	}
+	cKey := append([]byte(keyName), 0)
+	cfKey := d.cfStringCreate(0, &cKey[0], kCFStringEncodingUTF8)
+	if cfKey == 0 {
+		return false, false, false
+	}
+	defer d.cfRelease(cfKey)
+	rawVal := d.cfDictGetValue(dict, cfKey)
+	if rawVal == 0 {
+		return false, false, true
+	}
+	if d.cfGetTypeID(rawVal) != d.cfBooleanGetTypeID() {
+		return false, true, false
+	}
+	return d.cfBooleanGetValue(rawVal), true, true
+}
+
+// sessionLockState evaluates macOS screen lock / fast-user-switch state fail-closed (Codex P1-7 & Shard A P1-1).
+// Releases the CoreGraphics session dictionary on every path; NULL, missing console key, or malformed
+// non-CFBoolean lock values always block capture fail-closed.
+func (d *darwinSyms) sessionLockState() ScreenLockState {
+	if d.cgSessionCopyCurrentDict == nil || d.cfRelease == nil {
+		return LockStateUnknown
+	}
+	dict := d.cgSessionCopyCurrentDict()
+	if dict == 0 {
+		return LockStateUnknown
+	}
+	defer d.cfRelease(dict)
+	onConsoleVal, hasOnConsole, onConsoleTypeOK := d.cfDictLookupBool(dict, "kCGSessionOnConsoleKey")
+	lockedVal, hasLocked, lockedTypeOK := d.cfDictLookupBool(dict, "CGSSessionScreenIsLocked")
+	return EvaluateDarwinSessionDictFlagsTyped(true, hasOnConsole, onConsoleTypeOK, onConsoleVal, hasLocked, lockedTypeOK, lockedVal)
+}
+
 func (b *darwinBackend) ActiveWindow(ctx context.Context, excludePIDs []int) (domain.WindowIdentity, *domain.WindowIdentity, error) {
 	if err := ctx.Err(); err != nil {
 		return domain.WindowIdentity{}, nil, err
 	}
 	if err := b.syms.init(); err != nil {
 		return domain.WindowIdentity{}, nil, err
+	}
+
+	if lockState := b.syms.sessionLockState(); lockState.BlocksCapture() {
+		return domain.WindowIdentity{
+			WindowID:      "screen-locked:" + lockState.String(),
+			AppID:         "com.apple.loginwindow",
+			Title:         "Screen Locked",
+			IsSecureInput: true,
+			Integrity:     domain.IntegrityHigh,
+		}, nil, nil
 	}
 
 	secureInput := b.syms.isSecureEventInputEnabled()
@@ -645,6 +700,9 @@ func (b *darwinBackend) CaptureDisplays(
 	}
 	if err := b.syms.init(); err != nil {
 		return nil, err
+	}
+	if lockState := b.syms.sessionLockState(); lockState.BlocksCapture() {
+		return nil, privacy.ErrCaptureBlockedSensitive
 	}
 
 	secureInput := b.syms.isSecureEventInputEnabled()

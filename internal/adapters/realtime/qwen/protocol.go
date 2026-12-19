@@ -414,9 +414,19 @@ type serverEvent struct {
 	Delta      string            `json:"delta"`
 	Transcript string            `json:"transcript"`
 	Text       string            `json:"text"`
+	Item       *serverOutputItem `json:"item"`
 	Session    *serverSessionObj `json:"session"`
 	Response   *serverRespObj    `json:"response"`
 	Error      *serverErrorObj   `json:"error"`
+}
+
+type serverOutputItem struct {
+	ID        string `json:"id"`
+	Type      string `json:"type"`
+	Status    string `json:"status"`
+	CallID    string `json:"call_id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
 }
 
 type serverSessionObj struct {
@@ -427,9 +437,10 @@ type serverSessionObj struct {
 }
 
 type serverRespObj struct {
-	ID     string          `json:"id"`
-	Status string          `json:"status"`
-	Usage  *serverUsageObj `json:"usage"`
+	ID     string             `json:"id"`
+	Status string             `json:"status"`
+	Usage  *serverUsageObj    `json:"usage"`
+	Output []serverOutputItem `json:"output"`
 }
 
 type serverUsageObj struct {

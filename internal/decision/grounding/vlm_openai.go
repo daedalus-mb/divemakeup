@@ -35,16 +35,18 @@ var (
 // OpenAICompatVLMOptions configures an OpenAI-compatible Vision Language Model (Qwen2.5-VL,
 // Qwen3-VL, UI-TARS, GPT-4o, Gemini OpenAI-compat, or local llama-server / Ollama) as an L2 VLMResolver.
 type OpenAICompatVLMOptions struct {
-	Endpoint   string                 // Full /chat/completions URL or base URL (HTTPS required for remote; HTTP allowed on loopback).
+	Endpoint   string                 // Full /chat/completions or /responses URL or base URL (HTTPS required for remote; HTTP allowed on loopback).
+	Protocol   config.CustomProtocol  // CustomProtocolOpenAI (default) or CustomProtocolOpenAIResponses.
 	Model      string                 // Model identifier (e.g. "Qwen/Qwen2.5-VL-7B-Instruct").
 	Secret     func() ([]byte, error) // Dynamic secret callback; returned slice is zeroed immediately after use.
 	Timeout    time.Duration
 	HTTPClient *http.Client
 }
 
-// OpenAICompatVLMResolver implements VLMResolver over OpenAI-compatible Chat Completions endpoints.
+// OpenAICompatVLMResolver implements VLMResolver over OpenAI-compatible Chat Completions or OpenAI Responses endpoints.
 type OpenAICompatVLMResolver struct {
 	endpoint string
+	protocol config.CustomProtocol
 	model    string
 	secret   func() ([]byte, error)
 	client   *http.Client
@@ -54,7 +56,14 @@ var _ VLMResolver = (*OpenAICompatVLMResolver)(nil)
 
 // NewOpenAICompatVLMResolver validates endpoint transport security and constructs an L2 VLMResolver.
 func NewOpenAICompatVLMResolver(opts OpenAICompatVLMOptions) (*OpenAICompatVLMResolver, error) {
-	ep, err := normalizeGroundingEndpoint(opts.Endpoint)
+	proto := opts.Protocol
+	if proto == "" {
+		proto = config.CustomProtocolOpenAI
+	}
+	if proto != config.CustomProtocolOpenAI && proto != config.CustomProtocolOpenAIResponses {
+		return nil, fmt.Errorf("grounding vlm: unsupported protocol %q", proto)
+	}
+	ep, err := normalizeGroundingEndpointForProtocol(opts.Endpoint, proto)
 	if err != nil {
 		return nil, err
 	}
@@ -84,6 +93,7 @@ func NewOpenAICompatVLMResolver(opts OpenAICompatVLMOptions) (*OpenAICompatVLMRe
 	}
 	return &OpenAICompatVLMResolver{
 		endpoint: ep,
+		protocol: proto,
 		model:    model,
 		secret:   opts.Secret,
 		client:   cli,
@@ -91,12 +101,29 @@ func NewOpenAICompatVLMResolver(opts OpenAICompatVLMOptions) (*OpenAICompatVLMRe
 }
 
 func normalizeGroundingEndpoint(raw string) (string, error) {
+	return normalizeGroundingEndpointForProtocol(raw, config.CustomProtocolOpenAI)
+}
+
+func normalizeGroundingEndpointForProtocol(raw string, proto config.CustomProtocol) (string, error) {
 	verified, err := config.VerifyCustomHTTPEndpoint(raw)
 	if err != nil {
 		return "", fmt.Errorf("grounding vlm: invalid endpoint: %w", err)
 	}
 	trimmed := strings.TrimRight(verified, "/")
-	if strings.HasSuffix(strings.ToLower(trimmed), "/chat/completions") {
+	low := strings.ToLower(trimmed)
+	if proto == config.CustomProtocolOpenAIResponses {
+		if strings.HasSuffix(low, "/chat/completions") {
+			return "", errors.New("grounding vlm: openai_responses protocol cannot target a /chat/completions URL")
+		}
+		if strings.HasSuffix(low, "/responses") {
+			return trimmed, nil
+		}
+		return trimmed + "/responses", nil
+	}
+	if strings.HasSuffix(low, "/responses") {
+		return "", errors.New("grounding vlm: openai_compat protocol cannot target a /responses URL")
+	}
+	if strings.HasSuffix(low, "/chat/completions") {
 		return trimmed, nil
 	}
 	return trimmed + "/chat/completions", nil
@@ -147,23 +174,44 @@ func (r *OpenAICompatVLMResolver) Resolve(ctx context.Context, target string, fr
 		target,
 	)
 
-	payload := map[string]any{
-		"model":       r.model,
-		"temperature": 0,
-		"max_tokens":  160,
-		"messages": []map[string]any{
-			{
-				"role":    "system",
-				"content": "You are a precise UI visual grounding engine. Reply with strict JSON only, no markdown or commentary.",
-			},
-			{
-				"role": "user",
-				"content": []map[string]any{
-					{"type": "text", "text": userPrompt},
-					{"type": "image_url", "image_url": map[string]string{"url": dataURL}},
+	var payload map[string]any
+	if r.protocol == config.CustomProtocolOpenAIResponses {
+		payload = map[string]any{
+			"model":             r.model,
+			"store":             false,
+			"temperature":       0,
+			"max_output_tokens": 160,
+			"instructions":      "You are a precise UI visual grounding engine. Reply with strict JSON only, no markdown or commentary.",
+			"input": []map[string]any{
+				{
+					"type": "message",
+					"role": "user",
+					"content": []map[string]any{
+						{"type": "input_text", "text": userPrompt},
+						{"type": "input_image", "image_url": dataURL},
+					},
 				},
 			},
-		},
+		}
+	} else {
+		payload = map[string]any{
+			"model":       r.model,
+			"temperature": 0,
+			"max_tokens":  160,
+			"messages": []map[string]any{
+				{
+					"role":    "system",
+					"content": "You are a precise UI visual grounding engine. Reply with strict JSON only, no markdown or commentary.",
+				},
+				{
+					"role": "user",
+					"content": []map[string]any{
+						{"type": "text", "text": userPrompt},
+						{"type": "image_url", "image_url": map[string]string{"url": dataURL}},
+					},
+				},
+			},
+		}
 	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
@@ -199,11 +247,79 @@ func (r *OpenAICompatVLMResolver) Resolve(ctx context.Context, target string, fr
 		return domain.Point{}, 0, fmt.Errorf("grounding vlm: HTTP status %d", resp.StatusCode)
 	}
 
-	content, err := extractOpenAIChatContent(rawResp)
+	var content string
+	if r.protocol == config.CustomProtocolOpenAIResponses {
+		content, err = extractOpenAIResponsesContent(rawResp)
+	} else {
+		content, err = extractOpenAIChatContent(rawResp)
+	}
 	if err != nil {
 		return domain.Point{}, 0, err
 	}
 	return parseVLMGroundingContent(content, frameW, frameH)
+}
+
+func extractOpenAIResponsesContent(raw []byte) (string, error) {
+	var env struct {
+		Status string `json:"status"`
+		Error  *struct {
+			Code string `json:"code"`
+		} `json:"error"`
+		Output []struct {
+			Type    string `json:"type"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"output"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return "", fmt.Errorf("grounding vlm: decode responses envelope: %w", err)
+	}
+	if env.Error != nil {
+		return "", errors.New("grounding vlm: responses API returned upstream error")
+	}
+	switch strings.ToLower(strings.TrimSpace(env.Status)) {
+	case "", "completed":
+	default:
+		return "", fmt.Errorf("grounding vlm: responses API terminal status %q", env.Status)
+	}
+	var b strings.Builder
+	for _, item := range env.Output {
+		for _, part := range item.Content {
+			switch part.Type {
+			case "refusal":
+				return "", ErrVLMTargetNotFound
+			case "output_text":
+				if strings.TrimSpace(part.Text) != "" {
+					b.WriteString(part.Text)
+				}
+			}
+		}
+	}
+	if b.Len() == 0 {
+		return "", errors.New("grounding vlm: empty responses output_text")
+	}
+	return strings.TrimSpace(b.String()), nil
+}
+
+// ResolveZoomed performs two-stage dense-UI refinement: crops & 2x-upscales roi from a redacted
+// frameJPEG (failing closed with ErrInspectSensitiveROI if roi touches sensitiveRects), resolves
+// target inside the zoomed crop via Resolve, and maps the coordinate back into full-frame pixels.
+func (r *OpenAICompatVLMResolver) ResolveZoomed(ctx context.Context, target string, frameJPEG []byte, roi domain.Rect, sensitiveRects []domain.Rect, zoomFactor float64) (domain.Point, float64, error) {
+	zoomJPEG, zt, err := CropAndZoomJPEG(frameJPEG, roi, sensitiveRects, zoomFactor)
+	if err != nil {
+		return domain.Point{}, 0, err
+	}
+	cropPt, conf, err := r.Resolve(ctx, target, zoomJPEG)
+	if err != nil {
+		return domain.Point{}, 0, err
+	}
+	fullPt, err := zt.MapCropToFull(cropPt)
+	if err != nil {
+		return domain.Point{}, 0, err
+	}
+	return fullPt, conf, nil
 }
 
 func sanitizeTransportError(err error, secret []byte) error {

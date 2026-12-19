@@ -928,6 +928,77 @@ var v050Dict = map[string]locale8{
 		es: "No se pudo generar o exportar el informe de diagnóstico.",
 		fr: "Échec de génération ou d'export du rapport de diagnostic.",
 	},
+	"local_rt_lemonade": {
+		zh: "Lemonade", tw: "Lemonade", en: "Lemonade", ja: "Lemonade",
+		de: "Lemonade", ko: "Lemonade", es: "Lemonade", fr: "Lemonade",
+	},
+	"local_rt_omlx": {
+		zh: "oMLX", tw: "oMLX", en: "oMLX", ja: "oMLX",
+		de: "oMLX", ko: "oMLX", es: "oMLX", fr: "oMLX",
+	},
+	"local_lemonade_empty": {
+		zh: "已连上 Lemonade Server，但暂未加载模型；请先在 Lemonade 加载模型或手动输入模型 ID。",
+		tw: "已連上 Lemonade Server，但暫未載入模型；請先於 Lemonade 載入模型或手動輸入模型 ID。",
+		en: "Lemonade Server connected, but no models are loaded yet. Load a model in Lemonade or enter a model ID below.",
+		ja: "Lemonade Server に接続済みですがモデル未ロードです。モデルを読み込むか手動入力してください。",
+		de: "Lemonade Server verbunden, aber kein Modell geladen. Modell in Lemonade laden oder ID unten eingeben.",
+		ko: "Lemonade Server에 연결되었지만 로드된 모델이 없습니다. 모델을 로드하거나 아래에 ID를 입력하세요.",
+		es: "Lemonade Server conectado, sin modelos cargados aún. Carga un modelo o escribe su ID abajo.",
+		fr: "Lemonade Server connecté, aucun modèle chargé. Chargez un modèle ou saisissez son ID ci-dessous.",
+	},
+	"local_omlx_empty": {
+		zh: "已连上 oMLX，但暂未发现模型；请先在 oMLX 加载 MLX 模型或手动输入模型 ID。",
+		tw: "已連上 oMLX，但暫未發現模型；請先於 oMLX 載入 MLX 模型或手動輸入模型 ID。",
+		en: "oMLX connected, but no models are listed yet. Load an MLX model in oMLX or enter a model ID below.",
+		ja: "oMLX に接続済みですがモデル未検出です。MLX モデルを読み込むか手動入力してください。",
+		de: "oMLX verbunden, aber keine Modelle gelistet. MLX-Modell in oMLX laden oder ID eingeben.",
+		ko: "oMLX에 연결되었지만 모델이 없습니다. MLX 모델을 로드하거나 아래에 ID를 입력하세요.",
+		es: "oMLX conectado, sin modelos listados. Carga un modelo MLX o escribe su ID abajo.",
+		fr: "oMLX connecté, aucun modèle listé. Chargez un modèle MLX ou saisissez son ID ci-dessous.",
+	},
+	"local_auth_required": {
+		zh: "需要本机 Token", tw: "需要本機 Token", en: "Token required", ja: "トークン必須",
+		de: "Token erforderlich", ko: "토큰 필요", es: "Token requerido", fr: "Jeton requis",
+	},
+	"local_optional_token_label": {
+		zh: "本机 API Token（可选）", tw: "本機 API Token（可選）", en: "Local API Token (Optional)",
+		ja: "ローカル API トークン（任意）", de: "Lokales API-Token (optional)", ko: "로컬 API 토큰 (선택)",
+		es: "Token API local (opcional)", fr: "Jeton API local (optionnel)",
+	},
+	"local_optional_token_placeholder": {
+		zh: "默认留空免密；仅当本机服务开启鉴权时填写", tw: "預設留空免密；僅當本機服務開啟驗證時填寫",
+		en: "Leave blank if unauthenticated; only needed when local auth is enabled",
+		ja: "認証なしの場合は空欄；ローカル認証有効時のみ入力", de: "Leer lassen ohne Auth; nur bei lokaler Auth ausfüllen",
+		ko: "인증이 없으면 비워 두세요. 로컬 인증 사용 시에만 입력", es: "Déjalo vacío sin auth; solo si activaste auth local",
+		fr: "Laissez vide sans auth ; requis uniquement si l'auth locale est activée",
+	},
+	"local_optional_token_note": {
+		zh: "独立存入系统钥匙串，绝不与云端密钥混用；仅发往本机对应端口（不校验本机监听进程身份）。",
+		tw: "獨立存入系統鑰匙圈，絕不與雲端金鑰混用；僅發往本機對應埠（不校驗本機監聽行程身分）。",
+		en: "Stored in an isolated OS Keychain slot (never shared with cloud keys) and sent only to this loopback port (does not authenticate peer PID).",
+		ja: "独立した OS キーチェーンに保存（クラウドキー非共有）。本機ポート専用（待受プロセス認証は行いません）。",
+		de: "Isoliert im OS-Schlüsselbund gespeichert (nie mit Cloud-Keys geteilt), nur für diesen Loopback-Port.",
+		ko: "독립 OS 키체인 슬롯에 저장(클라우드 키 비공유)되며 해당 루프백 포트로만 전송됩니다.",
+		es: "Guardado de forma aislada en el llavero (nunca mezclado con claves cloud), solo para este puerto local.",
+		fr: "Stocké isolément dans le trousseau (jamais partagé avec les clés cloud), uniquement pour ce port local.",
+	},
+	"stt_lemonade_local": {
+		zh: "Lemonade 本地语音", tw: "Lemonade 本機語音", en: "Lemonade Local STT", ja: "Lemonade ローカル STT",
+		de: "Lemonade Lokal-STT", ko: "Lemonade 로컬 STT", es: "Lemonade STT local", fr: "Lemonade STT local",
+	},
+	"tts_lemonade_local": {
+		zh: "Lemonade 本地播报", tw: "Lemonade 本機播報", en: "Lemonade Local TTS", ja: "Lemonade ローカル TTS",
+		de: "Lemonade Lokal-TTS", ko: "Lemonade 로컬 TTS", es: "Lemonade TTS local", fr: "Lemonade TTS local",
+	},
+	"tts_openai_preset": {
+		zh: "OpenAI TTS", tw: "OpenAI TTS", en: "OpenAI TTS", ja: "OpenAI TTS",
+		de: "OpenAI TTS", ko: "OpenAI TTS", es: "OpenAI TTS", fr: "OpenAI TTS",
+	},
+	"stt_confirm_short_title": {
+		zh: "短语音填入输入框确认（防误触发）", tw: "短語音填入輸入框確認（防誤觸發）", en: "Confirm short STT transcripts in Quick Input",
+		ja: "短い音声認識結果は入力欄で確認", de: "Kurze STT-Transkripte vor dem Senden bestätigen", ko: "짧은 음성 인식 결과 입력창에서 확인",
+		es: "Confirmar transcripciones STT cortas antes de enviar", fr: "Confirmer les transcriptions STT courtes avant envoi",
+	},
 }
 
 func v050Label(lang Language, key string) string {

@@ -62,6 +62,7 @@ var allowedNativeSymbols = map[string]struct{}{
 	"CGDisplayModeRelease":                   {},
 	"CGDisplayRotation":                      {},
 	"CGWindowListCopyWindowInfo":             {},
+	"CGSessionCopyCurrentDictionary":         {},
 	"CGRectMakeWithDictionaryRepresentation": {},
 	"CGImageGetWidth":                        {},
 	"CGImageGetHeight":                       {},
@@ -80,6 +81,9 @@ var allowedNativeSymbols = map[string]struct{}{
 	"CFStringCreateWithCString":              {},
 	"CFStringGetCString":                     {},
 	"CFNumberGetValue":                       {},
+	"CFGetTypeID":                            {},
+	"CFBooleanGetTypeID":                     {},
+	"CFBooleanGetValue":                      {},
 	"IsSecureEventInputEnabled":              {},
 	"AXIsProcessTrusted":                     {},
 	"AXUIElementCreateApplication":           {},
@@ -153,6 +157,7 @@ var allowedNativeSymbols = map[string]struct{}{
 	"OpenInputDesktop":              {},
 	"CloseDesktop":                  {},
 	"GetUserObjectInformationW":     {},
+	"SystemParametersInfoW":         {},
 	"GetDC":                         {},
 	"ReleaseDC":                     {},
 	"SetProcessDpiAwarenessContext": {},
@@ -321,6 +326,48 @@ func evalStringExpr(expr ast.Expr, consts map[string]string) (string, bool) {
 	return "", false
 }
 
+func collectIntConsts(f *ast.File, out map[string]int64) {
+	ast.Inspect(f, func(n ast.Node) bool {
+		vs, ok := n.(*ast.ValueSpec)
+		if !ok {
+			return true
+		}
+		for i, name := range vs.Names {
+			if i >= len(vs.Values) {
+				continue
+			}
+			if v, ok := evalIntExpr(vs.Values[i], out); ok {
+				out[name.Name] = v
+			}
+		}
+		return true
+	})
+}
+
+func evalIntExpr(expr ast.Expr, consts map[string]int64) (int64, bool) {
+	switch e := expr.(type) {
+	case *ast.BasicLit:
+		if e.Kind == token.INT {
+			v, err := strconv.ParseInt(e.Value, 0, 64)
+			if err == nil {
+				return v, true
+			}
+		}
+	case *ast.Ident:
+		if v, ok := consts[e.Name]; ok {
+			return v, true
+		}
+	case *ast.ParenExpr:
+		return evalIntExpr(e.X, consts)
+	case *ast.CallExpr:
+		// Allow explicit uintptr(...) constant conversion.
+		if id, ok := e.Fun.(*ast.Ident); ok && (id.Name == "uintptr" || id.Name == "uint32" || id.Name == "int") && len(e.Args) == 1 {
+			return evalIntExpr(e.Args[0], consts)
+		}
+	}
+	return 0, false
+}
+
 func callName(fun ast.Expr) string {
 	switch f := fun.(type) {
 	case *ast.Ident:
@@ -333,6 +380,15 @@ func callName(fun ast.Expr) string {
 
 func inspectFile(fset *token.FileSet, f *ast.File, consts map[string]string) []string {
 	var errs []string
+	intConsts := make(map[string]int64)
+	collectIntConsts(f, intConsts)
+
+	// Collect any variables bound to SystemParametersInfoW so we can enforce that EVERY
+	// invocation passes ONLY the read-only constant SPI_GETSCREENSAVERRUNNING (0x0072) and fWinIni=0
+	// (Pi Shard A P1-3: prevents dual-use SystemParametersInfoW from ever performing SPI_SET_* writes).
+	spiProcVars := make(map[string]struct{})
+	const spiGetScreensaverRunningVal = int64(0x0072)
+
 	// Allow only the two internal wrapper definitions (registerLibFuncSafe, loadCFStringSymbol)
 	// to forward their parameter to purego.Dlsym, while strictly checking every callsite (including init)
 	// and forbidding any non-call alias/value reference to either helper or raw FFI lookup functions.
@@ -348,8 +404,32 @@ func inspectFile(fset *token.FileSet, f *ast.File, consts map[string]string) []s
 	directCallFuns := make(map[ast.Node]struct{})
 	directCallIdents := make(map[*ast.Ident]struct{})
 	declFuncIdents := make(map[*ast.Ident]struct{})
+	isSystemParametersInfoLookup := func(expr ast.Expr) bool {
+		ce, ok := expr.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		argIdx, tracked := ffiLookupArgIdx[callName(ce.Fun)]
+		if !tracked || argIdx >= len(ce.Args) {
+			return false
+		}
+		sym, ok := evalStringExpr(ce.Args[argIdx], consts)
+		return ok && sym == "SystemParametersInfoW"
+	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch node := n.(type) {
+		case *ast.ValueSpec:
+			for i, name := range node.Names {
+				if i < len(node.Values) && isSystemParametersInfoLookup(node.Values[i]) {
+					spiProcVars[name.Name] = struct{}{}
+				}
+			}
+		case *ast.AssignStmt:
+			for i, lhs := range node.Lhs {
+				if id, ok := lhs.(*ast.Ident); ok && i < len(node.Rhs) && isSystemParametersInfoLookup(node.Rhs[i]) {
+					spiProcVars[id.Name] = struct{}{}
+				}
+			}
 		case *ast.CallExpr:
 			directCallFuns[node.Fun] = struct{}{}
 			switch fn := node.Fun.(type) {
@@ -363,6 +443,21 @@ func inspectFile(fset *token.FileSet, f *ast.File, consts map[string]string) []s
 		}
 		return true
 	})
+
+	validateSPICall := func(pos token.Pos, args []ast.Expr) {
+		if len(args) != 4 {
+			errs = append(errs, fmt.Sprintf("%s: SystemParametersInfoW must pass exactly 4 arguments (only SPI_GETSCREENSAVERRUNNING=0x0072 is permitted)", fset.Position(pos)))
+			return
+		}
+		actionVal, okAction := evalIntExpr(args[0], intConsts)
+		if !okAction || actionVal != spiGetScreensaverRunningVal {
+			errs = append(errs, fmt.Sprintf("%s: SystemParametersInfoW uiAction must be constant SPI_GETSCREENSAVERRUNNING (0x0072); write/dynamic actions are forbidden", fset.Position(pos)))
+		}
+		winIniVal, okIni := evalIntExpr(args[3], intConsts)
+		if !okIni || winIniVal != 0 {
+			errs = append(errs, fmt.Sprintf("%s: SystemParametersInfoW fWinIni must be constant 0 (read-only query)", fset.Position(pos)))
+		}
+	}
 
 	validateAllowlistedSym := func(pos token.Pos, fnName string, expr ast.Expr) {
 		sym, ok := evalStringExpr(expr, consts)
@@ -440,6 +535,15 @@ func inspectFile(fset *token.FileSet, f *ast.File, consts map[string]string) []s
 			}
 
 		case *ast.CallExpr:
+			if sel, ok := node.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Call" {
+				if id, ok := sel.X.(*ast.Ident); ok {
+					if _, isSPI := spiProcVars[id.Name]; isSPI {
+						validateSPICall(node.Pos(), node.Args)
+					}
+				} else if isSystemParametersInfoLookup(sel.X) {
+					validateSPICall(node.Pos(), node.Args)
+				}
+			}
 			name := callName(node.Fun)
 			if argIdx, isHelper := localHelpers[name]; isHelper {
 				if argIdx >= len(node.Args) {
@@ -942,6 +1046,24 @@ func runSelfTests() error {
 			mode:        "uiclient-readonly",
 			src:         `package p; import "github.com/web-casa/divemakeup/internal/ipc"; func f() { _ = ipc.MsgProvisionPeer }`,
 			wantFailure: true,
+		},
+		{
+			name:        "forbids_system_parameters_info_write_action",
+			mode:        "readonly-ffi",
+			src:         `package p; import "syscall"; var u = syscall.NewLazyDLL("user32.dll"); var spi = u.NewProc("SystemParametersInfoW"); func f() { _, _, _ = spi.Call(0x0014, 0, 0, 0) }`,
+			wantFailure: true,
+		},
+		{
+			name:        "forbids_system_parameters_info_dynamic_action",
+			mode:        "readonly-ffi",
+			src:         `package p; import "syscall"; var u = syscall.NewLazyDLL("user32.dll"); var spi = u.NewProc("SystemParametersInfoW"); func f(a uintptr) { _, _, _ = spi.Call(a, 0, 0, 0) }`,
+			wantFailure: true,
+		},
+		{
+			name:        "allows_system_parameters_info_get_screensaver",
+			mode:        "readonly-ffi",
+			src:         `package p; import "syscall"; var u = syscall.NewLazyDLL("user32.dll"); var spi = u.NewProc("SystemParametersInfoW"); func f(ptr uintptr) { const spiGet = 0x0072; _, _, _ = spi.Call(spiGet, 0, ptr, 0) }`,
+			wantFailure: false,
 		},
 		{
 			name:        "uiclient_allows_readonly_messages",

@@ -46,7 +46,9 @@ func v051Proposal(epoch uint64, actionID string, act domain.Action) domain.Actio
 func TestV051Batch1ProposerTargetPIDRejectedAndBrokerAuthoritativeStamped(t *testing.T) {
 	exec := &fakeExecutor{}
 	var prompt ApprovalPrompt
-	b := newTestBroker(t, exec, defaultVerifier(v051ValidObs("sess-1", 0)), func(p ApprovalPrompt) {
+	obs := v051ValidObs("sess-1", 0)
+	obs.CapturedAt = time.Time{} // allow defaultVerifier to stamp a fresh post-approval observation timestamp
+	b := newTestBroker(t, exec, defaultVerifier(obs), func(p ApprovalPrompt) {
 		prompt = p
 	})
 	if err := b.AcquireWriteLease("rt-1", domain.RoleRuntime); err != nil {

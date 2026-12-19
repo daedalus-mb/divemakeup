@@ -18,6 +18,7 @@ import (
 
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/decision"
+	"github.com/web-casa/divemakeup/internal/decision/grounding"
 	"github.com/web-casa/divemakeup/internal/domain"
 )
 
@@ -25,9 +26,10 @@ const (
 	defaultClassicHTTPTimeout = 20 * time.Second
 	maxClassicResponseBytes   = 256 * 1024
 	defaultAnthropicVersion   = "2023-06-01"
-	classicSystemPrompt       = `You are Dive Makeup's bounded desktop planning model. Given the user's goal, active window metadata, and recent step transcript, choose ONE concrete next desktop action, ask a brief clarification question when blocked by ambiguity, or finish the task.
+	classicSystemPrompt       = `You are Dive Makeup's bounded desktop planning model. Given the user's goal, active window metadata, and recent step transcript, choose ONE concrete next desktop action, request a read-only 2x zoom inspection of a dense UI region, ask a brief clarification question when blocked by ambiguity, or finish the task.
 Return ONLY valid JSON matching:
-{"done":false,"summary":"short step summary","thought":"brief reasoning","clarify_question":"","action":{"kind":"move|click|double_click|right_click|drag|scroll|text|press|hotkey|release|focus_window","x":0,"y":0,"end_x":0,"end_y":0,"delta_x":0,"delta_y":0,"text":"","keys":[],"mouse_button":"","target_window_id":"","summary":""}}
+{"done":false,"summary":"short step summary","thought":"brief reasoning","clarify_question":"","inspect_roi":null,"action":{"kind":"move|click|double_click|right_click|drag|scroll|text|press|hotkey|release|focus_window","x":0,"y":0,"end_x":0,"end_y":0,"delta_x":0,"delta_y":0,"text":"","keys":[],"mouse_button":"","target_window_id":"","summary":""}}
+To zoom into a small/dense area without performing any OS action, set "inspect_roi":{"x":0,"y":0,"width":200,"height":150} (in full-frame pixels) and omit "action". When the prompt states "Inspect Zoom Active", return action coordinates ("x","y","end_x","end_y") in the zoomed image's pixel space (0..upscaled_w, 0..upscaled_h) and Dive Makeup will map them deterministically back to full-frame coordinates.
 If user clarification is needed, set "clarify_question" and omit "action". If the goal is complete, set "done":true and omit "action". Never fabricate verification of an unconfirmed action.`
 )
 
@@ -43,12 +45,14 @@ type StepTranscript struct {
 
 // PlanRequest carries sanitized, privacy-verified observation metadata to a Classic planner.
 type PlanRequest struct {
-	TaskID       string
-	Prompt       string
-	StepSeq      int
-	History      []StepTranscript
-	Observation  domain.ObservationSnapshot
-	AdvisoryHint string // Optional non-authoritative harness advisory (e.g. unchanged screen after verified step).
+	TaskID           string
+	Prompt           string
+	StepSeq          int
+	History          []StepTranscript
+	Observation      domain.ObservationSnapshot
+	InspectJPEG      []byte                   // Optional 2x zoomed privacy-checked crop from a read-only inspect step (v0.5.3).
+	InspectTransform *grounding.ZoomTransform // Exact mapping of InspectJPEG back to full-frame pixels.
+	AdvisoryHint     string                   // Optional non-authoritative harness advisory (e.g. unchanged screen after verified step).
 }
 
 // PlanDecision is the single bounded step returned by a Classic planner.
@@ -57,7 +61,8 @@ type PlanDecision struct {
 	Summary         string
 	Thought         string
 	ClarifyQuestion string
-	Refused         bool // Set when planner refuses BEFORE any OS action is submitted.
+	Refused         bool         // Set when planner refuses BEFORE any OS action is submitted.
+	InspectROI      *domain.Rect // Optional read-only 2x zoom inspect request (zero OS write; v0.5.3).
 	Action          *domain.Action
 }
 
@@ -83,13 +88,21 @@ type jsonActionWire struct {
 	Summary        string   `json:"summary,omitempty"`
 }
 
+type jsonInspectROIWire struct {
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+}
+
 type jsonPlanWire struct {
-	Done            bool            `json:"done"`
-	Summary         string          `json:"summary"`
-	Thought         string          `json:"thought,omitempty"`
-	ClarifyQuestion string          `json:"clarify_question,omitempty"`
-	Refused         bool            `json:"refused,omitempty"`
-	Action          *jsonActionWire `json:"action,omitempty"`
+	Done            bool                `json:"done"`
+	Summary         string              `json:"summary"`
+	Thought         string              `json:"thought,omitempty"`
+	ClarifyQuestion string              `json:"clarify_question,omitempty"`
+	Refused         bool                `json:"refused,omitempty"`
+	InspectROI      *jsonInspectROIWire `json:"inspect_roi,omitempty"`
+	Action          *jsonActionWire     `json:"action,omitempty"`
 }
 
 const maxPlannerTextRunes = 512
@@ -128,6 +141,14 @@ func (w jsonPlanWire) toDecision() (PlanDecision, error) {
 		Refused:         w.Refused,
 	}
 	if dec.Done || dec.ClarifyQuestion != "" || dec.Refused {
+		return dec, nil
+	}
+	if w.InspectROI != nil {
+		roi := domain.Rect{X: w.InspectROI.X, Y: w.InspectROI.Y, Width: w.InspectROI.Width, Height: w.InspectROI.Height}
+		if !roi.Valid() {
+			return PlanDecision{}, errors.New("classic: planner returned invalid inspect_roi")
+		}
+		dec.InspectROI = &roi
 		return dec, nil
 	}
 	if w.Action == nil || strings.TrimSpace(w.Action.Kind) == "" {
@@ -170,7 +191,11 @@ func newHardenedHTTPClient(timeout time.Duration) *http.Client {
 
 func buildUserPromptText(req PlanRequest) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Task ID: %s\nStep: %d\nGoal: %s\n", req.TaskID, req.StepSeq, strings.TrimSpace(req.Prompt))
+	// Prompt cache optimization (v0.5.3): place task-static prefix (Task ID + Goal) BEFORE volatile
+	// per-step metadata (Step, Active Window, Recent Steps, Harness Advisory) so KV-cache prefix
+	// reuse works across all LLM providers without sending vendor-specific extensions to third-party hosts.
+	fmt.Fprintf(&b, "Task ID: %s\nGoal: %s\n", req.TaskID, strings.TrimSpace(req.Prompt))
+	fmt.Fprintf(&b, "Step: %d\n", req.StepSeq)
 	w := req.Observation.ActiveWindow
 	fmt.Fprintf(&b, "Active Window: id=%q app=%q title=%q bounds=(%.0f,%.0f %.0fx%.0f)\n",
 		w.WindowID, w.AppID, w.Title, w.Bounds.X, w.Bounds.Y, w.Bounds.Width, w.Bounds.Height)
@@ -185,10 +210,27 @@ func buildUserPromptText(req PlanRequest) string {
 				h.Seq, h.ActionID, h.ActionKind, h.Outcome, h.Verified, h.Summary)
 		}
 	}
+	if req.InspectTransform != nil {
+		zt := req.InspectTransform
+		fmt.Fprintf(&b, "Inspect Zoom Active: crop=(%.0f,%.0f %.0fx%.0f) upscaled=%dx%d within full=%dx%d; return x,y,end_x,end_y in zoomed crop pixel space (0..%d, 0..%d)\n",
+			zt.CropRect.X, zt.CropRect.Y, zt.CropRect.Width, zt.CropRect.Height,
+			zt.OutputWidth, zt.OutputHeight, zt.FullWidth, zt.FullHeight,
+			zt.OutputWidth, zt.OutputHeight)
+	}
 	if strings.TrimSpace(req.AdvisoryHint) != "" {
 		fmt.Fprintf(&b, "Harness Advisory: %s\n", strings.TrimSpace(req.AdvisoryHint))
 	}
 	return b.String()
+}
+
+func selectPlannerImageJPEG(req PlanRequest) []byte {
+	if req.Observation.SelfPolluted {
+		return nil
+	}
+	if len(req.InspectJPEG) > 0 {
+		return req.InspectJPEG
+	}
+	return req.Observation.EncodedJPEG
 }
 
 func stripMarkdownFence(s string) string {
@@ -291,13 +333,13 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 	defer clear(keyCopy)
 	userText := buildUserPromptText(req)
 	var userContent any = userText
-	if p.sendImage && len(req.Observation.EncodedJPEG) > 0 && !req.Observation.SelfPolluted {
+	if imgBytes := selectPlannerImageJPEG(req); p.sendImage && len(imgBytes) > 0 {
 		userContent = []map[string]any{
 			{"type": "text", "text": userText},
 			{
 				"type": "image_url",
 				"image_url": map[string]string{
-					"url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(req.Observation.EncodedJPEG),
+					"url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(imgBytes),
 				},
 			},
 		}
@@ -314,6 +356,11 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 			{"role": "system", "content": classicSystemPrompt},
 			{"role": "user", "content": userContent},
 		},
+	}
+	if config.IsOfficialOpenAIEndpoint(p.endpoint) {
+		if key := config.StableAnonymousCacheKey("plan", req.TaskID); key != "" {
+			bodyObj["prompt_cache_key"] = key
+		}
 	}
 	rawReq, err := json.Marshal(bodyObj)
 	if err != nil {
@@ -460,22 +507,32 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 	blocks := []map[string]any{
 		{"type": "text", "text": buildUserPromptText(req)},
 	}
-	if p.sendImage && len(req.Observation.EncodedJPEG) > 0 && !req.Observation.SelfPolluted {
+	if imgBytes := selectPlannerImageJPEG(req); p.sendImage && len(imgBytes) > 0 {
 		blocks = append(blocks, map[string]any{
 			"type": "image",
 			"source": map[string]string{
 				"type":       "base64",
 				"media_type": "image/jpeg",
-				"data":       base64.StdEncoding.EncodeToString(req.Observation.EncodedJPEG),
+				"data":       base64.StdEncoding.EncodeToString(imgBytes),
 			},
 		})
 	}
 
+	var systemField any = classicSystemPrompt
+	if config.IsOfficialAnthropicEndpoint(p.endpoint) {
+		systemField = []map[string]any{
+			{
+				"type":          "text",
+				"text":          classicSystemPrompt,
+				"cache_control": map[string]string{"type": "ephemeral"},
+			},
+		}
+	}
 	bodyObj := map[string]any{
 		"model":       p.model,
 		"max_tokens":  512,
 		"temperature": 0,
-		"system":      classicSystemPrompt,
+		"system":      systemField,
 		"tool_choice": map[string]string{"type": "any"},
 		"tools": []map[string]any{
 			{
@@ -498,6 +555,21 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 						"summary":          map[string]string{"type": "string"},
 					},
 					"required": []string{"kind"},
+				},
+			},
+			{
+				"name":        "inspect_region",
+				"description": "Read-only 2x zoom inspection of a dense UI region without performing any OS action.",
+				"input_schema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"x":       map[string]string{"type": "number"},
+						"y":       map[string]string{"type": "number"},
+						"width":   map[string]string{"type": "number"},
+						"height":  map[string]string{"type": "number"},
+						"summary": map[string]string{"type": "string"},
+					},
+					"required": []string{"x", "y", "width", "height"},
 				},
 			},
 			{
@@ -569,6 +641,27 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 			}
 		case "tool_use":
 			switch blk.Name {
+			case "inspect_region":
+				var insp struct {
+					X       float64 `json:"x"`
+					Y       float64 `json:"y"`
+					Width   float64 `json:"width"`
+					Height  float64 `json:"height"`
+					Summary string  `json:"summary"`
+				}
+				if err := json.Unmarshal(blk.Input, &insp); err != nil {
+					return PlanDecision{}, fmt.Errorf("classic anthropic: decode inspect_region: %w", err)
+				}
+				return jsonPlanWire{
+					Summary: insp.Summary,
+					Thought: thought,
+					InspectROI: &jsonInspectROIWire{
+						X:      insp.X,
+						Y:      insp.Y,
+						Width:  insp.Width,
+						Height: insp.Height,
+					},
+				}.toDecision()
 			case "finish_task":
 				var fin struct {
 					Summary string `json:"summary"`
@@ -669,10 +762,10 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 	userParts := []map[string]any{
 		{"type": "input_text", "text": buildUserPromptText(req)},
 	}
-	if p.sendImage && len(req.Observation.EncodedJPEG) > 0 && !req.Observation.SelfPolluted {
+	if imgBytes := selectPlannerImageJPEG(req); p.sendImage && len(imgBytes) > 0 {
 		userParts = append(userParts, map[string]any{
 			"type":      "input_image",
-			"image_url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(req.Observation.EncodedJPEG),
+			"image_url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(imgBytes),
 		})
 	}
 
@@ -686,8 +779,13 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 			"format": map[string]string{"type": "json_object"},
 		},
 		"input": []map[string]any{
-			{"role": "user", "content": userParts},
+			{"type": "message", "role": "user", "content": userParts},
 		},
+	}
+	if config.IsOfficialOpenAIEndpoint(p.endpoint) {
+		if key := config.StableAnonymousCacheKey("plan", req.TaskID); key != "" {
+			bodyObj["prompt_cache_key"] = key
+		}
 	}
 	rawReq, err := json.Marshal(bodyObj)
 	if err != nil {

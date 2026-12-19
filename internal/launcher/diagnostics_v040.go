@@ -16,6 +16,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/dsl"
 	"github.com/web-casa/divemakeup/internal/ipc"
 	"github.com/web-casa/divemakeup/internal/platform/observe"
+	"github.com/web-casa/divemakeup/internal/telemetry"
 )
 
 // DoctorCheck represents one structured health diagnostic with a 1-line actionable fix command.
@@ -53,14 +54,14 @@ func RunDoctorReport() DoctorReport {
 		rep.Checks = append(rep.Checks, DoctorCheck{
 			ID:         "sibling_binaries",
 			OK:         false,
-			Detail:     err.Error(),
+			Detail:     telemetry.RedactUserHomePath(err.Error()),
 			FixCommand: "make build-all # or reinstall the official Dive Makeup package",
 		})
 	} else {
 		rep.Checks = append(rep.Checks, DoctorCheck{
 			ID:     "sibling_binaries",
 			OK:     true,
-			Detail: "verified sibling binaries in " + bins.Dir,
+			Detail: "verified sibling binaries in " + telemetry.RedactUserHomePath(bins.Dir),
 		})
 	}
 
@@ -71,7 +72,7 @@ func RunDoctorReport() DoctorReport {
 		rep.Checks = append(rep.Checks, DoctorCheck{
 			ID:         "ipc_socket_path",
 			OK:         false,
-			Detail:     fmt.Sprintf("TMPDIR path %q exceeds 96B AF_UNIX ceiling: %v", os.TempDir(), err),
+			Detail:     fmt.Sprintf("TMPDIR path %q exceeds 96B AF_UNIX ceiling: %v", telemetry.RedactUserHomePath(os.TempDir()), telemetry.RedactUserHomePath(err.Error())),
 			FixCommand: "export TMPDIR=/tmp",
 		})
 	} else {

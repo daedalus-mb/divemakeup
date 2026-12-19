@@ -1,0 +1,40 @@
+name: Catalog & Download URL Verification
+
+on:
+  schedule:
+    # Weekly scheduled health check (Mondays 03:30 UTC) to catch upstream CDN/model drift early.
+    - cron: "30 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: catalog-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-catalog:
+    name: Offline Catalog Invariants & Live CDN Hop Probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.27.5
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: true
+
+      - name: Offline deterministic model catalog & local URL invariants
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: "0"
+        run: |
+          go test -v -count=1 -run 'TestCatalog|TestV052|TestV053|TestCurated|TestLocal' ./internal/config/...
+
+      - name: Live CDN reachability & redirect host allowlist probe
+        run: |
+          bash ./scripts/probe_local_downloads.sh

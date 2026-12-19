@@ -190,6 +190,22 @@ func isWindowCloseAction(act domain.Action) bool {
 	return containsAnyToken(hay, windowCloseTargets)
 }
 
+func isAppSwitcherAction(act domain.Action) bool {
+	if act.Kind != domain.ActionHotkey && act.Kind != domain.ActionPress {
+		return false
+	}
+	mods, primaries := domain.PolicyKeyParts(act.Keys, runtime.GOOS)
+	if len(primaries) == 0 {
+		return false
+	}
+	for _, pk := range primaries {
+		if pk == "tab" && (mods["cmd"] || mods["alt"]) {
+			return true
+		}
+	}
+	return false
+}
+
 // ClassifyActionFloor applies deterministic, non-bypassable floor checks across 8 languages,
 // foreground application context (terminal Enter/Paste=run, chat Enter=send), window-close/quit
 // hard floor (S29), unnamed clicks, password/sensitive targets, and session WebTaint.
@@ -216,6 +232,15 @@ func ClassifyActionFloor(act domain.Action, win domain.WindowIdentity, tier Appr
 	}
 
 	// 2. Foreground app context floor: Terminal Enter/Paste = run; Chat/Mail Enter = send.
+	if isAppSwitcherAction(act) {
+		v.HardFloor = true
+		v.NeedsHand = true
+		v.FloorCategory = "app_switcher"
+		v.EffectiveRisk = domain.RiskL3HighRisk
+		v.RequireApproval = true
+		v.Reason = "app_switcher_hotkey_floor"
+		return v
+	}
 	appLower := strings.ToLower(strings.TrimSpace(win.AppID + " " + win.Title))
 	isTerminal := isTerminalWindow(win)
 	isChatMail := containsAnyToken(appLower, chatAndMailApps)

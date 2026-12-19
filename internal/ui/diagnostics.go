@@ -19,6 +19,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/dsl"
 	"github.com/web-casa/divemakeup/internal/engine/tutor"
 	"github.com/web-casa/divemakeup/internal/platform/observe"
+	"github.com/web-casa/divemakeup/internal/telemetry"
 )
 
 // DoctorDisplayInfo reports sanitized display topology without capturing pixels.
@@ -62,7 +63,7 @@ func RunDoctor(ctx context.Context, configPath string) DoctorReport {
 		GoVersion:    runtime.Version(),
 		GOOS:         runtime.GOOS,
 		GOARCH:       runtime.GOARCH,
-		ConfigPath:   configPath,
+		ConfigPath:   telemetry.RedactUserHomePath(configPath),
 		SandboxCount: len(tutor.AllSandboxes()),
 		KeyEnvPresent: map[string]bool{
 			"QWENAI_DIVE_KEY": os.Getenv("QWENAI_DIVE_KEY") != "",
@@ -76,11 +77,11 @@ func RunDoctor(ctx context.Context, configPath string) DoctorReport {
 	if configPath != "" {
 		raw, err := os.ReadFile(configPath)
 		if err != nil {
-			rep.ConfigErr = err.Error()
+			rep.ConfigErr = telemetry.RedactUserHomePath(err.Error())
 		} else {
 			loaded, pErr := config.ParseStrictJSON(raw)
 			if pErr != nil {
-				rep.ConfigErr = pErr.Error()
+				rep.ConfigErr = telemetry.RedactUserHomePath(pErr.Error())
 			} else {
 				cfg = loaded
 			}
@@ -88,7 +89,7 @@ func RunDoctor(ctx context.Context, configPath string) DoctorReport {
 	}
 	if rep.ConfigErr == "" {
 		if err := cfg.Validate(); err != nil {
-			rep.ConfigErr = err.Error()
+			rep.ConfigErr = telemetry.RedactUserHomePath(err.Error())
 		} else {
 			rep.ConfigValid = true
 		}
@@ -106,7 +107,7 @@ func RunDoctor(ctx context.Context, configPath string) DoctorReport {
 	obs := observe.New(observe.Options{})
 	defer obs.Close()
 	if displays, err := obs.Displays(ctx); err != nil {
-		rep.DisplayErr = err.Error()
+		rep.DisplayErr = telemetry.RedactUserHomePath(err.Error())
 	} else {
 		rep.DisplayCount = len(displays)
 		for _, d := range displays {

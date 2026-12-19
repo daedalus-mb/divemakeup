@@ -45,6 +45,15 @@ type OverlayManager struct {
 	authorizedIDs   map[string]struct{}
 	reduceMotion    bool
 	bindings        map[string]*displayBinding
+	onBatchApplied  func(displayID string, inset domain.Point, cmds []dsl.AnnotationCommand)
+}
+
+// SetOnBatchApplied registers an optional visual notification hook invoked lock-free after
+// ApplyBatch commits annotations on a display (e.g. LiveBar visual anti-occlusion dodge; v0.5.3).
+func (m *OverlayManager) SetOnBatchApplied(fn func(displayID string, inset domain.Point, cmds []dsl.AnnotationCommand)) {
+	m.mu.Lock()
+	m.onBatchApplied = fn
+	m.mu.Unlock()
 }
 
 func (m *OverlayManager) isDisplaySharingLocked(displayID string) bool {
@@ -350,6 +359,25 @@ func (m *OverlayManager) ApplyBatch(epoch, expectedDisplayRev, expectedTargetRev
 		return stageErr
 	}
 
+	type appliedNotice struct {
+		displayID string
+		inset     domain.Point
+		cmds      []dsl.AnnotationCommand
+	}
+	notices := make([]appliedNotice, 0, len(displayIDs))
+	onApplied := m.onBatchApplied
+	if onApplied != nil {
+		for _, id := range displayIDs {
+			if b, ok := m.bindings[id]; ok {
+				notices = append(notices, appliedNotice{
+					displayID: id,
+					inset:     b.geom.OverlayInset,
+					cmds:      append([]dsl.AnnotationCommand(nil), perDisplay[id]...),
+				})
+			}
+		}
+	}
+
 	for i, st := range lockedStores {
 		st.commitStagedLocked(stagedStates[i])
 		st.mu.Unlock()
@@ -358,6 +386,11 @@ func (m *OverlayManager) ApplyBatch(epoch, expectedDisplayRev, expectedTargetRev
 
 	for _, st := range lockedStores {
 		st.notifySubscribers()
+	}
+	if onApplied != nil {
+		for _, n := range notices {
+			onApplied(n.displayID, n.inset, n.cmds)
+		}
 	}
 	return nil
 }

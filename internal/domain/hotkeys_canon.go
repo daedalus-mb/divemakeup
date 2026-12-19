@@ -68,9 +68,31 @@ func CanonicalizeActionKeys(keys []string, goos string) []string {
 	if strings.TrimSpace(goos) == "" {
 		goos = runtime.GOOS
 	}
+	isDarwin := strings.EqualFold(strings.TrimSpace(goos), "darwin")
 	primaryMod := "ctrl"
-	if strings.EqualFold(strings.TrimSpace(goos), "darwin") {
+	if isDarwin {
 		primaryMod = "cmd"
+	}
+
+	// macOS Tab-cycling rule (v0.5.3): "primary+tab" / "primary+shift+tab" means in-app tab
+	// cycling (Ctrl+Tab on macOS), NEVER macOS App Switcher (Cmd+Tab). Explicit "cmd+tab" is
+	// preserved verbatim so policy can classify/approve app switching separately.
+	hasTabPrimary := false
+	if isDarwin {
+		for _, raw := range keys {
+			for _, tok := range strings.Split(raw, "+") {
+				t := strings.ToLower(strings.TrimSpace(tok))
+				if alias, ok := canonicalKeyAliases[t]; ok {
+					t = alias
+				}
+				if t == "tab" {
+					hasTabPrimary = true
+				}
+			}
+		}
+	}
+	if isDarwin && hasTabPrimary {
+		primaryMod = "ctrl"
 	}
 
 	type modItem struct {

@@ -43,6 +43,7 @@ type OpenAICompatTurnJudgeOptions struct {
 	Policy                  config.SessionPolicy
 	Secrets                 config.SecretReader
 	Budget                  *control.SessionBudget
+	LocalLLM                config.LocalLLMConfig
 	SupportsDisableThinking bool
 	IsFresh                 TurnFreshnessFunc
 	HTTPClient              *http.Client
@@ -65,6 +66,7 @@ type OpenAICompatTurnJudge struct {
 	endpoint                string
 	model                   string
 	secrets                 config.SecretReader
+	localLLM                config.LocalLLMConfig
 	budget                  *control.SessionBudget
 	supportsDisableThinking bool
 	isFresh                 TurnFreshnessFunc
@@ -113,6 +115,7 @@ func NewOpenAICompatTurnJudge(opts OpenAICompatTurnJudgeOptions) (*OpenAICompatT
 		endpoint:                normalizeTurnJudgeEndpoint(cleanEP),
 		model:                   model,
 		secrets:                 opts.Secrets,
+		localLLM:                opts.LocalLLM,
 		budget:                  opts.Budget,
 		supportsDisableThinking: opts.SupportsDisableThinking,
 		isFresh:                 opts.IsFresh,
@@ -199,10 +202,11 @@ func (j *OpenAICompatTurnJudge) Evaluate(ctx context.Context, tc TurnContext) Tu
 //     frozen primary Custom endpoint; official cloud keys NEVER cross to custom origins.
 func (j *OpenAICompatTurnJudge) resolveScopedCredential() ([]byte, error) {
 	if config.IsLoopbackEndpoint(j.endpoint) {
-		if tok, ok := config.ResolveManagedLocalTokenForURL(j.endpoint); ok {
-			return tok, nil
+		var getFn func(config.SecretKey) ([]byte, error)
+		if j.secrets != nil {
+			getFn = j.secrets.Get
 		}
-		return nil, nil
+		return config.ResolveLocalTokenForURL(j.localLLM, "", j.endpoint, getFn)
 	}
 	if j.secrets == nil {
 		return nil, config.ErrSecretNotFound

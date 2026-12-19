@@ -207,40 +207,44 @@ const (
 	DoubaoSeedRealtimePath     = "/api/v3/realtime"
 	EndpointDoubaoSeedRealtime = "wss://openspeech.bytedance.com" + DoubaoSeedRealtimePath
 
-	DefaultQwenModel               = "qwen3.8-omni-flash-realtime"
-	DefaultGeminiModel             = "gemini-4-live"
-	DefaultOpenAIModel             = "gpt-realtime-2.1"
-	DefaultDoubaoModel             = "1.3.0.0" // Official Volcengine Doubao-Seed-Realtime-1.0 session.model ID.
-	DefaultDoubaoVoice             = "zh_female_vv_jupiter_bigtts"
-	DefaultCustomProtocol          = CustomProtocolOpenAI
-	DefaultCustomBaseURL           = "https://api.openai.com/v1"
-	DefaultCustomModel             = "gpt-6.2-sol"
-	DefaultDecisionGeminiModel     = "gemini-decision-2"
-	DefaultDecisionClefModel       = "@cf/cloudflare/clef-flash"
-	DefaultDecisionStructuredURL   = "https://api.deepseek.com/v1"
-	DefaultDecisionStructuredModel = "deepseek-flash"
-	DefaultDecisionOpenAIURL       = "https://api.openai.com/v1"
-	DefaultDecisionOpenAIModel     = "gpt-6-luna"
-	DefaultDecisionJevURL          = "https://openrouter.ai/api/v1"
-	DefaultDecisionJevModel        = "typesafe/jev"
-	DefaultGroundingBaseURL        = "http://127.0.0.1:11434/v1"
-	DefaultGroundingModel          = "qwen3-vl:4b"
-	DefaultSTTBaseURL              = "http://127.0.0.1:8178/v1"
-	DefaultSTTModel                = "whisper-1"
-	DefaultTTSBaseURL              = "https://api.openai.com/v1"
-	DefaultTTSModel                = "gpt-4o-mini-tts"
-	DefaultTTSVoice                = "alloy"
-	DefaultPlannerProtocol         = CustomProtocolOpenAI
-	DefaultPlannerBaseURL          = "https://api.deepseek.com/v1"
-	DefaultPlannerModel            = "deepseek-flash"
-	DefaultServerVADSilenceMS      = 320
-	DefaultSpeculativePrestartMS   = 120
-	DefaultPreRollMillis           = 400
-	MaxPreRollMillis               = 2000
-	DefaultIdleSleepSeconds        = 60
-	MaxIdleSleepSeconds            = 3600
-	DefaultIdleTimeoutMinutes      = 10
-	MaxIdleTimeoutMinutes          = 240
+	DefaultQwenModel                   = "qwen3.8-omni-flash-realtime"
+	DefaultGeminiModel                 = "gemini-4-live"
+	DefaultOpenAIModel                 = "gpt-realtime-2.1"
+	DefaultDoubaoModel                 = "1.3.0.0" // Official Volcengine Doubao-Seed-Realtime-1.0 session.model ID.
+	DefaultDoubaoVoice                 = "zh_female_vv_jupiter_bigtts"
+	DefaultCustomProtocol              = CustomProtocolOpenAI
+	DefaultCustomBaseURL               = "https://api.openai.com/v1"
+	DefaultCustomModel                 = "gpt-6.2-sol"
+	DefaultDecisionGeminiModel         = "gemini-decision-2"
+	DefaultDecisionClefModel           = "@cf/cloudflare/clef-flash"
+	DefaultDecisionStructuredURL       = "https://api.deepseek.com/v1"
+	DefaultDecisionStructuredModel     = "deepseek-flash"
+	DefaultDecisionOpenAIURL           = "https://api.openai.com/v1"
+	DefaultDecisionOpenAIModel         = "gpt-6-luna"
+	DefaultDecisionJevURL              = "https://openrouter.ai/api/v1"
+	DefaultDecisionJevModel            = "typesafe/jev"
+	DefaultGroundingBaseURL            = "http://127.0.0.1:11434/v1"
+	DefaultGroundingModel              = "qwen3-vl:4b"
+	DefaultSTTBaseURL                  = "http://127.0.0.1:8178/v1"
+	DefaultSTTModel                    = "whisper-1"
+	DefaultTTSBaseURL                  = "https://api.openai.com/v1"
+	DefaultTTSModel                    = "gpt-4o-mini-tts"
+	DefaultTTSVoice                    = "alloy"
+	DefaultPlannerProtocol             = CustomProtocolOpenAI
+	DefaultPlannerBaseURL              = "https://api.deepseek.com/v1"
+	DefaultPlannerModel                = "deepseek-flash"
+	DefaultPlannerMaxImagesPerTask     = 6
+	MaxPlannerImagesPerTaskCeiling     = 32
+	DefaultPlannerMaxImageBytesPerTask = 2 * 1024 * 1024
+	MaxPlannerImageBytesCeiling        = 16 * 1024 * 1024
+	DefaultServerVADSilenceMS          = 320
+	DefaultSpeculativePrestartMS       = 120
+	DefaultPreRollMillis               = 400
+	MaxPreRollMillis                   = 2000
+	DefaultIdleSleepSeconds            = 60
+	MaxIdleSleepSeconds                = 3600
+	DefaultIdleTimeoutMinutes          = 10
+	MaxIdleTimeoutMinutes              = 240
 )
 
 // ShareConfig controls display sharing defaults. Zero-value ShareMode fails closed.
@@ -441,20 +445,21 @@ type GroundingConfig struct {
 // SpeechConfig configures standalone STT/TTS HTTP adapters (unlocking voice interaction for
 // DeepSeek/Claude/OpenRouter/Ollama) plus Realtime output modality, voice, and VAD tuning.
 type SpeechConfig struct {
-	STTEnabled          bool              `json:"stt_enabled,omitempty"`
-	STTProvider         SpeechSTTProvider `json:"stt_provider,omitempty"`
-	STTBaseURL          string            `json:"stt_base_url,omitempty"`
-	STTModel            string            `json:"stt_model,omitempty"`
-	SpeculativePrestart int               `json:"speculative_prestart_ms,omitempty"`
-	TTSEnabled          bool              `json:"tts_enabled,omitempty"`
-	TTSProvider         SpeechTTSProvider `json:"tts_provider,omitempty"`
-	TTSBaseURL          string            `json:"tts_base_url,omitempty"`
-	TTSModel            string            `json:"tts_model,omitempty"`
-	TTSVoice            string            `json:"tts_voice,omitempty"`
-	TTSSpeed            float64           `json:"tts_speed,omitempty"`
-	RealtimeTextOnly    bool              `json:"realtime_text_only,omitempty"`
-	RealtimeVoice       string            `json:"realtime_voice,omitempty"`
-	ServerVADSilenceMS  int               `json:"server_vad_silence_ms,omitempty"`
+	STTEnabled            bool              `json:"stt_enabled,omitempty"`
+	STTProvider           SpeechSTTProvider `json:"stt_provider,omitempty"`
+	STTBaseURL            string            `json:"stt_base_url,omitempty"`
+	STTModel              string            `json:"stt_model,omitempty"`
+	SpeculativePrestart   int               `json:"speculative_prestart_ms,omitempty"`
+	TTSEnabled            bool              `json:"tts_enabled,omitempty"`
+	TTSProvider           SpeechTTSProvider `json:"tts_provider,omitempty"`
+	TTSBaseURL            string            `json:"tts_base_url,omitempty"`
+	TTSModel              string            `json:"tts_model,omitempty"`
+	TTSVoice              string            `json:"tts_voice,omitempty"`
+	TTSSpeed              float64           `json:"tts_speed,omitempty"`
+	RealtimeTextOnly      bool              `json:"realtime_text_only,omitempty"`
+	RealtimeVoice         string            `json:"realtime_voice,omitempty"`
+	ServerVADSilenceMS    int               `json:"server_vad_silence_ms,omitempty"`
+	ConfirmShortUtterance bool              `json:"confirm_short_utterance,omitempty"`
 }
 
 // FallbackConfig configures automatic transient retry / downgrade behavior on 429 or timeout.
@@ -468,13 +473,38 @@ type FallbackConfig struct {
 // e.g. DeepSeek, Claude, GPT, OpenRouter, local Ollama, or ADR-0006 CLI subscription bridge)
 // for complex multi-step tasks and controlled execution.
 type PlannerConfig struct {
-	Enabled         bool           `json:"enabled,omitempty"`
-	Protocol        CustomProtocol `json:"protocol,omitempty"`
-	BaseURL         string         `json:"base_url,omitempty"`
-	Model           string         `json:"model,omitempty"`
-	DisableThinking bool           `json:"disable_thinking,omitempty"`
-	ReasoningEffort string         `json:"reasoning_effort,omitempty"`
-	CLIBridge       CLIBridgeKind  `json:"cli_bridge,omitempty"`
+	Enabled              bool           `json:"enabled,omitempty"`
+	Protocol             CustomProtocol `json:"protocol,omitempty"`
+	BaseURL              string         `json:"base_url,omitempty"`
+	Model                string         `json:"model,omitempty"`
+	DisableThinking      bool           `json:"disable_thinking,omitempty"`
+	ReasoningEffort      string         `json:"reasoning_effort,omitempty"`
+	CLIBridge            CLIBridgeKind  `json:"cli_bridge,omitempty"`
+	SendImage            bool           `json:"send_image,omitempty"`
+	MaxImagesPerTask     int            `json:"max_images_per_task,omitempty"`
+	MaxImageBytesPerTask int64          `json:"max_image_bytes_per_task,omitempty"`
+}
+
+// EffectiveMaxImagesPerTask returns the bounded per-task screenshot upload cap when Planner.SendImage is enabled.
+func (p PlannerConfig) EffectiveMaxImagesPerTask() int {
+	if p.MaxImagesPerTask <= 0 {
+		return DefaultPlannerMaxImagesPerTask
+	}
+	if p.MaxImagesPerTask > MaxPlannerImagesPerTaskCeiling {
+		return MaxPlannerImagesPerTaskCeiling
+	}
+	return p.MaxImagesPerTask
+}
+
+// EffectiveMaxImageBytesPerTask returns the bounded per-task total JPEG byte ceiling when Planner.SendImage is enabled.
+func (p PlannerConfig) EffectiveMaxImageBytesPerTask() int64 {
+	if p.MaxImageBytesPerTask <= 0 {
+		return DefaultPlannerMaxImageBytesPerTask
+	}
+	if p.MaxImageBytesPerTask > MaxPlannerImageBytesCeiling {
+		return MaxPlannerImageBytesCeiling
+	}
+	return p.MaxImageBytesPerTask
 }
 
 // Config is the persisted, secret-free Dive Makeup application configuration (Schema v1).

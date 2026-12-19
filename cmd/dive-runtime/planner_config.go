@@ -88,12 +88,22 @@ func resolveClassicPlannerSettings(opts classicPlannerResolveOpts) (resolvedClas
 		return nil
 	}
 
+	secretGetFn := func(k config.SecretKey) ([]byte, error) {
+		if opts.Secrets == nil {
+			return nil, config.ErrSecretNotFound
+		}
+		return opts.Secrets.Get(k)
+	}
+
 	readKeyWithFallback := func(slot config.SecretKey, endpoint string) ([]byte, error) {
 		if k := envKey(); len(k) > 0 {
 			return k, nil
 		}
-		if localTok, ok := config.ResolveManagedLocalTokenForURL(endpoint); ok {
-			return localTok, nil
+		// Strict loopback isolation (v0.5.3): loopback targets may ONLY use the port-bound
+		// managed llama-server token or an explicitly matched isolated local token slot (Lemonade/oMLX).
+		// NEVER fall through to saved cloud Keychain slots for any loopback endpoint.
+		if config.IsLoopbackEndpoint(endpoint) {
+			return config.ResolveLocalTokenForURL(cfg.LocalLLM, "", endpoint, secretGetFn)
 		}
 		if opts.Secrets != nil {
 			k, _, err := config.ResolveSecretWithFallback(
@@ -107,9 +117,6 @@ func resolveClassicPlannerSettings(opts classicPlannerResolveOpts) (resolvedClas
 			if err != nil && !config.IsSecretMissing(err) && !errors.Is(err, config.ErrSecretStoreUnsupported) {
 				return nil, err
 			}
-		}
-		if config.IsLoopbackEndpoint(endpoint) {
-			return nil, nil
 		}
 		return nil, fmt.Errorf("classic planner: API key missing for remote endpoint (set %s in Keychain or pass -classic-api-key-env)", slot)
 	}
@@ -198,6 +205,10 @@ func resolveClassicPlannerSettings(opts classicPlannerResolveOpts) (resolvedClas
 // buildRuntimeDecisionRouter builds a live L0/L1 decision.Router from persisted config.Decision and secrets
 // for cmd/dive-runtime (Astra R04 & R05). Falls back cleanly to L0 local heuristics if credentials are absent.
 func buildRuntimeDecisionRouter(cfg config.DecisionConfig, secrets config.SecretReader) decision.Engine {
+	return buildRuntimeDecisionRouterWithLocal(cfg, config.LocalLLMConfig{}, secrets)
+}
+
+func buildRuntimeDecisionRouterWithLocal(cfg config.DecisionConfig, localCfg config.LocalLLMConfig, secrets config.SecretReader) decision.Engine {
 	localFallback := decision.NewRouter(decision.RouterOptions{
 		Strategy: decision.StrategyLocalFirst,
 		Cache:    decision.NewCache(256, 5*time.Second, nil),
@@ -257,19 +268,17 @@ func buildRuntimeDecisionRouter(cfg config.DecisionConfig, secrets config.Secret
 			Endpoint: ep,
 			Model:    cfg.ActiveModel(),
 			Secret: func() ([]byte, error) {
-				if tok, ok := config.ResolveManagedLocalTokenForURL(ep); ok {
-					return tok, nil
+				if config.IsLoopbackEndpoint(ep) {
+					var getFn func(config.SecretKey) ([]byte, error)
+					if secrets != nil {
+						getFn = secrets.Get
+					}
+					return config.ResolveLocalTokenForURL(localCfg, "", ep, getFn)
 				}
 				if secrets == nil {
-					if config.IsLoopbackEndpoint(ep) {
-						return nil, nil
-					}
 					return nil, config.ErrSecretStoreUnsupported
 				}
 				k, _, err := config.ResolveSecretWithFallback(secrets, config.SecretKeyDecisionCustomAPIKey, fb)
-				if err != nil && config.IsSecretMissing(err) && config.IsLoopbackEndpoint(ep) {
-					return nil, nil
-				}
 				return k, err
 			},
 		})
@@ -290,19 +299,17 @@ func buildRuntimeDecisionRouter(cfg config.DecisionConfig, secrets config.Secret
 			Model:       cfg.ActiveModel(),
 			SupportsImg: true,
 			SecretFunc: func() ([]byte, error) {
-				if tok, ok := config.ResolveManagedLocalTokenForURL(ep); ok {
-					return tok, nil
+				if config.IsLoopbackEndpoint(ep) {
+					var getFn func(config.SecretKey) ([]byte, error)
+					if secrets != nil {
+						getFn = secrets.Get
+					}
+					return config.ResolveLocalTokenForURL(localCfg, "", ep, getFn)
 				}
 				if secrets == nil {
-					if config.IsLoopbackEndpoint(ep) {
-						return nil, nil
-					}
 					return nil, config.ErrSecretStoreUnsupported
 				}
 				k, _, err := config.ResolveSecretWithFallback(secrets, config.SecretKeyDecisionOpenAIAPIKey, fb)
-				if err != nil && config.IsSecretMissing(err) && config.IsLoopbackEndpoint(ep) {
-					return nil, nil
-				}
 				return k, err
 			},
 		})
@@ -323,19 +330,17 @@ func buildRuntimeDecisionRouter(cfg config.DecisionConfig, secrets config.Secret
 			Model:       cfg.ActiveModel(),
 			SupportsImg: false,
 			SecretFunc: func() ([]byte, error) {
-				if tok, ok := config.ResolveManagedLocalTokenForURL(ep); ok {
-					return tok, nil
+				if config.IsLoopbackEndpoint(ep) {
+					var getFn func(config.SecretKey) ([]byte, error)
+					if secrets != nil {
+						getFn = secrets.Get
+					}
+					return config.ResolveLocalTokenForURL(localCfg, "", ep, getFn)
 				}
 				if secrets == nil {
-					if config.IsLoopbackEndpoint(ep) {
-						return nil, nil
-					}
 					return nil, config.ErrSecretStoreUnsupported
 				}
 				k, _, err := config.ResolveSecretWithFallback(secrets, config.SecretKeyDecisionJevAPIKey, fb)
-				if err != nil && config.IsSecretMissing(err) && config.IsLoopbackEndpoint(ep) {
-					return nil, nil
-				}
 				return k, err
 			},
 		})
@@ -351,9 +356,13 @@ func buildRuntimeDecisionRouter(cfg config.DecisionConfig, secrets config.Secret
 
 // buildRuntimeVLMGrounder constructs an OpenAI-compatible L2 VLMResolver from persisted
 // config.Grounding and OS Keychain credentials (SecretKeyGroundingAPIKey with verified official
-// vendor fallback or port-bound managed local llama-server token). Returns nil when Grounding
-// is disabled or explicitly set to ax_only (zero screenshot uploads).
+// vendor fallback or isolated loopback token). Returns nil when Grounding is disabled or
+// explicitly set to ax_only (zero screenshot uploads).
 func buildRuntimeVLMGrounder(cfg config.GroundingConfig, secrets config.SecretReader) grounding.VLMResolver {
+	return buildRuntimeVLMGrounderWithLocal(cfg, config.LocalLLMConfig{}, secrets)
+}
+
+func buildRuntimeVLMGrounderWithLocal(cfg config.GroundingConfig, localCfg config.LocalLLMConfig, secrets config.SecretReader) grounding.VLMResolver {
 	if !cfg.Enabled || cfg.EffectiveMode() == config.GroundingModeAXOnly {
 		return nil
 	}
@@ -365,25 +374,31 @@ func buildRuntimeVLMGrounder(cfg config.GroundingConfig, secrets config.SecretRe
 	if model == "" {
 		model = config.DefaultGroundingModel
 	}
-	ep := normalizeClassicEndpoint(baseURL, config.CustomProtocolOpenAI)
+	proto := cfg.Protocol
+	if proto == "" {
+		proto = config.CustomProtocolOpenAI
+	}
+	if proto != config.CustomProtocolOpenAI && proto != config.CustomProtocolOpenAIResponses {
+		return nil
+	}
+	ep := normalizeClassicEndpoint(baseURL, proto)
 	fb := config.FallbackSecretKeyForGrounding(cfg)
 	res, err := grounding.NewOpenAICompatVLMResolver(grounding.OpenAICompatVLMOptions{
 		Endpoint: ep,
+		Protocol: proto,
 		Model:    model,
 		Secret: func() ([]byte, error) {
-			if tok, ok := config.ResolveManagedLocalTokenForURL(ep); ok {
-				return tok, nil
+			if config.IsLoopbackEndpoint(ep) {
+				var getFn func(config.SecretKey) ([]byte, error)
+				if secrets != nil {
+					getFn = secrets.Get
+				}
+				return config.ResolveLocalTokenForURL(localCfg, "", ep, getFn)
 			}
 			if secrets == nil {
-				if config.IsLoopbackEndpoint(ep) {
-					return nil, nil
-				}
 				return nil, config.ErrSecretStoreUnsupported
 			}
 			k, _, err := config.ResolveSecretWithFallback(secrets, config.SecretKeyGroundingAPIKey, fb)
-			if err != nil && config.IsSecretMissing(err) && config.IsLoopbackEndpoint(ep) {
-				return nil, nil
-			}
 			return k, err
 		},
 	})
@@ -391,6 +406,19 @@ func buildRuntimeVLMGrounder(cfg config.GroundingConfig, secrets config.SecretRe
 		return nil
 	}
 	return res
+}
+
+// shouldSendPlannerImages enforces strict origin binding for opt-in Classic Planner screenshot
+// uploads (v0.5.3 / Codex P1-9, Pi Shard A P2-4): never upload in ax_only mode and never inherit
+// SendImage=true when a CLI override points to a different host than the persisted Planner.BaseURL.
+func shouldSendPlannerImages(persistedCfg config.Config, resolved resolvedClassicPlanner, groundingMode string) bool {
+	if !persistedCfg.Planner.SendImage || groundingMode == string(config.GroundingModeAXOnly) {
+		return false
+	}
+	if resolved.Source == "config.planner" {
+		return true
+	}
+	return persistedCfg.Planner.Enabled && sameOriginHost(resolved.Endpoint, persistedCfg.Planner.BaseURL)
 }
 
 func sameOriginHost(a, b string) bool {

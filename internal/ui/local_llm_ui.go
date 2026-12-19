@@ -15,26 +15,87 @@ import (
 )
 
 // LocalLLMSnapshot represents the live status of Dive Makeup's embedded managed llama-server
-// runtime plus discovered external local engines (Ollama / LM Studio).
+// runtime plus discovered external local engines (Ollama / LM Studio / Lemonade / oMLX).
 type LocalLLMSnapshot struct {
-	PackageFlavor     string            `json:"package_flavor"` // "thin" or "bundled"
-	RuntimeInstalled  bool              `json:"runtime_installed"`
-	Running           bool              `json:"running"`
-	LoopbackBaseURL   string            `json:"loopback_base_url"`
-	LoadedModelID     string            `json:"loaded_model_id"`
-	ServedAlias       string            `json:"served_alias"`
-	AcceleratorLabel  string            `json:"accelerator_label"`
-	DownloadedModels  []string          `json:"downloaded_models"`
-	DownloadingID     string            `json:"downloading_id"`
-	DownloadPercent   int               `json:"download_percent"`
-	DownloadStatus    string            `json:"download_status"`
-	OllamaReachable   bool              `json:"ollama_reachable"`
-	OllamaModels      []string          `json:"ollama_models"`
-	LMStudioReachable bool              `json:"lmstudio_reachable"`
-	LMStudioModels    []string          `json:"lmstudio_models"`
-	ErrorText         string            `json:"error_text"`
-	LauncherConnected bool              `json:"launcher_connected"`
-	ModelPaths        map[string]string `json:"model_paths,omitempty"`
+	PackageFlavor        string            `json:"package_flavor"` // "thin" or "bundled"
+	RuntimeInstalled     bool              `json:"runtime_installed"`
+	Running              bool              `json:"running"`
+	LoopbackBaseURL      string            `json:"loopback_base_url"`
+	LoadedModelID        string            `json:"loaded_model_id"`
+	ServedAlias          string            `json:"served_alias"`
+	AcceleratorLabel     string            `json:"accelerator_label"`
+	DownloadedModels     []string          `json:"downloaded_models"`
+	DownloadingID        string            `json:"downloading_id"`
+	DownloadPercent      int               `json:"download_percent"`
+	DownloadStatus       string            `json:"download_status"`
+	OllamaReachable      bool              `json:"ollama_reachable"`
+	OllamaModels         []string          `json:"ollama_models"`
+	LMStudioReachable    bool              `json:"lmstudio_reachable"`
+	LMStudioModels       []string          `json:"lmstudio_models"`
+	LemonadeReachable    bool              `json:"lemonade_reachable"`
+	LemonadeAuthRequired bool              `json:"lemonade_auth_required"`
+	LemonadeBaseURL      string            `json:"lemonade_base_url,omitempty"`
+	LemonadeModels       []string          `json:"lemonade_models"`
+	OMLXReachable        bool              `json:"omlx_reachable"`
+	OMLXAuthRequired     bool              `json:"omlx_auth_required"`
+	OMLXModels           []string          `json:"omlx_models"`
+	ErrorText            string            `json:"error_text"`
+	LauncherConnected    bool              `json:"launcher_connected"`
+	ModelPaths           map[string]string `json:"model_paths,omitempty"`
+}
+
+// PreserveExternalProbes copies external local-engine discovery fields from prev into dst.
+func PreserveExternalProbes(dst *LocalLLMSnapshot, prev LocalLLMSnapshot) {
+	if dst == nil {
+		return
+	}
+	dst.OllamaReachable = prev.OllamaReachable
+	dst.OllamaModels = prev.OllamaModels
+	dst.LMStudioReachable = prev.LMStudioReachable
+	dst.LMStudioModels = prev.LMStudioModels
+	dst.LemonadeReachable = prev.LemonadeReachable
+	dst.LemonadeAuthRequired = prev.LemonadeAuthRequired
+	dst.LemonadeBaseURL = prev.LemonadeBaseURL
+	dst.LemonadeModels = prev.LemonadeModels
+	dst.OMLXReachable = prev.OMLXReachable
+	dst.OMLXAuthRequired = prev.OMLXAuthRequired
+	dst.OMLXModels = prev.OMLXModels
+}
+
+// ExternalLocalProbeResult aggregates concurrent loopback discovery across Ollama, LM Studio,
+// AMD Lemonade Server (:13305 /v1 or /api/v1), and Apple Silicon oMLX (:8000 /v1).
+type ExternalLocalProbeResult struct {
+	OllamaReachable      bool
+	OllamaModels         []string
+	LMStudioReachable    bool
+	LMStudioModels       []string
+	LemonadeReachable    bool
+	LemonadeAuthRequired bool
+	LemonadeBaseURL      string
+	LemonadeModels       []string
+	OMLXReachable        bool
+	OMLXAuthRequired     bool
+	OMLXModels           []string
+}
+
+// ApplyExternalProbes writes a fresh external discovery result into dst.
+func ApplyExternalProbes(dst *LocalLLMSnapshot, res ExternalLocalProbeResult) {
+	if dst == nil {
+		return
+	}
+	dst.OllamaReachable = res.OllamaReachable
+	dst.OllamaModels = res.OllamaModels
+	dst.LMStudioReachable = res.LMStudioReachable
+	dst.LMStudioModels = res.LMStudioModels
+	dst.LemonadeReachable = res.LemonadeReachable
+	dst.LemonadeAuthRequired = res.LemonadeAuthRequired
+	if strings.TrimSpace(res.LemonadeBaseURL) != "" {
+		dst.LemonadeBaseURL = strings.TrimSpace(res.LemonadeBaseURL)
+	}
+	dst.LemonadeModels = res.LemonadeModels
+	dst.OMLXReachable = res.OMLXReachable
+	dst.OMLXAuthRequired = res.OMLXAuthRequired
+	dst.OMLXModels = res.OMLXModels
 }
 
 // LocalLLMUISection holds reactive signals and callbacks for the Control Center -> Local Engine view.
@@ -44,6 +105,9 @@ type LocalLLMUISection struct {
 	ActiveModelID    *ui.Signal[string]
 	OllamaModel      *ui.Signal[string]
 	LMStudioModel    *ui.Signal[string]
+	LemonadeModel    *ui.Signal[string]
+	LemonadeBaseURL  *ui.Signal[string]
+	OMLXModel        *ui.Signal[string]
 	CustomGGUFPath   *ui.Signal[string]
 	CustomMMProjPath *ui.Signal[string]
 	ShowAdvanced     *ui.Signal[bool]
@@ -62,6 +126,7 @@ type LocalLLMUISection struct {
 	OnCancelDownload func(ctx context.Context) (LocalLLMSnapshot, error)
 	OnStartEngine    func(ctx context.Context, modelID string, customGGUF, customMMProj string, accel config.LocalAccelerator, port, contextSize int) (LocalLLMSnapshot, error)
 	OnStopEngine     func(ctx context.Context) (LocalLLMSnapshot, error)
+	OnReadLocalToken func(slot config.SecretKey) ([]byte, error)
 
 	// snapGen enforces strictly monotonic last-writer-wins snapshot ordering across concurrent probes
 	// (openControlCenter vs manual Refresh vs live download poller; ZCode P1-2).
@@ -75,6 +140,7 @@ func NewLocalLLMUISection(cfg config.Config) *LocalLLMUISection {
 	initSnap := &LocalLLMSnapshot{
 		PackageFlavor:   "thin",
 		LoopbackBaseURL: cfg.LocalLLM.LoopbackBaseURL(),
+		LemonadeBaseURL: cfg.LocalLLM.EffectiveLemonadeBaseURL(),
 	}
 	hasCustomPaths := strings.TrimSpace(cfg.LocalLLM.CustomGGUFPath) != "" || strings.TrimSpace(cfg.LocalLLM.CustomMMProjPath) != ""
 	return &LocalLLMUISection{
@@ -83,6 +149,9 @@ func NewLocalLLMUISection(cfg config.Config) *LocalLLMUISection {
 		ActiveModelID:    ui.NewSignal(cfg.LocalLLM.EffectiveModelID()),
 		OllamaModel:      ui.NewSignal(strings.TrimSpace(cfg.LocalLLM.OllamaModel)),
 		LMStudioModel:    ui.NewSignal(strings.TrimSpace(cfg.LocalLLM.LMStudioModel)),
+		LemonadeModel:    ui.NewSignal(strings.TrimSpace(cfg.LocalLLM.LemonadeModel)),
+		LemonadeBaseURL:  ui.NewSignal(cfg.LocalLLM.EffectiveLemonadeBaseURL()),
+		OMLXModel:        ui.NewSignal(strings.TrimSpace(cfg.LocalLLM.OMLXModel)),
 		CustomGGUFPath:   ui.NewSignal(strings.TrimSpace(cfg.LocalLLM.CustomGGUFPath)),
 		CustomMMProjPath: ui.NewSignal(strings.TrimSpace(cfg.LocalLLM.CustomMMProjPath)),
 		ShowAdvanced:     ui.NewSignal(hasCustomPaths),
@@ -102,6 +171,8 @@ func (sec *LocalLLMUISection) SyncFromConfig(cfg config.Config) {
 	if sec == nil {
 		return
 	}
+	// Advance snapGen so any in-flight probe started before this config sync cannot overwrite LemonadeBaseURL or Snapshot (Pi B P2-4).
+	sec.snapGen.Add(1)
 	sec.Enabled.Set(cfg.LocalLLM.Enabled)
 	sec.RuntimeMode.Set(string(cfg.LocalLLM.EffectiveRuntimeMode()))
 	sec.ActiveModelID.Set(cfg.LocalLLM.EffectiveModelID())
@@ -110,6 +181,15 @@ func (sec *LocalLLMUISection) SyncFromConfig(cfg config.Config) {
 	}
 	if sec.LMStudioModel != nil {
 		sec.LMStudioModel.Set(strings.TrimSpace(cfg.LocalLLM.LMStudioModel))
+	}
+	if sec.LemonadeModel != nil {
+		sec.LemonadeModel.Set(strings.TrimSpace(cfg.LocalLLM.LemonadeModel))
+	}
+	if sec.LemonadeBaseURL != nil {
+		sec.LemonadeBaseURL.Set(cfg.LocalLLM.EffectiveLemonadeBaseURL())
+	}
+	if sec.OMLXModel != nil {
+		sec.OMLXModel.Set(strings.TrimSpace(cfg.LocalLLM.OMLXModel))
 	}
 	sec.CustomGGUFPath.Set(strings.TrimSpace(cfg.LocalLLM.CustomGGUFPath))
 	sec.CustomMMProjPath.Set(strings.TrimSpace(cfg.LocalLLM.CustomMMProjPath))
@@ -136,6 +216,15 @@ func (sec *LocalLLMUISection) ApplyToConfig(cfg *config.Config) {
 	if sec.LMStudioModel != nil {
 		cfg.LocalLLM.LMStudioModel = strings.TrimSpace(sec.LMStudioModel.Get())
 	}
+	if sec.LemonadeModel != nil {
+		cfg.LocalLLM.LemonadeModel = strings.TrimSpace(sec.LemonadeModel.Get())
+	}
+	if sec.LemonadeBaseURL != nil {
+		cfg.LocalLLM.LemonadeBaseURL = strings.TrimSpace(sec.LemonadeBaseURL.Get())
+	}
+	if sec.OMLXModel != nil {
+		cfg.LocalLLM.OMLXModel = strings.TrimSpace(sec.OMLXModel.Get())
+	}
 	cfg.LocalLLM.CustomGGUFPath = strings.TrimSpace(sec.CustomGGUFPath.Get())
 	cfg.LocalLLM.CustomMMProjPath = strings.TrimSpace(sec.CustomMMProjPath.Get())
 	cfg.LocalLLM.Accelerator = config.LocalAccelerator(strings.TrimSpace(sec.Accelerator.Get()))
@@ -148,7 +237,7 @@ func (sec *LocalLLMUISection) ApplyToConfig(cfg *config.Config) {
 	}
 }
 
-// EffectiveMode returns the normalized active local runtime mode (embedded / ollama / lmstudio).
+// EffectiveMode returns the normalized active local runtime mode.
 func (sec *LocalLLMUISection) EffectiveMode() config.LocalRuntimeMode {
 	if sec == nil || sec.RuntimeMode == nil {
 		return config.LocalRuntimeEmbedded
@@ -158,6 +247,10 @@ func (sec *LocalLLMUISection) EffectiveMode() config.LocalRuntimeMode {
 		return config.LocalRuntimeOllama
 	case config.LocalRuntimeLMStudio:
 		return config.LocalRuntimeLMStudio
+	case config.LocalRuntimeLemonade:
+		return config.LocalRuntimeLemonade
+	case config.LocalRuntimeOMLX:
+		return config.LocalRuntimeOMLX
 	default:
 		return config.LocalRuntimeEmbedded
 	}
@@ -172,6 +265,10 @@ func (sec *LocalLLMUISection) ResolvedEndpointAndModel(mode config.LocalRuntimeM
 			return "http://127.0.0.1:11434/v1", config.DefaultOllamaVisionModel, false
 		case config.LocalRuntimeLMStudio:
 			return "http://127.0.0.1:1234/v1", config.DefaultOllamaVisionModel, false
+		case config.LocalRuntimeLemonade:
+			return config.DefaultLemonadeBaseURL, config.DefaultOllamaVisionModel, false
+		case config.LocalRuntimeOMLX:
+			return config.DefaultOMLXBaseURL, config.DefaultOllamaVisionModel, false
 		default:
 			return "http://127.0.0.1:18492/v1", config.DefaultOllamaVisionModel, false
 		}
@@ -196,6 +293,32 @@ func (sec *LocalLLMUISection) ResolvedEndpointAndModel(mode config.LocalRuntimeM
 		}
 		if model == "" && len(snap.LMStudioModels) > 0 {
 			model = strings.TrimSpace(snap.LMStudioModels[0])
+		}
+		return baseURL, model, online
+	case config.LocalRuntimeLemonade:
+		// Prefer the synced/configured signal URL first (which latest probes also refresh), falling back to snapshot & default (Pi B P2-4).
+		baseURL = config.DefaultLemonadeBaseURL
+		if sec.LemonadeBaseURL != nil && strings.TrimSpace(sec.LemonadeBaseURL.Get()) != "" {
+			baseURL = strings.TrimRight(strings.TrimSpace(sec.LemonadeBaseURL.Get()), "/")
+		} else if strings.TrimSpace(snap.LemonadeBaseURL) != "" {
+			baseURL = strings.TrimRight(strings.TrimSpace(snap.LemonadeBaseURL), "/")
+		}
+		online = snap.LemonadeReachable
+		if sec.LemonadeModel != nil {
+			model = strings.TrimSpace(sec.LemonadeModel.Get())
+		}
+		if model == "" && len(snap.LemonadeModels) > 0 {
+			model = strings.TrimSpace(snap.LemonadeModels[0])
+		}
+		return baseURL, model, online
+	case config.LocalRuntimeOMLX:
+		baseURL = config.DefaultOMLXBaseURL
+		online = snap.OMLXReachable
+		if sec.OMLXModel != nil {
+			model = strings.TrimSpace(sec.OMLXModel.Get())
+		}
+		if model == "" && len(snap.OMLXModels) > 0 {
+			model = strings.TrimSpace(snap.OMLXModels[0])
 		}
 		return baseURL, model, online
 	default:
@@ -428,10 +551,7 @@ func (sec *LocalLLMUISection) StartDownloadPolling(post func(func())) {
 				done := next.DownloadingID == ""
 				post(func() {
 					prev := sec.Snapshot()
-					next.OllamaReachable = prev.OllamaReachable
-					next.OllamaModels = prev.OllamaModels
-					next.LMStudioReachable = prev.LMStudioReachable
-					next.LMStudioModels = prev.LMStudioModels
+					PreserveExternalProbes(&next, prev)
 					sec.SetSnapshotIfLatest(gen, next)
 					if next.ErrorText != "" {
 						sec.StatusError.Set(true)
@@ -452,14 +572,104 @@ func (sec *LocalLLMUISection) StartDownloadPolling(post func(func())) {
 // ProbeExternalLocalServers performs fast, pure-Go loopback-only HTTP discovery of local Ollama
 // (127.0.0.1:11434) and LM Studio (127.0.0.1:1234) servers with zero os/exec calls.
 func ProbeExternalLocalServers(ctx context.Context) (ollamaOK bool, ollamaModels []string, lmOK bool, lmModels []string) {
-	c := &http.Client{Timeout: 800 * time.Millisecond}
-	ollamaOK, ollamaModels = probeOllamaLoopback(ctx, c)
-	lmOK, lmModels = probeLMStudioLoopback(ctx, c)
-	return ollamaOK, ollamaModels, lmOK, lmModels
+	res := ProbeExternalLocalServersWithAuth(ctx, nil)
+	return res.OllamaReachable, res.OllamaModels, res.LMStudioReachable, res.LMStudioModels
 }
 
-func probeOllamaLoopback(ctx context.Context, c *http.Client) (bool, []string) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:11434/api/tags", nil)
+// ProbeExternalLocalServersWithAuth concurrently discovers Ollama (:11434), LM Studio (:1234),
+// AMD Lemonade Server (:13305 /v1 or /api/v1), and Apple Silicon oMLX (:8000 /v1) strictly over
+// loopback with redirects disabled. Optional local-only Bearer tokens are read ONLY from the
+// dedicated isolated slots (SecretKeyLocalLemonadeAPIKey / SecretKeyLocalOMLXAPIKey) and zeroed immediately.
+func ProbeExternalLocalServersWithAuth(ctx context.Context, readToken func(config.SecretKey) ([]byte, error)) ExternalLocalProbeResult {
+	c := &http.Client{
+		Timeout: 900 * time.Millisecond,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return probeExternalLocalServersWithEndpoints(
+		ctx,
+		c,
+		"http://127.0.0.1:11434",
+		"http://127.0.0.1:1234",
+		"http://127.0.0.1:13305",
+		"http://127.0.0.1:8000",
+		readToken,
+	)
+}
+
+func probeExternalLocalServersWithEndpoints(
+	ctx context.Context,
+	c *http.Client,
+	ollamaOrigin, lmStudioOrigin, lemonadeOrigin, omlxOrigin string,
+	readToken func(config.SecretKey) ([]byte, error),
+) ExternalLocalProbeResult {
+	var res ExternalLocalProbeResult
+	var wg sync.WaitGroup
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		res.OllamaReachable, res.OllamaModels = probeOllamaLoopbackURL(ctx, c, strings.TrimRight(ollamaOrigin, "/")+"/api/tags")
+	}()
+	go func() {
+		defer wg.Done()
+		ok, _, models := probeOpenAIModelsLoopbackURL(ctx, c, strings.TrimRight(lmStudioOrigin, "/")+"/v1/models", nil)
+		res.LMStudioReachable, res.LMStudioModels = ok, models
+	}()
+	go func() {
+		defer wg.Done()
+		var tok []byte
+		if readToken != nil {
+			if raw, err := readToken(config.SecretKeyLocalLemonadeAPIKey); err == nil {
+				tok = raw
+			}
+		}
+		defer config.ZeroBytes(tok)
+		base := strings.TrimRight(lemonadeOrigin, "/")
+		ok, authReq, models, foundBase := probeLemonadeLoopback(ctx, c, base, tok)
+		res.LemonadeReachable = ok
+		res.LemonadeAuthRequired = authReq
+		res.LemonadeBaseURL = foundBase
+		res.LemonadeModels = models
+	}()
+	go func() {
+		defer wg.Done()
+		var tok []byte
+		if readToken != nil {
+			if raw, err := readToken(config.SecretKeyLocalOMLXAPIKey); err == nil {
+				tok = raw
+			}
+		}
+		defer config.ZeroBytes(tok)
+		ok, authReq, models := probeOpenAIModelsLoopbackURL(ctx, c, strings.TrimRight(omlxOrigin, "/")+"/v1/models", tok)
+		res.OMLXReachable = ok
+		res.OMLXAuthRequired = authReq
+		res.OMLXModels = models
+	}()
+	wg.Wait()
+	return res
+}
+
+// probeLemonadeLoopback probes /v1/models first and falls back to /api/v1/models on 404,
+// returning the verified normalized base URL so inference/STT/TTS propagate the exact working path (Codex P1-6).
+func probeLemonadeLoopback(ctx context.Context, c *http.Client, origin string, token []byte) (reachable, authReq bool, models []string, resolvedBase string) {
+	v1Base := origin + "/v1"
+	apiV1Base := origin + "/api/v1"
+	ok, auth, ms, status := probeOpenAIModelsLoopbackDetailed(ctx, c, v1Base+"/models", token)
+	if ok || auth {
+		return ok, auth, ms, v1Base
+	}
+	if status == http.StatusNotFound {
+		ok2, auth2, ms2, _ := probeOpenAIModelsLoopbackDetailed(ctx, c, apiV1Base+"/models", token)
+		if ok2 || auth2 {
+			return ok2, auth2, ms2, apiV1Base
+		}
+	}
+	return false, false, nil, ""
+}
+
+func probeOllamaLoopbackURL(ctx context.Context, c *http.Client, endpoint string) (bool, []string) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return false, nil
 	}
@@ -488,18 +698,29 @@ func probeOllamaLoopback(ctx context.Context, c *http.Client) (bool, []string) {
 	return true, models
 }
 
-func probeLMStudioLoopback(ctx context.Context, c *http.Client) (bool, []string) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:1234/v1/models", nil)
+func probeOpenAIModelsLoopbackURL(ctx context.Context, c *http.Client, endpoint string, token []byte) (bool, bool, []string) {
+	ok, auth, ms, _ := probeOpenAIModelsLoopbackDetailed(ctx, c, endpoint, token)
+	return ok, auth, ms
+}
+
+func probeOpenAIModelsLoopbackDetailed(ctx context.Context, c *http.Client, endpoint string, token []byte) (reachable, authRequired bool, models []string, statusCode int) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return false, nil
+		return false, false, nil, 0
+	}
+	if tok := strings.TrimSpace(string(token)); tok != "" && !strings.ContainsAny(tok, "\r\n") {
+		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return false, nil
+		return false, false, nil, 0
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return false, true, nil, resp.StatusCode
+	}
 	if resp.StatusCode != http.StatusOK {
-		return false, nil
+		return false, false, nil, resp.StatusCode
 	}
 	var parsed struct {
 		Data []struct {
@@ -507,13 +728,12 @@ func probeLMStudioLoopback(ctx context.Context, c *http.Client) (bool, []string)
 		} `json:"data"`
 	}
 	if json.NewDecoder(resp.Body).Decode(&parsed) != nil {
-		return false, nil
+		return false, false, nil, resp.StatusCode
 	}
-	var models []string
 	for _, m := range parsed.Data {
 		if id := strings.TrimSpace(m.ID); id != "" {
 			models = append(models, id)
 		}
 	}
-	return true, models
+	return true, false, models, resp.StatusCode
 }

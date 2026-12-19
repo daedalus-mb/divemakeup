@@ -243,8 +243,25 @@ type SpeechSTTPreset struct {
 func SpeechSTTPresets() []SpeechSTTPreset {
 	return []SpeechSTTPreset{
 		{ID: "local_whisper", Provider: SpeechSTTLocalWhisper, BaseURL: DefaultSTTBaseURL, Model: DefaultSTTModel},
+		{ID: "local_lemonade_stt", Provider: SpeechSTTLocalWhisper, BaseURL: DefaultLemonadeBaseURL, Model: DefaultLemonadeSTTModel},
 		{ID: "groq_whisper", Provider: SpeechSTTOpenAICompat, BaseURL: "https://api.groq.com/openai/v1", Model: "whisper-large-v3", FreeTier: true},
 		{ID: "openai_whisper", Provider: SpeechSTTOpenAICompat, BaseURL: "https://api.openai.com/v1", Model: "gpt-4o-mini-transcribe"},
+	}
+}
+
+// SpeechTTSPreset describes a verified text-to-speech preset.
+type SpeechTTSPreset struct {
+	ID       string
+	Provider SpeechTTSProvider
+	BaseURL  string
+	Model    string
+	Voice    string
+}
+
+func SpeechTTSPresets() []SpeechTTSPreset {
+	return []SpeechTTSPreset{
+		{ID: "local_lemonade_tts", Provider: SpeechTTSLocalHTTP, BaseURL: DefaultLemonadeBaseURL, Model: DefaultLemonadeTTSModel, Voice: "alloy"},
+		{ID: "openai_tts", Provider: SpeechTTSOpenAICompat, BaseURL: DefaultTTSBaseURL, Model: DefaultTTSModel, Voice: DefaultTTSVoice},
 	}
 }
 
@@ -285,6 +302,8 @@ var decisionPresets2026 = []DecisionPresetEntry{
 	{ID: "local_embedded", Label: "Local Built-in", Backend: DecisionBackendStructured, BaseURL: "http://127.0.0.1:18492/v1", Model: DefaultOllamaVisionModel, Local: true},
 	{ID: "local_ollama", Label: "Ollama", Backend: DecisionBackendStructured, BaseURL: "http://127.0.0.1:11434/v1", Model: DefaultOllamaVisionModel, Local: true},
 	{ID: "local_lmstudio", Label: "LM Studio", Backend: DecisionBackendStructured, BaseURL: "http://127.0.0.1:1234/v1", Model: DefaultOllamaVisionModel, Local: true},
+	{ID: "local_lemonade", Label: "Lemonade", Backend: DecisionBackendStructured, BaseURL: DefaultLemonadeBaseURL, Model: DefaultOllamaVisionModel, Local: true},
+	{ID: "local_omlx", Label: "oMLX", Backend: DecisionBackendStructured, BaseURL: DefaultOMLXBaseURL, Model: DefaultOllamaVisionModel, Local: true},
 }
 
 // DecisionPresets returns a copy of all verified 2026 L1 Decision model presets.

@@ -32,15 +32,16 @@ type V030ModelSection struct {
 	GroundingModel   *ui.Signal[string]
 
 	// Standalone Speech STT/TTS
-	STTEnabled  *ui.Signal[bool]
-	STTProvider *ui.Signal[string]
-	STTBaseURL  *ui.Signal[string]
-	STTModel    *ui.Signal[string]
-	TTSEnabled  *ui.Signal[bool]
-	TTSProvider *ui.Signal[string]
-	TTSBaseURL  *ui.Signal[string]
-	TTSModel    *ui.Signal[string]
-	TTSVoice    *ui.Signal[string]
+	STTEnabled      *ui.Signal[bool]
+	STTProvider     *ui.Signal[string]
+	STTBaseURL      *ui.Signal[string]
+	STTModel        *ui.Signal[string]
+	STTConfirmShort *ui.Signal[bool]
+	TTSEnabled      *ui.Signal[bool]
+	TTSProvider     *ui.Signal[string]
+	TTSBaseURL      *ui.Signal[string]
+	TTSModel        *ui.Signal[string]
+	TTSVoice        *ui.Signal[string]
 
 	// Planner CLI Bridge (ADR-0006, executed solely in cmd/dive-runtime)
 	PlannerCLIBridge *ui.Signal[string]
@@ -72,6 +73,7 @@ func NewV030ModelSection(cfg config.Config) *V030ModelSection {
 		STTProvider:        ui.NewSignal(string(cfg.Speech.EffectiveSTTProvider())),
 		STTBaseURL:         ui.NewSignal(defaultIfEmpty(cfg.Speech.STTBaseURL, config.DefaultSTTBaseURL)),
 		STTModel:           ui.NewSignal(defaultIfEmpty(cfg.Speech.STTModel, config.DefaultSTTModel)),
+		STTConfirmShort:    ui.NewSignal(cfg.Speech.ConfirmShortUtterance),
 		TTSEnabled:         ui.NewSignal(cfg.Speech.TTSEnabled),
 		TTSProvider:        ui.NewSignal(string(cfg.Speech.EffectiveTTSProvider())),
 		TTSBaseURL:         ui.NewSignal(defaultIfEmpty(cfg.Speech.TTSBaseURL, config.DefaultTTSBaseURL)),
@@ -143,6 +145,7 @@ func (m *V030ModelSection) SyncFromConfig(cfg config.Config) {
 	m.STTProvider.Set(string(cfg.Speech.EffectiveSTTProvider()))
 	m.STTBaseURL.Set(defaultIfEmpty(cfg.Speech.STTBaseURL, config.DefaultSTTBaseURL))
 	m.STTModel.Set(defaultIfEmpty(cfg.Speech.STTModel, config.DefaultSTTModel))
+	m.STTConfirmShort.Set(cfg.Speech.ConfirmShortUtterance)
 	m.TTSEnabled.Set(cfg.Speech.TTSEnabled)
 	m.TTSProvider.Set(string(cfg.Speech.EffectiveTTSProvider()))
 	m.TTSBaseURL.Set(defaultIfEmpty(cfg.Speech.TTSBaseURL, config.DefaultTTSBaseURL))
@@ -180,6 +183,9 @@ func (m *V030ModelSection) ApplyToConfig(cfg *config.Config) {
 	cfg.Speech.STTProvider = sttProv
 	cfg.Speech.STTBaseURL = strings.TrimSpace(m.STTBaseURL.Get())
 	cfg.Speech.STTModel = strings.TrimSpace(m.STTModel.Get())
+	if m.STTConfirmShort != nil {
+		cfg.Speech.ConfirmShortUtterance = m.STTConfirmShort.Get()
+	}
 	cfg.Speech.TTSEnabled = m.TTSEnabled.Get()
 	ttsProv := config.SpeechTTSProvider(strings.TrimSpace(m.TTSProvider.Get()))
 	if cfg.Speech.TTSEnabled && (ttsProv == "" || ttsProv == config.SpeechTTSNone) {

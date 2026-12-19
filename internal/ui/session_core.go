@@ -128,6 +128,8 @@ type SessionCoreCallbacks struct {
 	OnPTTChanged      func(active bool, source PTTSource)
 	OnTranscriptDelta func(epoch uint64, turnID, text string)
 	OnTranscriptDone  func(epoch uint64, turnID, text string)
+	OnShortUtterance  func(transcript string)
+	OnEmptyUtterance  func()
 	OnSandboxVerified func(res tutor.SandboxResult)
 }
 
@@ -224,6 +226,26 @@ type SessionCore struct {
 	hfLoopWg         sync.WaitGroup
 }
 
+func resolveLoopbackToken(localCfg config.LocalLLMConfig, rawURL string, secrets config.SecretReader) ([]byte, error) {
+	var getFn func(config.SecretKey) ([]byte, error)
+	if secrets != nil {
+		getFn = secrets.Get
+	}
+	return config.ResolveLocalTokenForURL(localCfg, "", rawURL, getFn)
+}
+
+// ReadLocalToken reads ONLY an isolated external-local Bearer token slot (Lemonade / oMLX) for
+// loopback model discovery. Cloud secret keys are strictly rejected. Callers MUST zero returned bytes.
+func (c *SessionCore) ReadLocalToken(slot config.SecretKey) ([]byte, error) {
+	if slot != config.SecretKeyLocalLemonadeAPIKey && slot != config.SecretKeyLocalOMLXAPIKey {
+		return nil, config.ErrInvalidSecretKey
+	}
+	if c == nil || c.secrets == nil {
+		return nil, config.ErrSecretNotFound
+	}
+	return c.secrets.Get(slot)
+}
+
 // DefaultProviderBuilder constructs the verified read-only provider (mock, qwen, gemini, openai, or custom).
 func DefaultProviderBuilder(policy config.SessionPolicy, secrets config.SecretReader, budget *control.SessionBudget) (realtime.Provider, error) {
 	switch policy.Provider() {
@@ -270,6 +292,7 @@ func DefaultProviderBuilder(policy config.SessionPolicy, secrets config.SecretRe
 			}
 		}
 		spCfg := policy.Speech()
+		localCfg := policy.LocalLLM()
 		customHost := normalizedHostFromURL(policy.Endpoint())
 		var sttClient speech.Transcriber
 		if spCfg.CanTranscribeAudio() {
@@ -279,10 +302,7 @@ func DefaultProviderBuilder(policy config.SessionPolicy, secrets config.SecretRe
 				Model:   spCfg.STTModel,
 				APIKeyFunc: func() ([]byte, error) {
 					if config.IsLoopbackEndpoint(spCfg.STTBaseURL) {
-						if tok, ok := config.ResolveManagedLocalTokenForURL(spCfg.STTBaseURL); ok {
-							return tok, nil
-						}
-						return nil, nil
+						return resolveLoopbackToken(localCfg, spCfg.STTBaseURL, secrets)
 					}
 					var fallbacks []config.SecretKey
 					if vf := config.VendorFallbackSecretKeyForURL(spCfg.STTBaseURL); vf != "" {
@@ -309,10 +329,7 @@ func DefaultProviderBuilder(policy config.SessionPolicy, secrets config.SecretRe
 				Speed:   spCfg.TTSSpeed,
 				APIKeyFunc: func() ([]byte, error) {
 					if config.IsLoopbackEndpoint(spCfg.TTSBaseURL) {
-						if tok, ok := config.ResolveManagedLocalTokenForURL(spCfg.TTSBaseURL); ok {
-							return tok, nil
-						}
-						return nil, nil
+						return resolveLoopbackToken(localCfg, spCfg.TTSBaseURL, secrets)
 					}
 					var fallbacks []config.SecretKey
 					if vf := config.VendorFallbackSecretKeyForURL(spCfg.TTSBaseURL); vf != "" {
@@ -333,12 +350,14 @@ func DefaultProviderBuilder(policy config.SessionPolicy, secrets config.SecretRe
 			secrets = customPrimarySecretReader{base: secrets, fallback: fb}
 		}
 		return customprov.NewProvider(customprov.Options{
-			Secrets:         secrets,
-			Budget:          budget,
-			DisableThinking: policy.DisableThinking(),
-			ReasoningEffort: policy.ReasoningEffort(),
-			STT:             sttClient,
-			TTS:             ttsClient,
+			Secrets:               secrets,
+			Budget:                budget,
+			DisableThinking:       policy.DisableThinking(),
+			ReasoningEffort:       policy.ReasoningEffort(),
+			LocalLLM:              localCfg,
+			STT:                   sttClient,
+			TTS:                   ttsClient,
+			ConfirmShortUtterance: spCfg.ConfirmShortUtterance,
 		})
 	default:
 		return nil, fmt.Errorf("session: unsupported provider %q", policy.Provider())
@@ -603,10 +622,7 @@ func BuildDecisionRouter(cfg config.DecisionConfig, secrets config.SecretReader)
 		fb := config.FallbackSecretKeyForDecision(cfg)
 		secretFn := func() ([]byte, error) {
 			if config.IsLoopbackEndpoint(ep) {
-				if tok, ok := config.ResolveManagedLocalTokenForURL(ep); ok {
-					return tok, nil
-				}
-				return nil, nil
+				return resolveLoopbackToken(config.LocalLLMConfig{}, ep, secrets)
 			}
 			if secrets == nil {
 				return nil, config.ErrSecretStoreUnsupported
@@ -638,10 +654,7 @@ func BuildDecisionRouter(cfg config.DecisionConfig, secrets config.SecretReader)
 			SupportsImg: true,
 			SecretFunc: func() ([]byte, error) {
 				if config.IsLoopbackEndpoint(ep) {
-					if tok, ok := config.ResolveManagedLocalTokenForURL(ep); ok {
-						return tok, nil
-					}
-					return nil, nil
+					return resolveLoopbackToken(config.LocalLLMConfig{}, ep, secrets)
 				}
 				if secrets == nil {
 					return nil, config.ErrSecretStoreUnsupported
@@ -669,10 +682,7 @@ func BuildDecisionRouter(cfg config.DecisionConfig, secrets config.SecretReader)
 			SupportsImg: false,
 			SecretFunc: func() ([]byte, error) {
 				if config.IsLoopbackEndpoint(ep) {
-					if tok, ok := config.ResolveManagedLocalTokenForURL(ep); ok {
-						return tok, nil
-					}
-					return nil, nil
+					return resolveLoopbackToken(config.LocalLLMConfig{}, ep, secrets)
 				}
 				if secrets == nil {
 					return nil, config.ErrSecretStoreUnsupported
@@ -1107,10 +1117,12 @@ func (c *SessionCore) testProviderConnection(ctx context.Context, cfg config.Con
 	if clean.Provider.Active == config.ProviderCustom {
 		var keyBytes []byte
 		if config.IsLoopbackEndpoint(clean.Provider.CustomBaseURL) {
-			// Codex P0-2 / P1-3: Loopback endpoints may ONLY use the port-bound managed local token.
-			// NEVER send stored cloud secrets OR unsaved cloud drafts from Custom/vendor slots to loopback!
-			if localTok, ok := config.ResolveManagedLocalTokenForURL(clean.Provider.CustomBaseURL); ok {
+			// Strict loopback isolation: Loopback endpoints may ONLY use the configured embedded
+			// runtime token or the matched isolated local slot (Lemonade/oMLX). NEVER send cloud secrets or cloud drafts!
+			if localTok, lErr := resolveLoopbackToken(clean.LocalLLM, clean.Provider.CustomBaseURL, reader); lErr == nil {
 				keyBytes = localTok
+			} else {
+				return 0, lErr
 			}
 		} else {
 			if k, _, err := config.ResolveSecretWithFallback(
@@ -1261,9 +1273,12 @@ func (c *SessionCore) TestRoleEndpointConnection(
 	}
 	var rawKey []byte
 	if config.IsLoopbackEndpoint(cleanURL) {
-		// Codex P1-3: Loopback endpoints NEVER receive cloud drafts or keychain secrets.
-		if localTok, ok := config.ResolveManagedLocalTokenForURL(cleanURL); ok {
+		// Strict loopback isolation: NEVER send cloud drafts or cloud keychain secrets to loopback.
+		localCfg := c.Config().LocalLLM
+		if localTok, lErr := resolveLoopbackToken(localCfg, cleanURL, pr); lErr == nil {
 			rawKey = localTok
+		} else {
+			return 0, lErr
 		}
 	} else {
 		var fallbacks []config.SecretKey
@@ -1306,9 +1321,11 @@ func (c *SessionCore) testPlannerConnection(ctx context.Context, cfg config.Conf
 	}
 	var keyBytes []byte
 	if config.IsLoopbackEndpoint(clean.Planner.BaseURL) {
-		// Codex P1-3: Loopback endpoints NEVER receive cloud drafts or keychain secrets.
-		if localTok, ok := config.ResolveManagedLocalTokenForURL(clean.Planner.BaseURL); ok {
+		// Strict loopback isolation: NEVER send cloud drafts or cloud keychain secrets to loopback.
+		if localTok, lErr := resolveLoopbackToken(clean.LocalLLM, clean.Planner.BaseURL, pr); lErr == nil {
 			keyBytes = localTok
+		} else {
+			return 0, lErr
 		}
 	} else {
 		if k, _, err := config.ResolveSecretWithFallback(
@@ -1326,22 +1343,43 @@ func (c *SessionCore) testPlannerConnection(ctx context.Context, cfg config.Conf
 	return customprov.ProbeConnection(ctx, clean.Planner.EffectiveProtocol(), clean.Planner.BaseURL, clean.Planner.Model, keyBytes)
 }
 
+func loopbackLocalSlotMatches(localCfg config.LocalLLMConfig, rawURL string, key config.SecretKey) bool {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" || !config.IsLoopbackEndpoint(rawURL) {
+		return false
+	}
+	if m, ok := localCfg.MatchManagedLocalEndpointURL(rawURL); ok {
+		if localSlot := config.LocalSecretSlotForMode(m); localSlot != "" && key == localSlot {
+			return true
+		}
+	}
+	return false
+}
+
 func policyDependsOnSecretKey(pol config.SessionPolicy, key config.SecretKey) bool {
 	if pol.SecretKey() == key {
 		return true
 	}
+	localCfg := pol.LocalLLM()
 	if pol.Provider() == config.ProviderCustom {
+		if loopbackLocalSlotMatches(localCfg, pol.Endpoint(), key) {
+			return true
+		}
 		if fb := config.VendorFallbackSecretKeyForURL(pol.Endpoint()); fb == key {
 			return true
 		}
 		sp := pol.Speech()
 		if sp.CanTranscribeAudio() {
-			if key == config.SecretKeySTTAPIKey || key == config.SecretKeyCustomAPIKey || config.FallbackSecretKeyForSpeechSTT(sp) == key {
+			if key == config.SecretKeySTTAPIKey || key == config.SecretKeyCustomAPIKey ||
+				config.FallbackSecretKeyForSpeechSTT(sp) == key ||
+				loopbackLocalSlotMatches(localCfg, sp.STTBaseURL, key) {
 				return true
 			}
 		}
 		if sp.TTSEnabled && sp.EffectiveTTSProvider() != config.SpeechTTSNone {
-			if key == config.SecretKeyTTSAPIKey || key == config.SecretKeyCustomAPIKey || config.FallbackSecretKeyForSpeechTTS(sp) == key {
+			if key == config.SecretKeyTTSAPIKey || key == config.SecretKeyCustomAPIKey ||
+				config.FallbackSecretKeyForSpeechTTS(sp) == key ||
+				loopbackLocalSlotMatches(localCfg, sp.TTSBaseURL, key) {
 				return true
 			}
 		}
@@ -1351,6 +1389,21 @@ func policyDependsOnSecretKey(pol config.SessionPolicy, key config.SecretKey) bo
 			return true
 		}
 		if fb := pol.DecisionFallbackSecretKey(); fb != "" && key == fb {
+			return true
+		}
+		if loopbackLocalSlotMatches(localCfg, pol.DecisionEndpoint(), key) {
+			return true
+		}
+	}
+	if pol.PlannerEnabled() {
+		if key == config.SecretKeyPlannerAPIKey ||
+			config.VendorFallbackSecretKeyForURL(pol.PlannerBaseURL()) == key ||
+			loopbackLocalSlotMatches(localCfg, pol.PlannerBaseURL(), key) {
+			return true
+		}
+	}
+	if gr := pol.Grounding(); gr.Enabled && gr.EffectiveMode() != config.GroundingModeAXOnly {
+		if loopbackLocalSlotMatches(localCfg, gr.BaseURL, key) {
 			return true
 		}
 	}
@@ -3244,7 +3297,7 @@ func (c *SessionCore) buildEngineCallbacks(sandboxID, sessionID string) tutor.Ca
 				}
 			}
 		},
-		OnWarning: func(code, _ string) {
+		OnWarning: func(code, detail string) {
 			if !isCurrentSession() {
 				return
 			}
@@ -3253,6 +3306,14 @@ func (c *SessionCore) buildEngineCallbacks(sandboxID, sessionID string) tutor.Ca
 				c.emitIssue(control.NewIssue(control.IssueBudgetSoftWarning))
 			case "budget_hard_limit":
 				c.emitIssue(control.NewIssue(control.IssueBudgetHardLimitReached))
+			case "stt_short_confirm":
+				if c.cb.OnShortUtterance != nil && strings.TrimSpace(detail) != "" {
+					c.cb.OnShortUtterance(strings.TrimSpace(detail))
+				}
+			case "stt_empty_or_noise":
+				if c.cb.OnEmptyUtterance != nil {
+					c.cb.OnEmptyUtterance()
+				}
 			}
 		},
 		OnError: func(err error) {

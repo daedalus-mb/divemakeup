@@ -92,6 +92,8 @@ var allTrackedDraftSecretKeys = []config.SecretKey{
 	config.SecretKeyPlannerAPIKey,
 	config.SecretKeySTTAPIKey,
 	config.SecretKeyTTSAPIKey,
+	config.SecretKeyLocalLemonadeAPIKey,
+	config.SecretKeyLocalOMLXAPIKey,
 }
 
 type vendorVaultEntry struct {
@@ -1307,11 +1309,8 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 					if s, err := sec.OnRefreshStatus(reqCtx); err == nil {
 						snap = s
 					}
-					olOK, olModels, lmOK, lmModels := ProbeExternalLocalServers(reqCtx)
-					snap.OllamaReachable = olOK
-					snap.OllamaModels = olModels
-					snap.LMStudioReachable = lmOK
-					snap.LMStudioModels = lmModels
+					ext := ProbeExternalLocalServersWithAuth(reqCtx, sec.OnReadLocalToken)
+					ApplyExternalProbes(&snap, ext)
 					post := func(fn func()) {
 						if ctx != nil {
 							ctx.Post(fn)
@@ -1320,9 +1319,13 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 						}
 					}
 					post(func() {
-						sec.SetSnapshotIfLatest(gen, snap)
-						if snap.DownloadingID != "" {
-							sec.StartDownloadPolling(post)
+						if sec.SetSnapshotIfLatest(gen, snap) {
+							if strings.TrimSpace(ext.LemonadeBaseURL) != "" && sec.LemonadeBaseURL != nil {
+								sec.LemonadeBaseURL.Set(ext.LemonadeBaseURL)
+							}
+							if snap.DownloadingID != "" {
+								sec.StartDownloadPolling(post)
+							}
 						}
 					})
 				}()
@@ -1421,9 +1424,58 @@ func localRuntimeShortLabel(lang Language, mode config.LocalRuntimeMode) string 
 		return v050Label(lang, "local_rt_ollama")
 	case config.LocalRuntimeLMStudio:
 		return v050Label(lang, "local_rt_lmstudio")
+	case config.LocalRuntimeLemonade:
+		return v050Label(lang, "local_rt_lemonade")
+	case config.LocalRuntimeOMLX:
+		return v050Label(lang, "local_rt_omlx")
 	default:
 		return v050Label(lang, "local_rt_embedded")
 	}
+}
+
+func localRuntimeOptions(lang Language) []struct{ Value, Label string } {
+	return []struct{ Value, Label string }{
+		{string(config.LocalRuntimeEmbedded), v050Label(lang, "local_rt_embedded")},
+		{string(config.LocalRuntimeOllama), v050Label(lang, "local_rt_ollama")},
+		{string(config.LocalRuntimeLMStudio), v050Label(lang, "local_rt_lmstudio")},
+		{string(config.LocalRuntimeLemonade), v050Label(lang, "local_rt_lemonade")},
+		{string(config.LocalRuntimeOMLX), v050Label(lang, "local_rt_omlx")},
+	}
+}
+
+// renderLocalRuntimeSegmented renders all 5 unified local backends in a wrap-safe, uniform-height
+// compact segmented track so 920px layouts remain balanced across every UI language.
+func renderLocalRuntimeSegmented(lang Language, activeVal string, onSelect func(string)) {
+	ui.Row().Style(ccSegmentTrack, s.Wrap(true)).Children(func() {
+		for _, opt := range localRuntimeOptions(lang) {
+			o := opt
+			selected := o.Value == activeVal
+			itemStyle := s.Of(
+				s.Padding(s.Pad(4, 8)),
+				s.Radius(8),
+				s.Cursor(s.CursorPointer),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				motionState,
+			)
+			txtColor := tokInkSecondary
+			txtWeight := s.Medium
+			if selected {
+				itemStyle = s.Of(itemStyle, s.Background(tokSurface), s.Shadow(shadowCard))
+				txtColor = tokInkPrimary
+				txtWeight = s.Semibold
+			} else {
+				itemStyle = s.Of(itemStyle, s.Background(s.Transparent), s.Hover(s.Background(s.LightDark(s.RGBA(255, 255, 255, 0.6), s.RGBA(255, 255, 255, 0.06)))))
+			}
+			ui.Row().Style(itemStyle).Label(o.Label).OnClick(func() {
+				if onSelect != nil {
+					onSelect(o.Value)
+				}
+			}).Children(func() {
+				ui.Text(o.Label).Style(s.FontSize(12), s.FontWeight(txtWeight), s.TextColor(txtColor), s.NoWrap(true))
+			})
+		}
+	})
 }
 
 func renderTinyBadge(text, tone string) {
@@ -1627,11 +1679,7 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 				curMode = state.LocalLLM.EffectiveMode()
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
-				renderCompactSegmentedControl([]struct{ Value, Label string }{
-					{string(config.LocalRuntimeEmbedded), v050Label(lang, "local_rt_embedded")},
-					{string(config.LocalRuntimeOllama), v050Label(lang, "local_rt_ollama")},
-					{string(config.LocalRuntimeLMStudio), v050Label(lang, "local_rt_lmstudio")},
-				}, string(curMode), func(val string) {
+				renderLocalRuntimeSegmented(lang, string(curMode), func(val string) {
 					state.SelectPrimaryLocalEngine(config.LocalRuntimeMode(val))
 				})
 				ui.Spacer()
@@ -1947,11 +1995,7 @@ func renderDecisionDetailPane(ctx *ui.Context, state *SettingsState, lang Langua
 
 		if isLocalDecActive {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-				renderCompactSegmentedControl([]struct{ Value, Label string }{
-					{string(config.LocalRuntimeEmbedded), v050Label(lang, "local_rt_embedded")},
-					{string(config.LocalRuntimeOllama), v050Label(lang, "local_rt_ollama")},
-					{string(config.LocalRuntimeLMStudio), v050Label(lang, "local_rt_lmstudio")},
-				}, string(matchedLocalMode), func(val string) {
+				renderLocalRuntimeSegmented(lang, string(matchedLocalMode), func(val string) {
 					state.ApplyLocalEngineToRole("decision", config.LocalRuntimeMode(val))
 				})
 			})
@@ -2110,11 +2154,7 @@ func renderPlannerDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 
 		if isLocalPlanner {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-				renderCompactSegmentedControl([]struct{ Value, Label string }{
-					{string(config.LocalRuntimeEmbedded), v050Label(lang, "local_rt_embedded")},
-					{string(config.LocalRuntimeOllama), v050Label(lang, "local_rt_ollama")},
-					{string(config.LocalRuntimeLMStudio), v050Label(lang, "local_rt_lmstudio")},
-				}, string(matchedLocalMode), func(val string) {
+				renderLocalRuntimeSegmented(lang, string(matchedLocalMode), func(val string) {
 					state.ApplyLocalEngineToRole("planner", config.LocalRuntimeMode(val))
 				})
 			})
@@ -2224,11 +2264,7 @@ func renderGroundingDetailPane(ctx *ui.Context, state *SettingsState, lang Langu
 
 		if isLocalGrd {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-				renderCompactSegmentedControl([]struct{ Value, Label string }{
-					{string(config.LocalRuntimeEmbedded), v050Label(lang, "local_rt_embedded")},
-					{string(config.LocalRuntimeOllama), v050Label(lang, "local_rt_ollama")},
-					{string(config.LocalRuntimeLMStudio), v050Label(lang, "local_rt_lmstudio")},
-				}, string(matchedLocalMode), func(val string) {
+				renderLocalRuntimeSegmented(lang, string(matchedLocalMode), func(val string) {
 					state.ApplyLocalEngineToRole("grounding", config.LocalRuntimeMode(val))
 				})
 			})
@@ -2300,15 +2336,22 @@ func renderSpeechDetailPane(ctx *ui.Context, state *SettingsState, lang Language
 		if state.V030.STTEnabled.Get() {
 			curSTTProv := state.V030.STTProvider.Get()
 			curSTTURL := strings.TrimRight(strings.TrimSpace(signalStr(state.V030.STTBaseURL)), "/")
+			lemonadeBase, _, _ := state.LocalLLM.ResolvedEndpointAndModel(config.LocalRuntimeLemonade)
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
 				for _, sp := range config.SpeechSTTPresets() {
 					p := sp
+					if p.ID == "local_lemonade_stt" && strings.TrimSpace(lemonadeBase) != "" {
+						p.BaseURL = lemonadeBase
+					}
 					var lbl string
 					var sel bool
 					switch p.ID {
 					case "local_whisper":
 						lbl = v050Label(lang, "stt_local_whisper")
-						sel = curSTTProv == string(config.SpeechSTTLocalWhisper)
+						sel = curSTTProv == string(config.SpeechSTTLocalWhisper) && !strings.Contains(curSTTURL, ":13305")
+					case "local_lemonade_stt":
+						lbl = v050Label(lang, "stt_lemonade_local")
+						sel = curSTTProv == string(config.SpeechSTTLocalWhisper) && strings.Contains(curSTTURL, ":13305")
 					case "groq_whisper":
 						lbl = v050Label(lang, "stt_groq_whisper") + " · " + v050Label(lang, "badge_free")
 						sel = curSTTProv == string(config.SpeechSTTOpenAICompat) && strings.Contains(curSTTURL, "api.groq.com")
@@ -2349,6 +2392,12 @@ func renderSpeechDetailPane(ctx *ui.Context, state *SettingsState, lang Language
 				},
 				showClearKey: true,
 			})
+			if state.V030.STTConfirmShort != nil {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+					ui.Text(v050Label(lang, "stt_confirm_short_title")).Style(styleMutedCaption, s.Grow(1))
+					ui.Switch(state.V030.STTConfirmShort, "").Label(v050Label(lang, "stt_confirm_short_title"))
+				})
+			}
 		}
 
 		renderGlacierDivider()
@@ -2363,6 +2412,35 @@ func renderSpeechDetailPane(ctx *ui.Context, state *SettingsState, lang Language
 			})
 		})
 		if state.V030.TTSEnabled.Get() {
+			curTTSProv := state.V030.TTSProvider.Get()
+			curTTSURL := strings.TrimRight(strings.TrimSpace(signalStr(state.V030.TTSBaseURL)), "/")
+			lemonadeBase, _, _ := state.LocalLLM.ResolvedEndpointAndModel(config.LocalRuntimeLemonade)
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+				for _, tp := range config.SpeechTTSPresets() {
+					p := tp
+					if p.ID == "local_lemonade_tts" && strings.TrimSpace(lemonadeBase) != "" {
+						p.BaseURL = lemonadeBase
+					}
+					var lbl string
+					var sel bool
+					switch p.ID {
+					case "local_lemonade_tts":
+						lbl = v050Label(lang, "tts_lemonade_local")
+						sel = curTTSProv == string(config.SpeechTTSLocalHTTP) && strings.Contains(curTTSURL, ":13305")
+					default:
+						lbl = v050Label(lang, "tts_openai_preset")
+						sel = curTTSProv == string(config.SpeechTTSOpenAICompat) && strings.Contains(curTTSURL, "api.openai.com")
+					}
+					renderPresetChipStyled(lbl, sel, false, func() {
+						state.V030.TTSProvider.Set(string(p.Provider))
+						state.V030.TTSBaseURL.Set(p.BaseURL)
+						state.V030.TTSModel.Set(p.Model)
+						if p.Voice != "" {
+							state.V030.TTSVoice.Set(p.Voice)
+						}
+					})
+				}
+			})
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 				ui.Text(modelsV042Label(lang, "field_tts_provider")).Style(styleBodyLabel)
 				ui.Spacer()
@@ -2446,16 +2524,17 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 					err = ferr
 				}
 			}
-			olOK, olModels, lmOK, lmModels := ProbeExternalLocalServers(reqCtx)
-			next.OllamaReachable = olOK
-			next.OllamaModels = olModels
-			next.LMStudioReachable = lmOK
-			next.LMStudioModels = lmModels
+			ext := ProbeExternalLocalServersWithAuth(reqCtx, sec.OnReadLocalToken)
+			ApplyExternalProbes(&next, ext)
 			post(func() {
 				sec.Busy.Set(false)
-				sec.SetSnapshotIfLatest(gen, next)
-				if next.DownloadingID != "" {
-					sec.StartDownloadPolling(post)
+				if sec.SetSnapshotIfLatest(gen, next) {
+					if strings.TrimSpace(ext.LemonadeBaseURL) != "" && sec.LemonadeBaseURL != nil {
+						sec.LemonadeBaseURL.Set(ext.LemonadeBaseURL)
+					}
+					if next.DownloadingID != "" {
+						sec.StartDownloadPolling(post)
+					}
 				}
 				if err != nil {
 					sec.StatusError.Set(true)
@@ -2472,15 +2551,11 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 	}
 
 	ui.Column().Style(styleCard, s.Padding(s.Pad(12, 16)), s.Gap(10)).Children(func() {
-		// Clean Header + Unified 3-Way Runtime Switcher (Built-in | Ollama | LM Studio)
+		// Clean Header + Unified 5-Way Runtime Switcher (Built-in | Ollama | LM Studio | Lemonade | oMLX)
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
 			ui.Text(v050Label(lang, "rail_local_engine")).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary))
 			ui.Spacer()
-			renderCompactSegmentedControl([]struct{ Value, Label string }{
-				{string(config.LocalRuntimeEmbedded), v050Label(lang, "local_rt_embedded")},
-				{string(config.LocalRuntimeOllama), v050Label(lang, "local_rt_ollama")},
-				{string(config.LocalRuntimeLMStudio), v050Label(lang, "local_rt_lmstudio")},
-			}, string(curMode), func(val string) {
+			renderLocalRuntimeSegmented(lang, string(curMode), func(val string) {
 				sec.RuntimeMode.Set(val)
 				sec.StatusError.Set(false)
 				sec.StatusMessage.Set("")
@@ -2612,6 +2687,113 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 				})
 			}
 
+		case config.LocalRuntimeLemonade:
+			// Dedicated AMD Lemonade Server Control Strip (:13305 /v1 or /api/v1)
+			lemBase, _, _ := sec.ResolvedEndpointAndModel(config.LocalRuntimeLemonade)
+			ui.Row().Style(
+				s.Width(s.Fill), s.Padding(s.Pad(10, 12)), s.Radius(11),
+				s.Background(tokSurfaceSubtle), s.BorderWidth(1), s.BorderColor(tokBorder),
+				s.Align(s.Center), s.Gap(8), s.Wrap(true),
+			).Children(func() {
+				if snap.LemonadeReachable {
+					renderTinyBadge(v050Label(lang, "local_connected")+" · "+strings.TrimPrefix(lemBase, "http://"), "ok")
+				} else if snap.LemonadeAuthRequired {
+					renderTinyBadge(v050Label(lang, "local_auth_required")+" · :13305", "warn")
+				} else {
+					renderTinyBadge(v050Label(lang, "local_service_offline")+" · :13305", "muted")
+				}
+				ui.Spacer()
+				ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_detect_btn")).OnClick(refreshLocal).Children(func() {
+					ui.Text(v050Label(lang, "local_detect_btn")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+				})
+				ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_use_primary")).OnClick(func() {
+					state.SelectPrimaryLocalEngine(config.LocalRuntimeLemonade)
+					_, m, _ := sec.ResolvedEndpointAndModel(config.LocalRuntimeLemonade)
+					state.setFeedback("Lemonade: "+defaultIfEmpty(m, config.DefaultOllamaVisionModel), false)
+				}).Children(func() {
+					ui.Text(v050Label(lang, "local_use_primary")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+				})
+			})
+			if snap.LemonadeReachable && len(snap.LemonadeModels) > 0 {
+				ui.Text(v050Label(lang, "local_models_detected")).Style(styleMutedCaption)
+				curLem := strings.TrimSpace(signalStr(sec.LemonadeModel))
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
+					for _, name := range snap.LemonadeModels {
+						m := name
+						renderPresetChipStyled(m, strings.EqualFold(curLem, m), false, func() {
+							if sec.LemonadeModel != nil {
+								sec.LemonadeModel.Set(m)
+							}
+							state.SyncPrimaryModelIfMatchingLocalMode(config.LocalRuntimeLemonade, m)
+						})
+					}
+				})
+			} else if snap.LemonadeReachable {
+				ui.Text(v050Label(lang, "local_lemonade_empty")).Style(styleMutedCaption)
+			} else if !snap.LemonadeAuthRequired {
+				ui.Text(v050Label(lang, "local_offline_hint")).Style(styleMutedCaption)
+			}
+			if sec.LemonadeModel != nil {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+					ui.Text(c.SettingsModelVersion).Style(styleBodyLabel)
+					ui.TextInput(sec.LemonadeModel).Placeholder(v050Label(lang, "local_model_manual_placeholder")).Style(ccInputStyle, s.Grow(1)).Label("Lemonade · " + c.SettingsModelVersion)
+				})
+			}
+			renderOptionalLocalTokenRow(state, lang, c, "Lemonade", config.SecretKeyLocalLemonadeAPIKey)
+
+		case config.LocalRuntimeOMLX:
+			// Dedicated Apple Silicon oMLX Control Strip (:8000 /v1)
+			ui.Row().Style(
+				s.Width(s.Fill), s.Padding(s.Pad(10, 12)), s.Radius(11),
+				s.Background(tokSurfaceSubtle), s.BorderWidth(1), s.BorderColor(tokBorder),
+				s.Align(s.Center), s.Gap(8), s.Wrap(true),
+			).Children(func() {
+				if snap.OMLXReachable {
+					renderTinyBadge(v050Label(lang, "local_connected")+" · 127.0.0.1:8000", "ok")
+				} else if snap.OMLXAuthRequired {
+					renderTinyBadge(v050Label(lang, "local_auth_required")+" · :8000", "warn")
+				} else {
+					renderTinyBadge(v050Label(lang, "local_service_offline")+" · :8000", "muted")
+				}
+				ui.Spacer()
+				ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_detect_btn")).OnClick(refreshLocal).Children(func() {
+					ui.Text(v050Label(lang, "local_detect_btn")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+				})
+				ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_use_primary")).OnClick(func() {
+					state.SelectPrimaryLocalEngine(config.LocalRuntimeOMLX)
+					_, m, _ := sec.ResolvedEndpointAndModel(config.LocalRuntimeOMLX)
+					state.setFeedback("oMLX: "+defaultIfEmpty(m, config.DefaultOllamaVisionModel), false)
+				}).Children(func() {
+					ui.Text(v050Label(lang, "local_use_primary")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+				})
+			})
+			if snap.OMLXReachable && len(snap.OMLXModels) > 0 {
+				ui.Text(v050Label(lang, "local_models_detected")).Style(styleMutedCaption)
+				curOMLX := strings.TrimSpace(signalStr(sec.OMLXModel))
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
+					for _, name := range snap.OMLXModels {
+						m := name
+						renderPresetChipStyled(m, strings.EqualFold(curOMLX, m), false, func() {
+							if sec.OMLXModel != nil {
+								sec.OMLXModel.Set(m)
+							}
+							state.SyncPrimaryModelIfMatchingLocalMode(config.LocalRuntimeOMLX, m)
+						})
+					}
+				})
+			} else if snap.OMLXReachable {
+				ui.Text(v050Label(lang, "local_omlx_empty")).Style(styleMutedCaption)
+			} else if !snap.OMLXAuthRequired {
+				ui.Text(v050Label(lang, "local_offline_hint")).Style(styleMutedCaption)
+			}
+			if sec.OMLXModel != nil {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+					ui.Text(c.SettingsModelVersion).Style(styleBodyLabel)
+					ui.TextInput(sec.OMLXModel).Placeholder(v050Label(lang, "local_model_manual_placeholder")).Style(ccInputStyle, s.Grow(1)).Label("oMLX · " + c.SettingsModelVersion)
+				})
+			}
+			renderOptionalLocalTokenRow(state, lang, c, "oMLX", config.SecretKeyLocalOMLXAPIKey)
+
 		default:
 			// Built-in Managed llama-server View (clean, aligned badges, collapsible advanced GGUF)
 			ui.Row().Style(
@@ -2676,10 +2858,7 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 								sec.Busy.Set(false)
 								if err == nil {
 									prev := sec.Snapshot()
-									next.OllamaReachable = prev.OllamaReachable
-									next.OllamaModels = prev.OllamaModels
-									next.LMStudioReachable = prev.LMStudioReachable
-									next.LMStudioModels = prev.LMStudioModels
+									PreserveExternalProbes(&next, prev)
 									sec.SetSnapshot(next)
 									sec.StatusError.Set(false)
 									sec.StatusMessage.Set("")
@@ -2979,6 +3158,67 @@ func renderVendorKeyVaultSubTab(state *SettingsState, c Copy) {
 				})
 			})
 		}
+	})
+}
+
+// renderOptionalLocalTokenRow renders an isolated optional Bearer token control for external
+// loopback runtimes that optionally support local authentication (Lemonade / oMLX).
+// Never shares or falls back to any cloud API key slot, and transparently documents loopback trust.
+func renderOptionalLocalTokenRow(state *SettingsState, lang Language, c Copy, labelPrefix string, slot config.SecretKey) {
+	if state == nil || state.KeyVault == nil || slot == "" {
+		return
+	}
+	draftSig := state.KeyVault.DraftFor(slot)
+	saved := state.KeyVault.Configured[slot] != nil && state.KeyVault.Configured[slot].Get()
+	renderGlacierDivider()
+	ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Text(v050Label(lang, "local_optional_token_label")).Style(styleBodyLabel)
+			ui.Spacer()
+			if saved {
+				renderTinyBadge(v050Label(lang, "saved_in_keychain"), "ok")
+			} else {
+				renderTinyBadge(v050Label(lang, "badge_optional"), "muted")
+			}
+		})
+		placeholder := v050Label(lang, "local_optional_token_placeholder")
+		if saved {
+			placeholder = modelsV042Label(lang, "key_saved_placeholder")
+		}
+		ui.Row().Style(s.Width(s.Fill), s.Gap(7), s.Align(s.Center)).Children(func() {
+			if draftSig != nil {
+				ui.TextInput(draftSig).Password(true).Placeholder(placeholder).Style(ccInputStyle, s.Grow(1)).Label(labelPrefix + " · " + v050Label(lang, "local_optional_token_label"))
+			}
+			ui.Dynamic(func() {
+				if draftSig == nil || strings.TrimSpace(draftSig.Get()) == "" {
+					return
+				}
+				saveLbl := v050Label(lang, "save_key_now")
+				ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(labelPrefix + " · " + saveLbl).OnClick(func() {
+					_ = state.SaveSlotKeyFromDraft(slot)
+				}).Children(func() {
+					ui.Text(saveLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+				})
+			})
+			if saved {
+				ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(labelPrefix + " · " + c.SettingsClearKey).OnClick(func() {
+					state.clearDraftForSlot(slot)
+					if state.OnClearKey != nil {
+						if err := state.OnClearKey(slot); err != nil {
+							state.setFeedback(localizedSettingsError(state.Lang.Get(), err), true)
+							return
+						}
+					}
+					state.credRev.Add(1)
+					state.invalidateAllProbes()
+					state.refreshAllKeyStatuses()
+					state.setFeedback(c.SettingsKeyNotSet, false)
+				}).Children(func() {
+					ui.Text(c.SettingsClearKey).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkSecondary), s.NoWrap(true))
+				})
+			}
+		})
+		ui.Text(v050Label(lang, "local_optional_token_note")).Style(styleMutedCaption)
 	})
 }
 

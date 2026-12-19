@@ -2,6 +2,8 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/url"
@@ -41,6 +43,10 @@ const (
 	SecretKeyTTSAPIKey            SecretKey = "speech.tts.api_key"
 	SecretKeyPlannerAPIKey        SecretKey = "planner.api_key"
 	SecretKeyGeminiResumeHandle   SecretKey = "session.gemini.resume_handle"
+	// Isolated local-only Bearer token slots for external loopback servers that optionally enable auth.
+	// NEVER fall back to or from cloud vendor slots, and NEVER sent to remote hosts.
+	SecretKeyLocalLemonadeAPIKey SecretKey = "local.lemonade.api_key"
+	SecretKeyLocalOMLXAPIKey     SecretKey = "local.omlx.api_key"
 )
 
 // Valid reports whether k belongs to the explicit secret-key allowlist.
@@ -66,7 +72,9 @@ func (k SecretKey) Valid() bool {
 		SecretKeySTTAPIKey,
 		SecretKeyTTSAPIKey,
 		SecretKeyPlannerAPIKey,
-		SecretKeyGeminiResumeHandle:
+		SecretKeyGeminiResumeHandle,
+		SecretKeyLocalLemonadeAPIKey,
+		SecretKeyLocalOMLXAPIKey:
 		return true
 	default:
 		return false
@@ -423,6 +431,108 @@ func ResolveManagedLocalTokenForURLFromFile(tokenPath, rawURL string) ([]byte, b
 		return nil, false
 	}
 	return []byte(tok), true
+}
+
+// LocalSecretSlotForMode returns the isolated optional local Bearer token slot for external local
+// backends that support loopback authentication (Lemonade, oMLX), or "" for unauthenticated/embedded modes.
+func LocalSecretSlotForMode(mode LocalRuntimeMode) SecretKey {
+	switch mode {
+	case LocalRuntimeLemonade:
+		return SecretKeyLocalLemonadeAPIKey
+	case LocalRuntimeOMLX:
+		return SecretKeyLocalOMLXAPIKey
+	default:
+		return ""
+	}
+}
+
+// ResolveLocalTokenForURL resolves a Bearer token strictly for a validated loopback URL using ONLY:
+//   - the managed llama-server runtime.token when matched to cfg's configured embedded port, OR
+//   - the dedicated isolated local Keychain slot (SecretKeyLocalLemonadeAPIKey / SecretKeyLocalOMLXAPIKey)
+//     when matched to Lemonade (:13305 /v1 or /api/v1) or oMLX (:8000 /v1).
+//
+// If explicitMode is non-empty and conflicts with the URL's matched local mode, no token is issued.
+// Cloud API keys are NEVER returned for any loopback endpoint. Callers MUST zero the returned slice.
+func ResolveLocalTokenForURL(cfg LocalLLMConfig, explicitMode LocalRuntimeMode, rawURL string, readSecret func(SecretKey) ([]byte, error)) ([]byte, error) {
+	if cfg.HasEmbeddedPortConflict() {
+		return nil, nil
+	}
+	_, reqPort, _, ok := parseStrictLoopbackBaseURL(rawURL)
+	if !ok {
+		return nil, nil
+	}
+	// Embedded managed llama-server token is strictly port-bound by dive-launcher's 0600 runtime.token
+	// (including dynamic fallback ports) and NEVER matches reserved external local backend ports.
+	isReservedExternalPort := reqPort == DefaultOllamaPort || reqPort == DefaultLMStudioPort || reqPort == DefaultLemonadePort || reqPort == DefaultOMLXPort
+	if !isReservedExternalPort && (explicitMode == "" || explicitMode == LocalRuntimeEmbedded) {
+		if tok, tokOK := ResolveManagedLocalTokenForURL(rawURL); tokOK {
+			return tok, nil
+		}
+	}
+	matchedMode, matchedOK := cfg.MatchManagedLocalEndpointURL(rawURL)
+	if !matchedOK {
+		return nil, nil
+	}
+	if explicitMode != "" && explicitMode != matchedMode {
+		return nil, nil
+	}
+	switch matchedMode {
+	case LocalRuntimeLemonade, LocalRuntimeOMLX:
+		slot := LocalSecretSlotForMode(matchedMode)
+		if slot == "" || readSecret == nil {
+			return nil, nil
+		}
+		raw, err := readSecret(slot)
+		if err != nil {
+			// On Linux / headless systems without an OS credential store, readSecret returns
+			// ErrSecretStoreUnsupported; treat both missing and unsupported as "no optional local token"
+			// so unauthenticated local Lemonade/oMLX servers remain usable everywhere (Pi Shard A P1-1).
+			if errors.Is(err, ErrSecretNotFound) || errors.Is(err, ErrSecretStoreUnsupported) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		trimmed := bytes.Clone(bytes.TrimSpace(raw))
+		ZeroBytes(raw)
+		if len(trimmed) == 0 || len(trimmed) > MaxSecretSize {
+			ZeroBytes(trimmed)
+			return nil, nil
+		}
+		return trimmed, nil
+	default:
+		return nil, nil
+	}
+}
+
+// IsOfficialOpenAIEndpoint reports whether rawURL targets OpenAI's official HTTPS API host.
+// Shared single-source allowlist for vendor-specific prompt-cache extensions (ZCode B P2-3).
+func IsOfficialOpenAIEndpoint(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Scheme, "https") && strings.EqualFold(u.Hostname(), "api.openai.com")
+}
+
+// IsOfficialAnthropicEndpoint reports whether rawURL targets Anthropic's official HTTPS API host.
+// Shared single-source allowlist for vendor-specific prompt-cache extensions (ZCode B P2-3).
+func IsOfficialAnthropicEndpoint(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Scheme, "https") && strings.EqualFold(u.Hostname(), "api.anthropic.com")
+}
+
+// StableAnonymousCacheKey computes a non-reversible anonymous prompt-cache routing key derived
+// from prefix and scope (e.g. sessionID or taskID) without disclosing raw identifiers or prompts.
+func StableAnonymousCacheKey(prefix, scope string) string {
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(prefix + ":" + scope))
+	return "dive-" + prefix + "-" + hex.EncodeToString(sum[:8])
 }
 
 // ResolveSecretWithFallback reads primary first, then each valid non-empty fallback slot in order,

@@ -73,6 +73,7 @@ var (
 	procOpenInputDesktop          = modUser32.NewProc("OpenInputDesktop")
 	procCloseDesktop              = modUser32.NewProc("CloseDesktop")
 	procGetUserObjectInfoW        = modUser32.NewProc("GetUserObjectInformationW")
+	procSystemParametersInfoW     = modUser32.NewProc("SystemParametersInfoW")
 	procGetDC                     = modUser32.NewProc("GetDC")
 	procReleaseDC                 = modUser32.NewProc("ReleaseDC")
 	procSetProcessDpiAwarenessCtx = modUser32.NewProc("SetProcessDpiAwarenessContext")
@@ -658,6 +659,13 @@ func isSecureInputDesktop() (bool, string) {
 	name := windows.UTF16ToString(nameBuf[:])
 	if !strings.EqualFold(name, "Default") {
 		return true, name
+	}
+	// Check active screensaver on Default desktop fail-closed (SPI_GETSCREENSAVERRUNNING = 0x0072; Codex P1-7).
+	const spiGetScreensaverRunning = 0x0072
+	var ssRunning uint32
+	ssOK, _, _ := procSystemParametersInfoW.Call(spiGetScreensaverRunning, 0, uintptr(unsafe.Pointer(&ssRunning)), 0)
+	if lockState := EvaluateWindowsScreensaverCall(ssOK != 0, ssRunning != 0); lockState.BlocksCapture() {
+		return true, "screensaver-" + lockState.String()
 	}
 	return false, name
 }

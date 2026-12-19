@@ -203,11 +203,15 @@ const (
 
 // Action describes a concrete requested desktop action.
 type Action struct {
-	Kind           ActionKind
-	DisplayID      string
-	TileRect       Rect
-	TargetPoint    Point
-	EndPoint       Point // used by drag
+	Kind        ActionKind
+	DisplayID   string
+	TileRect    Rect
+	TargetPoint Point
+	EndPoint    Point // used by drag
+	// CoordinateLess explicitly requests broker-resolved center targeting for ActionScroll when
+	// TargetPoint is (0,0). SafetyBroker resolves it ONCE into a concrete TargetPoint before
+	// verification, approval digest minting, and execution (preserving S32 out-of-bounds fail-closed).
+	CoordinateLess bool
 	DeltaX         float64
 	DeltaY         float64
 	Speed          SpeedPreset

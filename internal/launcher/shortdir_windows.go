@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"github.com/web-casa/divemakeup/internal/ipc"
+	"github.com/web-casa/divemakeup/internal/telemetry"
 )
 
 var (
@@ -91,5 +92,6 @@ func createShortRuntimeDir() (string, error) {
 			return dir, nil
 		}
 	}
-	return "", fmt.Errorf("launcher: unable to allocate <=96-byte AF_UNIX runtime directory on Windows")
+	redactedTemp := telemetry.RedactUserHomePath(os.TempDir())
+	return "", fmt.Errorf("launcher: unable to allocate owner-private <=%d-byte AF_UNIX runtime directory on Windows (TEMP=%s; ensure 8.3 short paths or a shorter per-user TEMP directory is available)", ipc.MaxSocketPathBytes, redactedTemp)
 }
