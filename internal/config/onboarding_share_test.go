@@ -78,6 +78,70 @@ func TestShareSelectionTransitionsAndNilRoundTrip(t *testing.T) {
 	}
 }
 
+func TestApplyDisplaySelectionPrunesGhostIDs(t *testing.T) {
+	visible := []string{"disp-retina", "disp-dell-new"}
+
+	// 1. Dual display with ghost old DELL ID: toggling visible displays off & on prunes ghost cleanly.
+	withGhost := ShareConfig{
+		DefaultShareMode:     domain.ShareExplicitDisplays,
+		AuthorizedDisplayIDs: []string{"disp-dell-new", "disp-dell-old", "disp-retina"},
+		IncludeSecondaryTile: true,
+	}
+	sh, hasAuth := ApplyDisplaySelection(withGhost, visible, "disp-dell-new", false)
+	if !hasAuth || sh.DefaultShareMode != domain.SharePinnedDisplay || !slices.Equal(sh.AuthorizedDisplayIDs, []string{"disp-retina"}) {
+		t.Fatalf("toggle off dell-new must prune ghost and pin retina, got %+v hasAuth=%v", sh, hasAuth)
+	}
+	sh, hasAuth = ApplyDisplaySelection(sh, visible, "disp-dell-new", true)
+	if !hasAuth || sh.DefaultShareMode != domain.ShareExplicitDisplays || !slices.Equal(sh.AuthorizedDisplayIDs, []string{"disp-dell-new", "disp-retina"}) {
+		t.Fatalf("re-enabling dell-new must not restore ghost, got %+v hasAuth=%v", sh, hasAuth)
+	}
+
+	// 2. Toggle both off -> ShareDisabled + []string{}, then both back on -> only visible IDs.
+	sh, hasAuth = ApplyDisplaySelection(withGhost, visible, "disp-retina", false)
+	if !hasAuth || !slices.Equal(sh.AuthorizedDisplayIDs, []string{"disp-dell-new"}) {
+		t.Fatalf("toggle off retina with ghost must keep only dell-new, got %+v hasAuth=%v", sh, hasAuth)
+	}
+	sh, hasAuth = ApplyDisplaySelection(sh, visible, "disp-dell-new", false)
+	if hasAuth || sh.DefaultShareMode != domain.ShareDisabled || sh.AuthorizedDisplayIDs == nil || len(sh.AuthorizedDisplayIDs) != 0 {
+		t.Fatalf("toggle off last visible display must yield ShareDisabled + []string{}, got %#v hasAuth=%v", sh, hasAuth)
+	}
+	sh, hasAuth = ApplyDisplaySelection(sh, visible, "disp-retina", true)
+	if !hasAuth || sh.DefaultShareMode != domain.SharePinnedDisplay || !slices.Equal(sh.AuthorizedDisplayIDs, []string{"disp-retina"}) {
+		t.Fatalf("re-enabling retina must yield SharePinnedDisplay without ghost, got %+v hasAuth=%v", sh, hasAuth)
+	}
+	sh, hasAuth = ApplyDisplaySelection(sh, visible, "disp-dell-new", true)
+	if !hasAuth || sh.DefaultShareMode != domain.ShareExplicitDisplays || !slices.Equal(sh.AuthorizedDisplayIDs, []string{"disp-dell-new", "disp-retina"}) {
+		t.Fatalf("re-enabling both must contain only visible displays, got %+v hasAuth=%v", sh, hasAuth)
+	}
+
+	// 3. Selecting Built-in Retina when only a ghost ID was saved yields SharePinnedDisplay with ONLY Retina.
+	ghostOnly := ShareConfig{
+		DefaultShareMode:     domain.SharePinnedDisplay,
+		AuthorizedDisplayIDs: []string{"disp-dell-old"},
+	}
+	sh, hasAuth = ApplyDisplaySelection(ghostOnly, visible, "disp-retina", true)
+	if !hasAuth || sh.DefaultShareMode != domain.SharePinnedDisplay || !slices.Equal(sh.AuthorizedDisplayIDs, []string{"disp-retina"}) {
+		t.Fatalf("selecting retina over ghost-only must yield SharePinnedDisplay([disp-retina]), got %+v hasAuth=%v", sh, hasAuth)
+	}
+
+	// 4. Unchecking the only visible authorized display while ghost is present fails closed to ShareDisabled + []string{}.
+	retinaPlusGhost := ShareConfig{
+		DefaultShareMode:     domain.ShareExplicitDisplays,
+		AuthorizedDisplayIDs: []string{"disp-dell-old", "disp-retina"},
+		IncludeSecondaryTile: true,
+	}
+	sh, hasAuth = ApplyDisplaySelection(retinaPlusGhost, visible, "disp-retina", false)
+	if hasAuth || sh.DefaultShareMode != domain.ShareDisabled || sh.AuthorizedDisplayIDs == nil || len(sh.AuthorizedDisplayIDs) != 0 {
+		t.Fatalf("unchecking last visible display with ghost must fail closed, got %#v hasAuth=%v", sh, hasAuth)
+	}
+
+	// 5. Empty visible display list preserves existing behavior (no pruning when topology is unavailable).
+	sh, hasAuth = ApplyDisplaySelection(withGhost, nil, "disp-dell-new", false)
+	if !hasAuth || !slices.Equal(sh.AuthorizedDisplayIDs, []string{"disp-dell-old", "disp-retina"}) {
+		t.Fatalf("empty visible list must preserve existing behavior, got %+v hasAuth=%v", sh, hasAuth)
+	}
+}
+
 func TestOnboardingStoreAtomicCorruptAndExpiry(t *testing.T) {
 	dir := t.TempDir()
 	st, err := NewOnboardingStore(filepath.Join(dir, "DiveMakeup", "onboarding.json"))

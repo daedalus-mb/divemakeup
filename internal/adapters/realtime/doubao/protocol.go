@@ -128,6 +128,17 @@ type sessionVideoExt struct {
 	FrameRate   int    `json:"frame_rate"`
 }
 
+func effectiveBaseInstructionsWithLang(custom, langDirective string) string {
+	ins := strings.TrimSpace(custom)
+	if ins == "" {
+		ins = defaultTutorInstructions
+	}
+	if dir := strings.TrimSpace(langDirective); dir != "" {
+		return ins + "\n\n" + dir
+	}
+	return ins
+}
+
 func buildSessionCreatePayload(eventID, model, voice, instructions string) ([]byte, error) {
 	m := strings.TrimSpace(model)
 	if m == "" || strings.EqualFold(m, "doubao-seed-realtime-1.0") {

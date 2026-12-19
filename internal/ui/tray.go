@@ -6,9 +6,24 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"strings"
 
 	"github.com/egoist/mygo"
 )
+
+// TrayState describes honest live application status rendered at the top of the native tray menu.
+type TrayState struct {
+	Lang                  Language
+	AIConfigured          bool
+	AISummary             string
+	NeedsPermissionAction bool
+	Busy                  bool
+	LiveBarVisible        *bool // Optional: nil preserves legacy dual Show/Hide items; non-nil shows only the active toggle.
+	ShortcutLabel         string
+	OnOpenSetup           func()
+	OnFixPermissions      func()
+	OnOpenQuickSettings   func()
+}
 
 // TrayCallbacks wires localized system-tray menu choices back to the UI main thread.
 type TrayCallbacks struct {
@@ -191,6 +206,249 @@ func clamp01(v float64) float64 {
 		return 1
 	}
 	return v
+}
+
+// BuildTrayMenuWithState builds an honest, state-aware native tray menu:
+//   - Never claims "Ready" when AIConfigured is false (surfaces amber warning + setup action at top).
+//   - Promotes Stop to top when Busy is true.
+//   - Promotes Fix Permissions to top when NeedsPermissionAction is true.
+//   - Displays the exact unified ShortcutLabel matching Quick Settings.
+func BuildTrayMenuWithState(st TrayState, cb TrayCallbacks) *mygo.Menu {
+	c := copyFor(st.Lang)
+	v := v070For(st.Lang)
+	summary := strings.TrimSpace(st.AISummary)
+	shortcut := strings.TrimSpace(st.ShortcutLabel)
+
+	openSetup := func() {
+		switch {
+		case st.OnOpenSetup != nil:
+			st.OnOpenSetup()
+		case cb.OnOpenOnboarding != nil:
+			cb.OnOpenOnboarding()
+		case cb.OnOpenSettings != nil:
+			cb.OnOpenSettings()
+		}
+	}
+	fixPerms := func() {
+		if st.OnFixPermissions != nil {
+			st.OnFixPermissions()
+			return
+		}
+		if cb.OnOpenSettings != nil {
+			cb.OnOpenSettings()
+		}
+	}
+
+	items := make([]*mygo.MenuItem, 0, 20)
+
+	// 1. Honest top status readout (never lies "Ready" when AI is unconfigured).
+	switch {
+	case !st.AIConfigured:
+		items = append(items, &mygo.MenuItem{
+			ID:    "status_summary",
+			Label: v.TrayStatusAINotSetUp,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { openSetup() },
+		})
+	case st.Busy:
+		lbl := v.TrayStatusWorking
+		if summary != "" {
+			lbl += " · " + summary
+		}
+		items = append(items, &mygo.MenuItem{
+			ID:       "status_summary",
+			Label:    lbl,
+			Disabled: true,
+		})
+	case st.NeedsPermissionAction:
+		items = append(items, &mygo.MenuItem{
+			ID:    "status_summary",
+			Label: v.TrayStatusPermsNeeded,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { fixPerms() },
+		})
+	default:
+		lbl := v.TrayStatusReady
+		if summary != "" {
+			lbl = "● " + summary
+		}
+		items = append(items, &mygo.MenuItem{
+			ID:       "status_summary",
+			Label:    lbl,
+			Disabled: true,
+		})
+	}
+
+	// 2. Context-promoted top action items.
+	if st.Busy {
+		items = append(items, &mygo.MenuItem{
+			ID:    "busy_stop",
+			Label: v.TrayStopCurrentTask,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				if cb.OnInterrupt != nil {
+					cb.OnInterrupt()
+					return
+				}
+				if cb.OnStopSession != nil {
+					cb.OnStopSession()
+				}
+			},
+		})
+	}
+	if st.NeedsPermissionAction {
+		items = append(items, &mygo.MenuItem{
+			ID:    "fix_permissions",
+			Label: v.TrayFixPerms,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { fixPerms() },
+		})
+	}
+
+	items = append(items, &mygo.MenuItem{Type: mygo.MenuItemSeparator})
+
+	showItem := &mygo.MenuItem{
+		ID:    "show_livebar",
+		Label: c.TrayShowLiveBar,
+		Badge: shortcut,
+		Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+			if cb.OnShowLiveBar != nil {
+				cb.OnShowLiveBar()
+			}
+		},
+	}
+	hideItem := &mygo.MenuItem{
+		ID:    "hide_livebar",
+		Label: c.TrayHideLiveBar,
+		Badge: shortcut,
+		Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+			if cb.OnHideLiveBar != nil {
+				cb.OnHideLiveBar()
+			}
+		},
+	}
+	if st.LiveBarVisible == nil {
+		hideItem.Badge = ""
+		items = append(items, showItem, hideItem)
+	} else if *st.LiveBarVisible {
+		items = append(items, hideItem)
+	} else {
+		items = append(items, showItem)
+	}
+	if st.OnOpenQuickSettings != nil {
+		items = append(items, &mygo.MenuItem{
+			ID:    "open_quick_settings",
+			Label: v.TrayQuickSettings,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				st.OnOpenQuickSettings()
+			},
+		})
+	}
+
+	items = append(items,
+		&mygo.MenuItem{
+			ID:    "start_live",
+			Label: c.TrayStartLive,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				if cb.OnStartLive != nil {
+					cb.OnStartLive()
+				}
+			},
+		},
+		&mygo.MenuItem{
+			ID:    "toggle_ptt",
+			Label: c.TrayTogglePTT,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				if cb.OnTogglePTT != nil {
+					cb.OnTogglePTT()
+				}
+			},
+		},
+		&mygo.MenuItem{
+			ID:    "interrupt_reply",
+			Label: c.TrayInterrupt,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				if cb.OnInterrupt != nil {
+					cb.OnInterrupt()
+				}
+			},
+		},
+		&mygo.MenuItem{
+			ID:    "stop_session",
+			Label: c.TrayStopSession,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				if cb.OnStopSession != nil {
+					cb.OnStopSession()
+				}
+			},
+		},
+		&mygo.MenuItem{Type: mygo.MenuItemSeparator},
+		&mygo.MenuItem{
+			ID:    "open_settings",
+			Label: c.TrayOpenSettings,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				if cb.OnOpenSettings != nil {
+					cb.OnOpenSettings()
+				}
+			},
+		},
+		&mygo.MenuItem{
+			ID:    "open_onboarding",
+			Label: c.TrayOpenOnboarding,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				if cb.OnOpenOnboarding != nil {
+					cb.OnOpenOnboarding()
+				}
+			},
+		},
+		&mygo.MenuItem{
+			ID:    "open_replay",
+			Label: c.TrayOpenReplay,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				if cb.OnOpenReplay != nil {
+					cb.OnOpenReplay()
+				}
+			},
+		},
+		&mygo.MenuItem{
+			ID:    "open_about",
+			Label: c.TrayOpenAbout,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				if cb.OnOpenAbout != nil {
+					cb.OnOpenAbout()
+				}
+			},
+		},
+		&mygo.MenuItem{Type: mygo.MenuItemSeparator},
+		&mygo.MenuItem{
+			ID:    "quit",
+			Label: c.TrayQuit,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				if cb.OnQuit != nil {
+					cb.OnQuit()
+				}
+			},
+		},
+	)
+	return mygo.NewMenu(items)
+}
+
+// RefreshTrayMenu rebuilds and installs the state-aware tray menu and honest tooltip on tray.
+func RefreshTrayMenu(tray *mygo.Tray, st TrayState, cb TrayCallbacks) *mygo.Menu {
+	menu := BuildTrayMenuWithState(st, cb)
+	if tray == nil {
+		return menu
+	}
+	tray.SetMenu(menu)
+	c := copyFor(st.Lang)
+	v := v070For(st.Lang)
+	switch {
+	case !st.AIConfigured:
+		tray.SetToolTip(v.TrayTooltipAINotSetUp)
+	case st.Busy:
+		tray.SetToolTip(v.TrayTooltipWorking)
+	case st.NeedsPermissionAction:
+		tray.SetToolTip(v.TrayTooltipPermsNeeded)
+	default:
+		tray.SetToolTip(c.TrayTooltip)
+	}
+	return menu
 }
 
 // BuildTrayMenu constructs the localized native menu attached to Dive Makeup's system tray icon.

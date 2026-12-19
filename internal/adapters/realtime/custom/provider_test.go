@@ -336,3 +336,60 @@ func TestCustomTurnTimeoutEmitsTerminalErrorAndRejectsAudioInput(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomLANPlaintextKeylessPolicyAndConnect(t *testing.T) {
+	// With allowLANPlaintext=false, LAN RFC1918 HTTP must be rejected by ProbeConnectionWithPolicy.
+	lanURL := "http://192.168.1.50:11434/v1"
+	if _, err := ProbeConnectionWithPolicy(context.Background(), config.CustomProtocolOpenAI, lanURL, "qwen2.5vl:7b", nil, false); !errors.Is(err, config.ErrDisallowedEndpoint) {
+		t.Fatalf("expected ErrDisallowedEndpoint with allowLAN=false, got %v", err)
+	}
+	// Public IP and AWS IPv6 IMDS with empty key MUST fail closed even when allowLAN=true.
+	if _, err := ProbeConnectionWithPolicy(context.Background(), config.CustomProtocolOpenAI, "http://8.8.8.8:8080/v1", "m", nil, true); !errors.Is(err, config.ErrDisallowedEndpoint) {
+		t.Fatalf("expected ErrDisallowedEndpoint for public HTTP, got %v", err)
+	}
+	if _, err := ProbeConnectionWithPolicy(context.Background(), config.CustomProtocolOpenAI, "http://[fd00:ec2::254]:80/latest", "m", nil, true); !errors.Is(err, config.ErrDisallowedEndpoint) {
+		t.Fatalf("expected ErrDisallowedEndpoint for IMDS IPv6, got %v", err)
+	}
+	// Remote HTTPS with empty key must still return ErrSecretNotFound even when allowLAN=true.
+	if _, err := ProbeConnectionWithPolicy(context.Background(), config.CustomProtocolOpenAI, "https://api.openai.com/v1", "gpt-4o-mini", nil, true); !errors.Is(err, config.ErrSecretNotFound) {
+		t.Fatalf("expected ErrSecretNotFound for keyless remote HTTPS, got %v", err)
+	}
+
+	// Build a valid opted-in LAN policy and verify Provider.Connect succeeds with an empty secret store
+	// (no fake API key needed) and ProbeConnectionWithPolicy passes validation without returning ErrSecretNotFound.
+	cfg := config.DefaultConfig()
+	cfg.Privacy.AllowLANPlaintextHTTP = true
+	cfg.Provider.Active = config.ProviderCustom
+	cfg.Provider.CustomProtocol = config.CustomProtocolOpenAI
+	cfg.Provider.CustomBaseURL = lanURL
+	cfg.Provider.CustomModel = "qwen2.5vl:7b"
+	pol, err := config.BuildSessionPolicy(config.SessionPolicyInput{
+		Config:          cfg,
+		SessionID:       "sess-lan-keyless",
+		Epoch:           1,
+		PinnedDisplayID: "disp-1",
+	})
+	if err != nil {
+		t.Fatalf("BuildSessionPolicy: %v", err)
+	}
+	if !pol.CustomAPIKeyOptional() {
+		t.Fatal("expected CustomAPIKeyOptional=true for opted-in LAN RFC1918 HTTP endpoint")
+	}
+
+	prov, err := NewProvider(Options{Secrets: config.NewMemorySecretStore()})
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+	defer func() { _ = prov.Close() }()
+	if err := prov.Connect(context.Background(), pol); err != nil {
+		t.Fatalf("Connect for keyless opted-in LAN HTTP failed: %v", err)
+	}
+
+	// ProbeConnectionWithPolicy with a canceled context passes the key/policy gate (never ErrSecretNotFound / ErrDisallowedEndpoint).
+	probeCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, probeErr := ProbeConnectionWithPolicy(probeCtx, config.CustomProtocolOpenAI, lanURL, "qwen2.5vl:7b", nil, true)
+	if errors.Is(probeErr, config.ErrSecretNotFound) || errors.Is(probeErr, config.ErrDisallowedEndpoint) {
+		t.Fatalf("expected opted-in LAN probe to pass key/policy gate, got %v", probeErr)
+	}
+}

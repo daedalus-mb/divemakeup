@@ -84,7 +84,7 @@ func NewOpenAICompatTurnJudge(opts OpenAICompatTurnJudgeOptions) (*OpenAICompatT
 	if rawEP == "" {
 		return nil, errors.New("turn_judge: frozen turn_judge_endpoint is required")
 	}
-	cleanEP, err := config.VerifyCustomHTTPEndpoint(rawEP)
+	cleanEP, err := config.VerifyCustomHTTPEndpointWithPolicy(rawEP, opts.Policy.AllowLANPlaintextHTTP())
 	if err != nil {
 		return nil, errors.New("turn_judge: invalid frozen endpoint")
 	}

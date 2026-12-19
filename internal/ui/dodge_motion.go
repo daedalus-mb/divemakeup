@@ -3,15 +3,23 @@ package ui
 import (
 	"math"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/domain"
 )
 
 const (
-	liveBarEdgeMarginPx   = 14.0
-	liveBarDarwinNotchPad = 38.0
+	liveBarEdgeMarginPx    = 14.0
+	liveBarDarwinNotchPad  = 38.0
+	liveBarSnapThresholdPx = 24.0
+	twoStageEscWindow      = time.Second
 )
+
+func isFiniteFloat64(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
 
 // ComputeLiveBarAnchor calculates the screen position for the floating LiveBar respecting
 // WorkArea-first semantics (preserving menu bar & dock/taskbar exclusions), adding a conservative
@@ -473,23 +481,28 @@ func InterpolatePolylineProgress(points []domain.Point, progress float64, reduce
 	out := []domain.Point{points[0]}
 	acc := 0.0
 	for i, seg := range segLens {
+		if seg <= 1e-6 {
+			acc += seg
+			continue
+		}
 		if acc+seg < targetDist {
 			out = append(out, points[i+1])
 			acc += seg
 			continue
 		}
-		if seg <= 1e-6 {
-			out = append(out, points[i+1])
-			break
-		}
 		t := (targetDist - acc) / seg
+		if t < 0 {
+			t = 0
+		} else if t > 1 {
+			t = 1
+		}
 		out = append(out, domain.Point{
 			X: points[i].X + (points[i+1].X-points[i].X)*t,
 			Y: points[i].Y + (points[i+1].Y-points[i].Y)*t,
 		})
-		break
+		return out
 	}
-	return out
+	return append([]domain.Point(nil), points...)
 }
 
 // AccessibilityTokens holds WCAG-friendly contrast and transparency overrides.
@@ -534,4 +547,221 @@ func FormatAnnounceThenReveal(categoryLabel, detail string, revealed bool) strin
 		return cat + " detected (hidden — click or say reveal to inspect)"
 	}
 	return strings.TrimSpace(detail)
+}
+
+// WindowGlideController is a pure-Go, lock-protected, cancellable ease-out cubic interpolator
+// for smooth floating LiveBar dodge transitions. Non-finite coordinates fail closed.
+type WindowGlideController struct {
+	mu       sync.Mutex
+	gen      uint64
+	active   bool
+	fromX    float64
+	fromY    float64
+	toX      float64
+	toY      float64
+	start    time.Time
+	duration time.Duration
+}
+
+// Start begins a new glide from (fromX, fromY) to (toX, toY), cancelling any in-flight glide.
+// Returns 0 without activating when any coordinate is NaN or Inf.
+// When reduceMotion is true or duration <= 0, the target snaps immediately and Step reports active=false.
+func (c *WindowGlideController) Start(fromX, fromY, toX, toY float64, duration time.Duration, reduceMotion bool, now time.Time) uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !isFiniteFloat64(fromX) || !isFiniteFloat64(fromY) || !isFiniteFloat64(toX) || !isFiniteFloat64(toY) {
+		c.active = false
+		c.gen++
+		return 0
+	}
+	c.gen++
+	c.fromX = fromX
+	c.fromY = fromY
+	c.toX = toX
+	c.toY = toY
+	c.start = now
+	c.duration = duration
+	if reduceMotion || duration <= 0 || (fromX == toX && fromY == toY) {
+		c.active = false
+		return c.gen
+	}
+	c.active = true
+	return c.gen
+}
+
+// Cancel aborts any active glide immediately and invalidates its generation token.
+func (c *WindowGlideController) Cancel() {
+	c.mu.Lock()
+	c.active = false
+	c.gen++
+	c.mu.Unlock()
+}
+
+// Step advances the glide to now using ease-out cubic interpolation.
+// When inactive or finished, returns the settled target coordinates with active=false.
+func (c *WindowGlideController) Step(now time.Time) (x, y float64, active bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.active {
+		return c.toX, c.toY, false
+	}
+	elapsed := now.Sub(c.start)
+	if elapsed <= 0 {
+		return c.fromX, c.fromY, true
+	}
+	if elapsed >= c.duration {
+		c.active = false
+		return c.toX, c.toY, false
+	}
+	t := float64(elapsed) / float64(c.duration)
+	inv := 1.0 - t
+	eased := 1.0 - inv*inv*inv
+	return c.fromX + (c.toX-c.fromX)*eased, c.fromY + (c.toY-c.fromY)*eased, true
+}
+
+// SnapAnchorToWorkArea validates finite coordinates (falling back to top-center of workArea on
+// NaN/Inf), clamps strictly inside workArea (supporting rotated 0°/90°/180°/270° and negative
+// multi-display bounds), and snaps to "top", "left", "right", or "bottom" when within 24 DIPs.
+func SnapAnchorToWorkArea(x, y, winW, winH float64, workArea domain.Rect) (clampedX, clampedY float64, edge string) {
+	area := workArea
+	if !area.Valid() {
+		area = domain.Rect{X: 0, Y: 0, Width: 1280, Height: 720}
+	}
+	if !isFiniteFloat64(winW) || winW <= 0 {
+		winW = float64(liveBarWindowWidth)
+	}
+	if !isFiniteFloat64(winH) || winH <= 0 {
+		winH = float64(liveBarCompactH)
+	}
+	if !isFiniteFloat64(x) || !isFiniteFloat64(y) {
+		x = area.X + (area.Width-winW)/2
+		y = area.Y
+	}
+
+	maxX := area.X + area.Width - winW
+	if maxX < area.X {
+		clampedX = area.X
+	} else {
+		clampedX = math.Max(area.X, math.Min(x, maxX))
+	}
+	maxY := area.Y + area.Height - winH
+	if maxY < area.Y {
+		clampedY = area.Y
+	} else {
+		clampedY = math.Max(area.Y, math.Min(y, maxY))
+	}
+
+	bestDist := math.Inf(1)
+	if maxY >= area.Y {
+		if d := clampedY - area.Y; d <= liveBarSnapThresholdPx && d < bestDist {
+			bestDist = d
+			edge = "top"
+		}
+		if d := maxY - clampedY; d <= liveBarSnapThresholdPx && d < bestDist {
+			bestDist = d
+			edge = "bottom"
+		}
+	}
+	if maxX >= area.X {
+		if d := clampedX - area.X; d <= liveBarSnapThresholdPx && d < bestDist {
+			bestDist = d
+			edge = "left"
+		}
+		if d := maxX - clampedX; d <= liveBarSnapThresholdPx && d < bestDist {
+			bestDist = d
+			edge = "right"
+		}
+	}
+
+	switch edge {
+	case "top":
+		clampedY = area.Y
+	case "bottom":
+		clampedY = maxY
+	case "left":
+		clampedX = area.X
+	case "right":
+		clampedX = maxX
+	}
+	return clampedX, clampedY, edge
+}
+
+// EscAction identifies the action returned by TwoStageEscController.
+type EscAction uint8
+
+const (
+	EscActionNone EscAction = iota
+	EscActionEmergencyStop
+	EscActionCloseDrawer
+	EscActionHideBar
+)
+
+func (a EscAction) String() string {
+	switch a {
+	case EscActionEmergencyStop:
+		return "emergency_stop"
+	case EscActionCloseDrawer:
+		return "close_drawer"
+	case EscActionHideBar:
+		return "hide_bar"
+	default:
+		return "none"
+	}
+}
+
+// TwoStageEscController implements a monotonic-clock two-stage Escape state machine:
+// busy -> EmergencyStop (arming a 1s secondary hide window); second Esc while idle within 1s -> HideBar;
+// otherwise idle+drawerOpen -> CloseDrawer; idle -> HideBar.
+type TwoStageEscController struct {
+	mu      sync.Mutex
+	nowFn   func() time.Time
+	armed   bool
+	armedAt time.Time
+	window  time.Duration
+}
+
+// NewTwoStageEscController creates a TwoStageEscController using monotonic time.Now when nowFn is nil.
+func NewTwoStageEscController(nowFn func() time.Time) *TwoStageEscController {
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	return &TwoStageEscController{
+		nowFn:  nowFn,
+		window: twoStageEscWindow,
+	}
+}
+
+// HandleEsc evaluates the next Esc action from current busy/drawerOpen state and monotonic clock.
+func (c *TwoStageEscController) HandleEsc(busy bool, drawerOpen bool) EscAction {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	if c.nowFn != nil {
+		now = c.nowFn()
+	}
+	if busy {
+		c.armed = true
+		c.armedAt = now
+		return EscActionEmergencyStop
+	}
+	if c.armed {
+		elapsed := now.Sub(c.armedAt)
+		c.armed = false
+		c.armedAt = time.Time{}
+		if elapsed >= 0 && elapsed <= c.window {
+			return EscActionHideBar
+		}
+	}
+	if drawerOpen {
+		return EscActionCloseDrawer
+	}
+	return EscActionHideBar
+}
+
+// Reset clears any armed secondary hide window.
+func (c *TwoStageEscController) Reset() {
+	c.mu.Lock()
+	c.armed = false
+	c.armedAt = time.Time{}
+	c.mu.Unlock()
 }

@@ -24,7 +24,7 @@
 <p>
   <a href="#looking-for-an-open-source-skydive-alternative">Skydive Alternative</a> ·
   <a href="#product-screenshots">Screenshots</a> ·
-  <a href="#whats-new-in-v060">What's New in v0.6.0</a> ·
+  <a href="#whats-new-in-v070">What's New in v0.7.0</a> ·
   <a href="https://dive.makeup/skills">Skills Catalog</a> ·
   <a href="#downloads--platform-support">Downloads</a> ·
   <a href="#quick-start">Quick Start</a> ·
@@ -42,7 +42,7 @@
 
 If you like the live screen-annotation and voice-guided desktop workflow pioneered by **OpenAI Skydive**, but need **Windows 10/11 &amp; Linux support**, **macOS 14+ compatibility**, **open-source auditability**, or **bring-your-own models (BYOK) &amp; local `$0` tutoring**, **Dive Makeup** is built cleanly from scratch for that exact role:
 
-| Dimension | OpenAI Skydive (Proprietary) | Dive Makeup v0.6.0 (Open-Source Alternative) |
+| Dimension | OpenAI Skydive (Proprietary) | Dive Makeup v0.7.0 (Open-Source Alternative) |
 | :--- | :--- | :--- |
 | **OS Support** | macOS 26+ only at launch | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **License &amp; Runtime** | Closed-source companion inside ChatGPT | **100% Clean-Room Apache-2.0** pure Go + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RSS, zero Electron / WebView) |
@@ -130,9 +130,22 @@ Every screenshot below is captured directly from Dive Makeup `v0.5.3` running na
 
 ---
 
-## What's New in v0.6.0
+## What's New in v0.7.0
 
-`v0.6.0` launches the **Desktop Skills Ecosystem** at **[`dive.makeup/skills`](https://dive.makeup/skills)** — **13 official Apache-2.0, read-only (`guide_only` / `L0`), zero-script visual guidance packs** with offline **Ed25519 cryptographic signing**, **`agentskills.io` `SKILL.md` compatibility**, and interactive **Record a Skill** — alongside **Dual-Store Compliance &amp; Packaging Readiness** for Mac App Store and Microsoft Store:
+`v0.7.0` reimagines the everyday desktop companion experience with a **redesigned Floating Island (`260×44` LiveBar + `368px` IslandSheet + 8-row Quick Settings)**, **4-step cinematic Onboarding with 1+3 AI setup**, a **10-platform single-key Registry &amp; out-of-process read-only CLI subscription bridges**, **real-time audio RMS Mascot &amp; next-gen overlay motion**, and **full 8-locale tutoring &amp; macOS display reliability (Issues #11 &amp; #12)**:
+
+| Pillar | Capabilities Delivered in v0.7.0 |
+| :--- | :--- |
+| **Floating Island &amp; Quick Settings** | Always-accessible **`260×44` non-focusing floating LiveBar** (collapses to a `44×44` mini-orb, snaps smoothly to screen edges, hides cleanly when `IslandSheet` expands so there is zero double-bar overlap), paired with a focusable **`368px` frosted-glass `IslandSheet`** featuring dynamic reply height, an **8-row instant-apply Quick Settings drawer** (`Your AI`, `Desktop Skills`, `Voice & Sound`, `Safety`, `Access`, `Shortcut`, `Show in / Open at login`, `More` with live `Custom Instructions` &amp; `What you can say`), **13 zero-latency (`0ms`) M1-safe local commands** (EN/ZH), and a deduplicated native tray / menu bar menu. |
+| **4-Step Cinematic Onboarding &amp; 1+3 AI Setup** | **`720×596` Deep-Dive Gauge** linear 4-stage onboarding: `Welcome` (simulated preview &amp; 3s offline Sandbox CTA) → `Permissions` (Finder reveal &amp; Text-Only mode) → `Choose your AI` 1+3 picker (locale-aware Hero card: Alibaba Cloud Bailian for ZH / Google Gemini 4 Live for EN+, background Local model download, **10-platform API Key Registry**, and **Zero-Key CLI Subscription Bridges**) → `Practice` coach card &amp; unified `CmdOrCtrl+Shift+Space` shortcut. |
+| **10-Platform Key Registry &amp; CLI Bridges (`!mas && !msstore`)** | Unified transactional **10-platform API key registry** (`Bailian/DashScope`, `Google Gemini`, `OpenAI`, `Volcengine Doubao` with honest dual-key separation, `DeepSeek`, `Zhipu BigModel`, `ModelScope`, `OpenRouter`, `Vercel AI Gateway`, and `Custom/LAN` with opt-in `AllowLANPlaintextHTTP` excluding IPv6 IMDS). Out-of-process read-only **CLI subscription bridges** inside `cmd/dive-runtime` (`Codex App-Server`, `OpenCode ACP`, `Claude Code`, `Pi RPC`, plus Tier-2 ACP bridges) stay isolated behind `MsgCLIBridge` (`RoleUI` only) and are compiled out of Mac App Store (`-tags=mygo_appstore,mas`) &amp; Microsoft Store (`-tags=msstore`) builds (Gate 7: zero `os/exec` in store binaries). |
+| **Real-Time Audio RMS, Earcons &amp; Overlay Motion** | Lock-free atomic audio RMS side-tap driving a **9-state expressive Mascot &amp; live waveform**; echo-safe audio earcons (`PlayCueFloat32`) gated behind `EchoGate`; **WCAG AA (`>= 4.5:1`)** contrast-verified theme tokens with OS-native radii/vibrancy; click-through inverse **Spotlight scrim**, dual-stroke progressive annotations, WCAG-adaptive numbered badges (`1/2/3`), **ghost cursor + click ripples**, and two-stage `Esc` control. |
+| **Security, Localization &amp; macOS Display Fix (Issues #11 &amp; #12)** | Hardened `cmd/dive-approval` with single-point bounded Unicode control/bidi/`U+2028`/`U+2029` escaping, fail-closed truncation, `OnShow`-only arming, and full **8-language localization**. **Issue #11**: default AI Tutor replies now follow the active system/UI language across all 8 locales (`en`, `zh`, `zh-TW`, `ja`, `de`, `ko`, `es`, `fr`), alongside 8-locale coverage across Onboarding, Quick Settings, Tray, and `dive-approval`. **Issue #12**: auto-prunes stale disconnected `CGDirectDisplayID` ghost entries on toggle/Save (with transparent warning), fixes `ShareFollowActive` fallback, replaces silent ScreenCaptureKit empty-display drops with actionable diagnostics, and upgrades `--doctor` to report exact authorized/missing display IDs. |
+
+<details>
+<summary><strong>v0.6.0 Highlights (Desktop Skills Ecosystem, Ed25519 Signing &amp; Dual-Store Readiness)</strong></summary>
+
+`v0.6.0` launched the **Desktop Skills Ecosystem** at **[`dive.makeup/skills`](https://dive.makeup/skills)** — **13 official Apache-2.0, read-only (`guide_only` / `L0`), zero-script visual guidance packs** with offline **Ed25519 cryptographic signing**, **`agentskills.io` `SKILL.md` compatibility**, and interactive **Record a Skill** — alongside **Dual-Store Compliance &amp; Packaging Readiness** for Mac App Store and Microsoft Store:
 
 | Pillar | Capabilities Delivered in v0.6.0 |
 | :--- | :--- |
@@ -141,6 +154,8 @@ Every screenshot below is captured directly from Dive Makeup `v0.5.3` running na
 | **`SKILL.md` Compat, Record a Skill &amp; Step Navigation** | Standard **`agentskills.io` `SKILL.md` compatibility fallback**, interactive **Record a Skill** draft capture with hash-bound approval, and **bidirectional step navigation (`Prev` / `Next` / `Skip`) + Dry-Run preview** inside both Control Center and LiveBar. |
 | **Dual-Store Compliance &amp; Consent Gate** | Explicit **third-party cloud AI data-sharing consent gate** with one-click revocation (local &amp; offline sandbox sessions exempt), backed by a published zero-telemetry **[Privacy Policy](https://dive.makeup/privacy)** and **[Support Center](https://dive.makeup/support)**. |
 | **Channel-Isolated Store Packaging** | Cleanly separated store build tags: **`-tags=mygo_appstore,mas`** (Mac App Store with **0-SPI gate**) and **`-tags=msstore`** (Microsoft Store with **PerMonitorV2 DPI manifest** and **WACK 24/24 verified packaging pipeline**). |
+
+</details>
 
 <details>
 <summary><strong>v0.5.0 – v0.5.3 Highlights (5-Backend Local Engine, 2× Zoom Grounding &amp; OS Hardening)</strong></summary>
@@ -253,9 +268,9 @@ go build -o bin/ ./cmd/...
 ./scripts/check_third_party_licenses.sh
 
 # Build reproducible installers locally
-VERSION=0.6.0 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.6.0 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.6.0 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.0 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.0 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.0 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -306,9 +321,9 @@ For real-OS desktop verification (`pywinauto` UIA + click-through + broker force
 | Milestone | Status | Focus |
 | :--- | :--- | :--- |
 | **`v0.2` – `v0.5`** | Shipped | Multi-process isolation (`ADR-0001`–`0006`), M1 read-only Tutor &amp; M1.5 `SafetyBroker`, 4-tier Model Studio, 5-backend Local Engine, Doubao/Responses, MCP 2.0, Linux M4, and S01–S32 safety hardening |
-| **`v0.6.0`** | **Shipped (Latest)** | **Desktop Skills Ecosystem** (`dive.makeup/skills`, 13 signed Apache-2.0 visual packs, `SKILL.md` compat, Record a Skill) &amp; **Dual-Store Compliance / Packaging** (cloud AI consent gate, MAS 0-SPI &amp; Microsoft Store WACK 24/24) |
-| **`v0.7`** | Planned | Next-gen visual tutor (`Ghost Cursor`, `Step Guide`, `Before/After` verification, `Region Follow`), task-scoped encrypted context memory &amp; compact floating Orb LiveBar |
-| **`v0.8` – `v0.9`** | Planned | **`Dive Runtime`** headless Go SDK for AI harnesses &amp; **`Dive Benchmark`** reproducible public evaluation suite |
+| **`v0.6.0`** | Shipped | **Desktop Skills Ecosystem** (`dive.makeup/skills`, 13 signed Apache-2.0 visual packs, `SKILL.md` compat, Record a Skill) &amp; **Dual-Store Compliance / Packaging** (cloud AI consent gate, MAS 0-SPI &amp; Microsoft Store WACK 24/24) |
+| **`v0.7.0`** | **Shipped (Current)** | **Floating Island (`260×44` + `368px` IslandSheet) &amp; 8-Row Quick Settings**, 4-step Onboarding &amp; 1+3 AI setup, 10-platform Key Registry, read-only CLI Bridges (`!mas && !msstore`), Audio RMS Mascot &amp; overlay motion, hardened 8-locale `dive-approval`, and **Issues #11 &amp; #12** fixes |
+| **`v0.8` – `v0.9`** | Planned | Task-scoped encrypted context memory, **`Dive Runtime`** headless Go SDK for AI harnesses &amp; **`Dive Benchmark`** reproducible public evaluation suite |
 | **`v1.0`** | Planned | Cross-platform stability certification, third-party security audit &amp; full store / package-manager distribution |
 
 ---
@@ -321,7 +336,7 @@ Dive Makeup is a **100% Clean-Room** Apache-2.0 implementation with zero AGPL, G
 - [Privacy Policy (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [Support Center (`dive.makeup/support`)](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass Design Specification](docs/DESIGN.md)
-- [Product Roadmap (`v0.6.0` – `v1.0`)](docs/ROADMAP.md)
+- [Product Roadmap (`v0.7.0` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: Architecture Baseline](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 Read-Only Boundaries](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 Controlled Execution &amp; SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

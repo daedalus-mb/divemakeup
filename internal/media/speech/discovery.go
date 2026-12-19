@@ -29,18 +29,19 @@ type DiscoveredModel struct {
 
 // DiscoverOptions controls dynamic model listing and vision/remote filtering.
 type DiscoverOptions struct {
-	BaseURL           string
-	APIKeyBytes       []byte
-	AllowOllamaRemote bool
-	VisionOnly        bool
-	Timeout           time.Duration
+	BaseURL               string
+	AllowLANPlaintextHTTP bool
+	APIKeyBytes           []byte
+	AllowOllamaRemote     bool
+	VisionOnly            bool
+	Timeout               time.Duration
 }
 
 // FetchModels fetches available models from an OpenAI-compatible /models endpoint or Ollama loopback server.
 // For loopback Ollama hosts, it additionally queries /api/show per model (bounded to 24 models) to verify
 // capabilities.vision and detect silent cloud forwarding (remote_host / remote_model).
 func FetchModels(ctx context.Context, opts DiscoverOptions) ([]DiscoveredModel, error) {
-	norm, err := config.VerifyCustomHTTPEndpoint(opts.BaseURL)
+	norm, err := config.VerifyCustomHTTPEndpointWithPolicy(opts.BaseURL, opts.AllowLANPlaintextHTTP)
 	if err != nil {
 		return nil, err
 	}

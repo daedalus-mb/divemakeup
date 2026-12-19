@@ -86,11 +86,12 @@ func EncodePCM16WAV(pcm16 []byte, sampleRate int) []byte {
 
 // STTConfig configures the standalone pure-Go HTTP STT adapter.
 type STTConfig struct {
-	BaseURL    string
-	Model      string
-	Language   string
-	Timeout    time.Duration
-	APIKeyFunc func() ([]byte, error)
+	BaseURL               string
+	AllowLANPlaintextHTTP bool
+	Model                 string
+	Language              string
+	Timeout               time.Duration
+	APIKeyFunc            func() ([]byte, error)
 }
 
 // STTClient sends WAV-encoded audio to an OpenAI-compatible /audio/transcriptions or local whisper-server endpoint.
@@ -101,7 +102,7 @@ type STTClient struct {
 
 // NewSTTClient validates BaseURL and returns a hardened HTTP STT client.
 func NewSTTClient(cfg STTConfig) (*STTClient, error) {
-	u, err := config.VerifyCustomHTTPEndpoint(cfg.BaseURL)
+	u, err := config.VerifyCustomHTTPEndpointWithPolicy(cfg.BaseURL, cfg.AllowLANPlaintextHTTP)
 	if err != nil {
 		return nil, fmt.Errorf("speech stt: %w", err)
 	}
@@ -328,12 +329,13 @@ func (s *SpeculativeSTT) Stats() (reused, aborted int) {
 
 // TTSConfig configures the standalone pure-Go HTTP TTS adapter (OpenAI /audio/speech or local Kokoro/Piper HTTP).
 type TTSConfig struct {
-	BaseURL    string
-	Model      string
-	Voice      string
-	Speed      float64
-	Timeout    time.Duration
-	APIKeyFunc func() ([]byte, error)
+	BaseURL               string
+	AllowLANPlaintextHTTP bool
+	Model                 string
+	Voice                 string
+	Speed                 float64
+	Timeout               time.Duration
+	APIKeyFunc            func() ([]byte, error)
 }
 
 // TTSClient synthesizes short spoken replies as 24kHz PCM16LE bytes for PlaybackClock.
@@ -344,7 +346,7 @@ type TTSClient struct {
 
 // NewTTSClient validates BaseURL and returns a hardened HTTP TTS client.
 func NewTTSClient(cfg TTSConfig) (*TTSClient, error) {
-	u, err := config.VerifyCustomHTTPEndpoint(cfg.BaseURL)
+	u, err := config.VerifyCustomHTTPEndpointWithPolicy(cfg.BaseURL, cfg.AllowLANPlaintextHTTP)
 	if err != nil {
 		return nil, fmt.Errorf("speech tts: %w", err)
 	}

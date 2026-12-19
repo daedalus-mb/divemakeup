@@ -28,10 +28,11 @@ func (c Config) validateV030Extensions() error {
 	if err := validateReasoningEffort("planner.reasoning_effort", c.Planner.ReasoningEffort); err != nil {
 		return err
 	}
-	switch c.Planner.CLIBridge {
-	case CLIBridgeNone, CLIBridgeCodex, CLIBridgeClaude:
-	default:
+	if !c.Planner.CLIBridge.Valid() {
 		return fmt.Errorf("%w: unsupported planner.cli_bridge %q", ErrInvalidConfig, c.Planner.CLIBridge)
+	}
+	if c.Planner.CLIBridge.IsTier2() && !c.Planner.CLIBridgeTier2OptIn {
+		return fmt.Errorf("%w: tier-2 planner.cli_bridge %q requires planner.cli_bridge_tier2_opt_in=true", ErrInvalidConfig, c.Planner.CLIBridge)
 	}
 	if c.Planner.MaxImagesPerTask < 0 || c.Planner.MaxImagesPerTask > MaxPlannerImagesPerTaskCeiling {
 		return fmt.Errorf("%w: planner.max_images_per_task must be in [0, %d]", ErrInvalidConfig, MaxPlannerImagesPerTaskCeiling)
@@ -51,7 +52,7 @@ func (c Config) validateV030Extensions() error {
 		return err
 	}
 	if (decActive && c.Decision.EffectiveBackend() == DecisionBackendOpenAI) || strings.TrimSpace(c.Decision.OpenAIURL) != "" {
-		if _, err := VerifyCustomHTTPEndpoint(c.Decision.OpenAIURL); err != nil {
+		if _, err := VerifyCustomHTTPEndpointWithPolicy(c.Decision.OpenAIURL, c.Privacy.AllowLANPlaintextHTTP); err != nil {
 			return fmt.Errorf("%w: decision.openai_base_url: %v", ErrDisallowedEndpoint, err)
 		}
 	}
@@ -59,7 +60,7 @@ func (c Config) validateV030Extensions() error {
 		return err
 	}
 	if (decActive && c.Decision.EffectiveBackend() == DecisionBackendJev) || strings.TrimSpace(c.Decision.JevURL) != "" {
-		if _, err := VerifyCustomHTTPEndpoint(c.Decision.JevURL); err != nil {
+		if _, err := VerifyCustomHTTPEndpointWithPolicy(c.Decision.JevURL, c.Privacy.AllowLANPlaintextHTTP); err != nil {
 			return fmt.Errorf("%w: decision.jev_base_url: %v", ErrDisallowedEndpoint, err)
 		}
 	}
@@ -83,7 +84,7 @@ func (c Config) validateV030Extensions() error {
 		return err
 	}
 	if c.Grounding.Enabled || strings.TrimSpace(c.Grounding.BaseURL) != "" {
-		if _, err := VerifyCustomHTTPEndpoint(c.Grounding.BaseURL); err != nil {
+		if _, err := VerifyCustomHTTPEndpointWithPolicy(c.Grounding.BaseURL, c.Privacy.AllowLANPlaintextHTTP); err != nil {
 			return fmt.Errorf("%w: grounding.base_url: %v", ErrDisallowedEndpoint, err)
 		}
 	}
@@ -98,14 +99,14 @@ func (c Config) validateV030Extensions() error {
 		if c.Speech.EffectiveSTTProvider() == SpeechSTTNone {
 			return fmt.Errorf("%w: speech.stt_provider must be selected when stt_enabled is true", ErrInvalidConfig)
 		}
-		if _, err := VerifyCustomHTTPEndpoint(c.Speech.STTBaseURL); err != nil {
+		if _, err := VerifyCustomHTTPEndpointWithPolicy(c.Speech.STTBaseURL, c.Privacy.AllowLANPlaintextHTTP); err != nil {
 			return fmt.Errorf("%w: speech.stt_base_url: %v", ErrDisallowedEndpoint, err)
 		}
 		if c.Speech.EffectiveSTTProvider() == SpeechSTTLocalWhisper && !IsLoopbackEndpoint(c.Speech.STTBaseURL) {
 			return fmt.Errorf("%w: speech.stt_base_url for local_whisper must target loopback (127.0.0.1/localhost)", ErrDisallowedEndpoint)
 		}
 	} else if strings.TrimSpace(c.Speech.STTBaseURL) != "" {
-		if _, err := VerifyCustomHTTPEndpoint(c.Speech.STTBaseURL); err != nil {
+		if _, err := VerifyCustomHTTPEndpointWithPolicy(c.Speech.STTBaseURL, c.Privacy.AllowLANPlaintextHTTP); err != nil {
 			return fmt.Errorf("%w: speech.stt_base_url: %v", ErrDisallowedEndpoint, err)
 		}
 	}
@@ -125,14 +126,14 @@ func (c Config) validateV030Extensions() error {
 		if c.Speech.EffectiveTTSProvider() == SpeechTTSNone {
 			return fmt.Errorf("%w: speech.tts_provider must be selected when tts_enabled is true", ErrInvalidConfig)
 		}
-		if _, err := VerifyCustomHTTPEndpoint(c.Speech.TTSBaseURL); err != nil {
+		if _, err := VerifyCustomHTTPEndpointWithPolicy(c.Speech.TTSBaseURL, c.Privacy.AllowLANPlaintextHTTP); err != nil {
 			return fmt.Errorf("%w: speech.tts_base_url: %v", ErrDisallowedEndpoint, err)
 		}
 		if c.Speech.EffectiveTTSProvider() == SpeechTTSLocalHTTP && !IsLoopbackEndpoint(c.Speech.TTSBaseURL) {
 			return fmt.Errorf("%w: speech.tts_base_url for local_http must target loopback (127.0.0.1/localhost)", ErrDisallowedEndpoint)
 		}
 	} else if strings.TrimSpace(c.Speech.TTSBaseURL) != "" {
-		if _, err := VerifyCustomHTTPEndpoint(c.Speech.TTSBaseURL); err != nil {
+		if _, err := VerifyCustomHTTPEndpointWithPolicy(c.Speech.TTSBaseURL, c.Privacy.AllowLANPlaintextHTTP); err != nil {
 			return fmt.Errorf("%w: speech.tts_base_url: %v", ErrDisallowedEndpoint, err)
 		}
 	}
@@ -185,7 +186,13 @@ func (g GroundingConfig) EffectiveMode() GroundingMode {
 
 // KeyOptional reports whether the L2 grounding endpoint targets loopback (Ollama / MLX / local sidecar).
 func (g GroundingConfig) KeyOptional() bool {
-	return IsLoopbackEndpoint(g.BaseURL)
+	return g.KeyOptionalWithPolicy(false)
+}
+
+// KeyOptionalWithPolicy reports whether the L2 grounding endpoint is a valid keyless local endpoint
+// under the specified LAN plaintext HTTP policy.
+func (g GroundingConfig) KeyOptionalWithPolicy(allowLAN bool) bool {
+	return IsKeylessLocalEndpoint(g.BaseURL, allowLAN)
 }
 
 // EffectiveSTTProvider returns the normalized standalone STT backend.

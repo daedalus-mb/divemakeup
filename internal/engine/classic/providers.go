@@ -251,14 +251,15 @@ func stripMarkdownFence(s string) string {
 // OpenAICompatConfig configures an OpenAI-compatible Classic planner (OpenCode Go DeepSeek V4.1 Flash,
 // OpenAI GPT, Ollama, or LM Studio).
 type OpenAICompatConfig struct {
-	Endpoint     string
-	Model        string
-	APIKey       string
-	APIKeyBytes  []byte // Optional byte-slice secret avoiding immutable Go string copies (Astra P2-6).
-	ExtraHeaders map[string]string
-	SendImage    bool
-	Timeout      time.Duration
-	HTTPClient   *http.Client
+	Endpoint              string
+	AllowLANPlaintextHTTP bool
+	Model                 string
+	APIKey                string
+	APIKeyBytes           []byte // Optional byte-slice secret avoiding immutable Go string copies (Astra P2-6).
+	ExtraHeaders          map[string]string
+	SendImage             bool
+	Timeout               time.Duration
+	HTTPClient            *http.Client
 }
 
 // OpenAICompatPlanner implements Planner over OpenAI-compatible Chat Completions endpoints.
@@ -275,8 +276,8 @@ type OpenAICompatPlanner struct {
 
 // NewOpenAICompatPlanner validates endpoint TLS/loopback rules and initializes a hardened OpenAI-compatible planner.
 func NewOpenAICompatPlanner(cfg OpenAICompatConfig) (*OpenAICompatPlanner, error) {
-	ep := strings.TrimSpace(cfg.Endpoint)
-	if err := decision.ValidateDecisionEndpoint(ep); err != nil {
+	ep, err := decision.ValidateDecisionEndpointWithPolicy(strings.TrimSpace(cfg.Endpoint), cfg.AllowLANPlaintextHTTP)
+	if err != nil {
 		return nil, fmt.Errorf("classic openai: %w", err)
 	}
 	model := strings.TrimSpace(cfg.Model)
@@ -419,14 +420,15 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 
 // AnthropicCompatConfig configures an Anthropic Messages API planner with strict security parity (Codex P1-4).
 type AnthropicCompatConfig struct {
-	Endpoint         string
-	Model            string
-	APIKey           string
-	APIKeyBytes      []byte // Optional byte-slice secret avoiding immutable Go string copies (Astra P2-6).
-	AnthropicVersion string
-	SendImage        bool
-	Timeout          time.Duration
-	HTTPClient       *http.Client
+	Endpoint              string
+	AllowLANPlaintextHTTP bool
+	Model                 string
+	APIKey                string
+	APIKeyBytes           []byte // Optional byte-slice secret avoiding immutable Go string copies (Astra P2-6).
+	AnthropicVersion      string
+	SendImage             bool
+	Timeout               time.Duration
+	HTTPClient            *http.Client
 }
 
 // AnthropicCompatPlanner implements Planner over Anthropic /v1/messages using structured tool_use.
@@ -448,7 +450,8 @@ func NewAnthropicCompatPlanner(cfg AnthropicCompatConfig) (*AnthropicCompatPlann
 	if ep == "" {
 		ep = "https://api.anthropic.com/v1/messages"
 	}
-	if err := decision.ValidateDecisionEndpoint(ep); err != nil {
+	ep, err := decision.ValidateDecisionEndpointWithPolicy(ep, cfg.AllowLANPlaintextHTTP)
+	if err != nil {
 		return nil, fmt.Errorf("classic anthropic: %w", err)
 	}
 	model := strings.TrimSpace(cfg.Model)
@@ -703,8 +706,8 @@ type OpenAIResponsesPlanner struct {
 
 // NewOpenAIResponsesPlanner validates endpoint TLS/loopback rules and initializes an OpenAI Responses planner.
 func NewOpenAIResponsesPlanner(cfg OpenAICompatConfig) (*OpenAIResponsesPlanner, error) {
-	ep := strings.TrimSpace(cfg.Endpoint)
-	if err := decision.ValidateDecisionEndpoint(ep); err != nil {
+	ep, err := decision.ValidateDecisionEndpointWithPolicy(strings.TrimSpace(cfg.Endpoint), cfg.AllowLANPlaintextHTTP)
+	if err != nil {
 		return nil, fmt.Errorf("classic openai_responses: %w", err)
 	}
 	model := strings.TrimSpace(cfg.Model)

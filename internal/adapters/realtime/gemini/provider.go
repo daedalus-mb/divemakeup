@@ -76,6 +76,7 @@ type Options struct {
 	Budget                   *control.SessionBudget
 	Voice                    string
 	Instructions             string
+	LanguageDirective        string
 	MaxOutputTokens          int
 	ReadLimitBytes           int64
 	DialTimeout              time.Duration
@@ -749,7 +750,7 @@ func (p *Provider) dialAndSetup(ctx context.Context, resumeHandle string) (*conn
 	setupPayloadBytes, err := buildSetupPayload(
 		model,
 		p.opts.Voice,
-		p.opts.Instructions,
+		effectiveBaseInstructionsWithLang(p.opts.Instructions, p.opts.LanguageDirective),
 		resumeHandle,
 		p.opts.MaxOutputTokens,
 		p.opts.CompressionTriggerTokens,

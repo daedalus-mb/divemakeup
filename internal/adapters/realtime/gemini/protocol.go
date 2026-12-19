@@ -201,6 +201,14 @@ func effectiveBaseInstructions(custom string) string {
 	return DefaultSystemInstructions
 }
 
+func effectiveBaseInstructionsWithLang(custom, langDirective string) string {
+	base := effectiveBaseInstructions(custom)
+	if dir := strings.TrimSpace(langDirective); dir != "" {
+		return base + "\n\n" + dir
+	}
+	return base
+}
+
 // --- Outbound BidiGenerateContent client frames ---
 
 type setupEnvelope struct {

@@ -24,7 +24,7 @@
 <p>
   <a href="#auf-der-suche-nach-einer-open-source-skydive-alternative">Skydive-Vergleich</a> ·
   <a href="#produkt-screenshots">Screenshots</a> ·
-  <a href="#neu-in-v060">Neu in v0.6.0</a> ·
+  <a href="#neu-in-v070">Neu in v0.7.0</a> ·
   <a href="https://dive.makeup/de/skills">Skills-Katalog</a> ·
   <a href="#downloads--plattformunterstützung">Downloads</a> ·
   <a href="#schnellstart">Schnellstart</a> ·
@@ -42,7 +42,7 @@
 
 Wenn Sie den Live-Bildschirm-Annotations- und Sprach-Workflow von **OpenAI Skydive** schätzen, aber **Windows 10/11- &amp; Linux-Unterstützung**, **macOS 14+-Kompatibilität**, **vollständige Open-Source-Prüfbarkeit** oder **BYOK (eigene API-Keys) &amp; lokale 0-€-Modelle** benötigen, wurde **Dive Makeup** sauber von Grund auf genau dafür entwickelt:
 
-| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.6.0 (Open-Source-Alternative) |
+| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.7.0 (Open-Source-Alternative) |
 | :--- | :--- | :--- |
 | **Betriebssysteme** | Zum Start nur macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **Lizenz &amp; Laufzeit** | Geschlossener Client in ChatGPT | **100 % Clean-Room Apache-2.0**, reines Go + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RAM, kein Electron/WebView) |
@@ -130,7 +130,20 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup nativ auf macOS 14 Son
 
 ---
 
-## Neu in v0.6.0
+## Neu in v0.7.0
+
+`v0.7.0` gestaltet den täglichen Desktop-Begleiter grundlegend neu mit der **Floating Island (`260×44` LiveBar + `368px` IslandSheet + 8-zeilige Schnelleinstellungen)**, dem **4-stufigen Onboarding mit 1+3 KI-Setup**, einer **10-Plattform-Schlüsselregistry &amp; schreibgeschützten CLI-Abo-Brücken**, einem **Echtzeit-Audio-RMS-Maskottchen &amp; moderner Overlay-Motion** sowie **voller 8-Sprachen-Lokalisierung und macOS-Display-Zuverlässigkeit (Issues #11 &amp; #12)**:
+
+| Säule | Funktionen in v0.7.0 |
+| :--- | :--- |
+| **Floating Island &amp; 8-zeilige Schnelleinstellungen** | Immer erreichbare **`260×44` nicht-fokussierende LiveBar** (klappt zu einem `44×44` Mini-Orb zusammen, rastet sanft an Bildschirmrändern ein und blendet sich bei erweitertem `IslandSheet` ohne Doppelbalken aus) plus fokussierbares **`368px` Milchglas-`IslandSheet`** mit dynamischer Antworthöhe, **8 sofort wirksamen Einstellungszeilen** (`Your AI`, `Desktop Skills`, `Voice & Sound`, `Safety`, `Access`, `Shortcut`, `Show in / Open at login`, `More` mit Live-`Custom Instructions` &amp; `What you can say`), **13 latenzfreien (`0ms`) M1-sicheren Lokalbefehlen** (EN/ZH) und dedupliziertem nativen Tray-/Menüleistenmenü. |
+| **4-stufiges Onboarding &amp; 1+3 KI-Setup** | Lineares **`720×596` Deep-Dive-Gauge**-Onboarding: `Willkommen` (simulierte Vorschau &amp; 3s Offline-Sandbox) → `Berechtigungen` (Finder-Anzeige &amp; Text-Only-Modus) → `KI wählen` 1+3 Auswahl (sprachabhängige Hero-Karte: Alibaba Cloud Bailian für ZH / Google Gemini 4 Live für EN+, lokaler Hintergrund-Download, **10-Plattform-API-Key-Registry** &amp; **Key-freie CLI-Abo-Brücken**) → `Üben` Coach-Karte &amp; einheitliches `CmdOrCtrl+Shift+Space`-Kürzel. |
+| **10-Plattform-Key-Registry &amp; CLI-Brücken (`!mas && !msstore`)** | Einheitliche transaktionale **10-Plattform-Schlüsselregistry** (`Bailian/DashScope`, `Google Gemini`, `OpenAI`, `Volcengine Doubao` mit ehrlicher Dual-Key-Trennung, `DeepSeek`, `Zhipu BigModel`, `ModelScope`, `OpenRouter`, `Vercel AI Gateway`, `Custom/LAN` mit Opt-in `AllowLANPlaintextHTTP` exkl. IPv6 IMDS). Prozessgetrennte schreibgeschützte **CLI-Abo-Brücken** in `cmd/dive-runtime` (`Codex App-Server`, `OpenCode ACP`, `Claude Code`, `Pi RPC`, Tier-2 ACP) bleiben hinter `MsgCLIBridge` (nur `RoleUI`) isoliert und werden aus Mac App Store (`-tags=mygo_appstore,mas`) &amp; Microsoft Store (`-tags=msstore`) Builds entfernt (Gate 7: null `os/exec` in Store-Binaries). |
+| **Echtzeit-Audio-RMS, Echo-sichere Earcons &amp; Overlay-Motion** | Lock-freier atomarer Audio-RMS-Side-Tap steuert ein **9-Zustands-Maskottchen &amp; Live-Wellenform**; echo-sichere Hinweistöne (`PlayCueFloat32`) hinter `EchoGate`; **WCAG AA (`>= 4.5:1`)** geprüfte Theme-Tokens mit OS-nativen Radien/Transparenz; klickdurchlässiges inverses **Spotlight-Scrim**, zweistufige progressive Striche, WCAG-adaptive Nummernbadges (`1/2/3`), **Ghost-Cursor + Klick-Wellen** und zweistufige `Esc`-Steuerung. |
+| **Sicherheit, 8 Sprachen &amp; macOS-Display-Fix (Issues #11 &amp; #12)** | Gehärtetes `cmd/dive-approval` mit begrenztem Single-Point-Escaping für Unicode-Steuer-/Bidi-/`U+2028`/`U+2029`-Zeichen, Fail-Closed-Kürzung, `OnShow`-gebundenem Arming und **voller 8-Sprachen-Lokalisierung**. **Issue #11**: Standardantworten des AI-Tutors folgen nun automatisch der System-/UI-Sprache (`en`, `zh`, `zh-TW`, `ja`, `de`, `ko`, `es`, `fr`), inkl. Onboarding, Schnelleinstellungen, Tray &amp; `dive-approval`. **Issue #12**: entfernt veraltete `CGDirectDisplayID`-Geistereinträge beim Umschalten/Speichern (mit klarer Warnung), korrigiert `ShareFollowActive`-Fallback, ersetzt stumme ScreenCaptureKit-Leerdrops durch hilfreiche Diagnosen und zeigt in `--doctor` exakte autorisierte/fehlende Display-IDs an. |
+
+<details>
+<summary><strong>v0.6.0 Highlights (Desktop-Skills-Ökosystem, Ed25519-Signierung &amp; Dual-Store-Readiness)</strong></summary>
 
 `v0.6.0` startet das **Desktop-Skills-Ökosystem** unter **[`dive.makeup/de/skills`](https://dive.makeup/de/skills)** — **13 offizielle Apache-2.0-Pakete, schreibgeschützt (`guide_only` / `L0`) und skriptfrei** mit kryptografischer **Offline-Ed25519-Signatur**, **`agentskills.io` `SKILL.md`-Kompatibilität** und interaktivem **Record a Skill** — begleitet von **Dual-Store-Compliance &amp; kanalgetrenntem Packaging** für Mac App Store und Microsoft Store:
 
@@ -141,6 +154,8 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup nativ auf macOS 14 Son
 | **`SKILL.md`, Record a Skill &amp; Schrittnavigation** | Standard-**`agentskills.io` `SKILL.md`-Kompatibilitäts-Fallback**, interaktives **Record a Skill** mit Hash-gebundener Freigabe sowie **bidirektionale Schrittnavigation (`Zurück` / `Weiter` / `Überspringen`) &amp; Dry-Run-Vorschau** in Kontrollzentrum und LiveBar. |
 | **Dual-Store-Compliance &amp; Einwilligungs-Gate** | Explizites **Einwilligungs-Gate für Drittanbieter-Cloud-KI-Datenfreigaben** mit Ein-Klick-Widerruf (lokale &amp; Sandbox-Sitzungen ausgenommen), dazu **[Datenschutzerklärung](https://dive.makeup/privacy)** (ohne Telemetrie) und **[Support-Center](https://dive.makeup/support)**. |
 | **Kanalgetrenntes Store-Packaging** | Strikt getrennte Build-Tags: **`-tags=mygo_appstore,mas`** (Mac App Store mit **0-SPI-Gate**) und **`-tags=msstore`** (Microsoft Store mit **PerMonitorV2-DPI-Manifest** &amp; **WACK 24/24**-geprüfter Pipeline). |
+
+</details>
 
 <details>
 <summary><strong>v0.5.0 – v0.5.3 Highlights (5-Backend lokale Engine, 2×-Zoom-Grounding &amp; OS-Härtung)</strong></summary>
@@ -215,9 +230,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.6.0 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.6.0 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.6.0 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.0 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.0 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.0 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -261,9 +276,9 @@ Details zur echten Desktop-Verifikation finden Sie in **[`qa/README.md`](qa/READ
 | Meilenstein | Status | Schwerpunkt |
 | :--- | :--- | :--- |
 | **`v0.2` – `v0.5`** | Veröffentlicht | Mehrprozess-Isolation (`ADR-0001`–`0006`), M1 Read-Only &amp; M1.5 `SafetyBroker`, 4-Stufen-Modellstudio, 5-Backend lokale Engine, Doubao/Responses, MCP 2.0, Linux M4 &amp; S01–S32 |
-| **`v0.6.0`** | **Veröffentlicht (Aktuell)** | **Desktop-Skills-Ökosystem** (`dive.makeup/de/skills`, 13 signierte visuelle Apache-2.0-Pakete, `SKILL.md`-Kompatibilität, Record a Skill) &amp; **Dual-Store-Compliance / Packaging** (Einwilligungs-Gate, MAS 0-SPI &amp; MS Store WACK 24/24) |
-| **`v0.7`** | Geplant | Visueller Tutor der nächsten Generation (`Ghost Cursor`, `Step Guide`, Vorher/Nachher-Prüfung, `Region Follow`), aufgabenbezogener verschlüsselter Speicher &amp; Orb-LiveBar |
-| **`v0.8` – `v0.9`** | Geplant | **`Dive Runtime`** Headless-Go-SDK für KI-Harnesses &amp; **`Dive Benchmark`** reproduzierbare öffentliche Evaluation |
+| **`v0.6.0`** | Veröffentlicht | **Desktop-Skills-Ökosystem** (`dive.makeup/de/skills`, 13 signierte visuelle Apache-2.0-Pakete, `SKILL.md`-Kompatibilität, Record a Skill) &amp; **Dual-Store-Compliance / Packaging** (Einwilligungs-Gate, MAS 0-SPI &amp; MS Store WACK 24/24) |
+| **`v0.7.0`** | **Veröffentlicht (Aktuell)** | **Floating Island (`260×44` + `368px` IslandSheet) &amp; 8-zeilige Schnelleinstellungen**, 4-stufiges Onboarding &amp; 1+3 KI-Setup, 10-Plattform-Key-Registry, schreibgeschützte CLI-Brücken (`!mas && !msstore`), Audio-RMS-Maskottchen &amp; Overlay-Motion, 8-Sprachen-`dive-approval` &amp; **Issues #11 / #12** |
+| **`v0.8` – `v0.9`** | Geplant | Aufgabenbezogener verschlüsselter Kontextspeicher, **`Dive Runtime`** Headless-Go-SDK für KI-Harnesses &amp; **`Dive Benchmark`** reproduzierbare öffentliche Evaluation |
 | **`v1.0`** | Geplant | Plattformübergreifende Zertifizierung, externes Sicherheitsaudit &amp; vollständige Store-/Paketmanager-Verteilung |
 
 ---
@@ -276,7 +291,7 @@ Dive Makeup ist eine **100 % Clean-Room**-Implementierung unter **Apache-2.0** o
 - [Datenschutzerklärung (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [Support-Center (`dive.makeup/support`)](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass Design-Spezifikation](docs/DESIGN.md)
-- [Produkt-Roadmap (`v0.6.0` – `v1.0`)](docs/ROADMAP.md)
+- [Produkt-Roadmap (`v0.7.0` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: Architektur-Baseline](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 Read-Only-Grenzen](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 Kontrollierte Ausführung &amp; SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

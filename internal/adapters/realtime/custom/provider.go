@@ -71,6 +71,7 @@ type Options struct {
 	Secrets               config.SecretReader
 	Budget                *control.SessionBudget
 	Instructions          string
+	LanguageDirective     string
 	TurnTimeout           time.Duration
 	DisableThinking       bool                  // Passes think:false for Ollama/Qwen3/DeepSeek reasoning suppression (v0.3.0).
 	ReasoningEffort       string                // Optional reasoning_effort ("none","low","medium","high").
@@ -191,7 +192,7 @@ func (p *Provider) Connect(_ context.Context, policy config.SessionPolicy) error
 		p.closeEvents()
 		return ErrInvalidPolicy
 	}
-	baseURL, err := config.VerifyCustomHTTPEndpoint(policy.Endpoint())
+	baseURL, err := config.VerifyCustomHTTPEndpointWithPolicy(policy.Endpoint(), policy.AllowLANPlaintextHTTP())
 	if err != nil {
 		p.closeEvents()
 		return err
@@ -201,7 +202,7 @@ func (p *Provider) Connect(_ context.Context, policy config.SessionPolicy) error
 		p.closeEvents()
 		return fmt.Errorf("%w: model is required", ErrInvalidPolicy)
 	}
-	if !config.IsLoopbackEndpoint(baseURL) {
+	if !config.IsKeylessLocalEndpoint(baseURL, policy.AllowLANPlaintextHTTP()) {
 		has, err := p.opts.Secrets.Has(config.SecretKeyCustomAPIKey)
 		if err != nil {
 			p.closeEvents()
@@ -444,6 +445,9 @@ func (p *Provider) runTurn(turnCtx, parentCtx context.Context, sid string, turnS
 	sysPrompt := strings.TrimSpace(p.opts.Instructions)
 	if sysPrompt == "" {
 		sysPrompt = defaultTutorSystemPrompt
+	}
+	if dir := strings.TrimSpace(p.opts.LanguageDirective); dir != "" {
+		sysPrompt = sysPrompt + "\n\n" + dir
 	}
 
 	var replyText string
@@ -1037,12 +1041,17 @@ func (p *Provider) Close() error {
 // It tries GET <baseURL>/models first (zero token cost) and falls back to a minimal 1-token request
 // only if /models returns 404/405.
 func ProbeConnection(ctx context.Context, protocol config.CustomProtocol, rawBaseURL, model string, apiKey []byte) (time.Duration, error) {
-	baseURL, err := config.VerifyCustomHTTPEndpoint(rawBaseURL)
+	return ProbeConnectionWithPolicy(ctx, protocol, rawBaseURL, model, apiKey, false)
+}
+
+// ProbeConnectionWithPolicy performs ProbeConnection honoring allowLANPlaintext for explicit RFC1918/ULA HTTP opt-in.
+func ProbeConnectionWithPolicy(ctx context.Context, protocol config.CustomProtocol, rawBaseURL, model string, apiKey []byte, allowLANPlaintext bool) (time.Duration, error) {
+	baseURL, err := config.VerifyCustomHTTPEndpointWithPolicy(rawBaseURL, allowLANPlaintext)
 	if err != nil {
 		return 0, err
 	}
 	trimmedKey := bytes.TrimSpace(apiKey)
-	if len(trimmedKey) == 0 && !config.IsLoopbackEndpoint(baseURL) {
+	if len(trimmedKey) == 0 && !config.IsKeylessLocalEndpoint(baseURL, allowLANPlaintext) {
 		return 0, config.ErrSecretNotFound
 	}
 	if bytes.ContainsAny(trimmedKey, "\r\n") {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"strings"
@@ -24,11 +25,13 @@ type classicPlannerResolveOpts struct {
 }
 
 type resolvedClassicPlanner struct {
-	Protocol config.CustomProtocol
-	Endpoint string
-	Model    string
-	APIKey   []byte // Caller MUST call config.ZeroBytes(APIKey) once consumed.
-	Source   string
+	Protocol            config.CustomProtocol
+	Endpoint            string
+	Model               string
+	APIKey              []byte // Caller MUST call config.ZeroBytes(APIKey) once consumed.
+	Source              string
+	CLIBridge           string
+	CLIBridgeTier2OptIn bool
 }
 
 // normalizeClassicEndpoint maps a base URL (e.g. https://api.deepseek.com/v1) to its exact
@@ -154,7 +157,18 @@ func resolveClassicPlannerSettings(opts classicPlannerResolveOpts) (resolvedClas
 		}, cfg, nil
 	}
 
-	// 2. Persisted independent L3 General Planner (Control Center -> Models & Keys -> General LLM).
+	// 2. Persisted official CLI subscription bridge (v0.7.0 / ADR-0006):
+	// Return IMMEDIATELY with ZERO HTTP endpoint and ZERO API key lookup (fail-closed: never fall back to HTTPS).
+	if bridgeID := strings.ToLower(strings.TrimSpace(string(cfg.Planner.CLIBridge))); bridgeID != "" && bridgeID != "none" {
+		return resolvedClassicPlanner{
+			Model:               strings.TrimSpace(cfg.Planner.Model),
+			Source:              "cli_bridge",
+			CLIBridge:           bridgeID,
+			CLIBridgeTier2OptIn: cfg.Planner.CLIBridgeTier2OptIn,
+		}, cfg, nil
+	}
+
+	// 3. Persisted independent L3 General Planner (Control Center -> Models & Keys -> General LLM).
 	if cfg.Planner.Enabled {
 		proto := cfg.Planner.EffectiveProtocol()
 		ep := normalizeClassicEndpoint(cfg.Planner.BaseURL, proto)
@@ -209,6 +223,13 @@ func buildRuntimeDecisionRouter(cfg config.DecisionConfig, secrets config.Secret
 }
 
 func buildRuntimeDecisionRouterWithLocal(cfg config.DecisionConfig, localCfg config.LocalLLMConfig, secrets config.SecretReader) decision.Engine {
+	return buildRuntimeDecisionRouterWithPolicy(cfg, localCfg, secrets, false, nil)
+}
+
+func buildRuntimeDecisionRouterWithPolicy(cfg config.DecisionConfig, localCfg config.LocalLLMConfig, secrets config.SecretReader, allowLAN bool, logger *slog.Logger) decision.Engine {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	localFallback := decision.NewRouter(decision.RouterOptions{
 		Strategy: decision.StrategyLocalFirst,
 		Cache:    decision.NewCache(256, 5*time.Second, nil),
@@ -265,8 +286,9 @@ func buildRuntimeDecisionRouterWithLocal(cfg config.DecisionConfig, localCfg con
 		ep := normalizeClassicEndpoint(cfg.StructuredURL, config.CustomProtocolOpenAI)
 		fb := config.FallbackSecretKeyForDecision(cfg)
 		eng, err := decision.NewStructuredDecisionEngine(decision.StructuredDecisionOptions{
-			Endpoint: ep,
-			Model:    cfg.ActiveModel(),
+			Endpoint:              ep,
+			AllowLANPlaintextHTTP: allowLAN,
+			Model:                 cfg.ActiveModel(),
 			Secret: func() ([]byte, error) {
 				if config.IsLoopbackEndpoint(ep) {
 					var getFn func(config.SecretKey) ([]byte, error)
@@ -283,6 +305,7 @@ func buildRuntimeDecisionRouterWithLocal(cfg config.DecisionConfig, localCfg con
 			},
 		})
 		if err != nil {
+			logger.Warn("runtime structured decision engine init failed; falling back to local", "err", err)
 			return localFallback
 		}
 		opts.L2Structured = eng
@@ -294,10 +317,11 @@ func buildRuntimeDecisionRouterWithLocal(cfg config.DecisionConfig, localCfg con
 		}
 		fb := config.FallbackSecretKeyForDecision(cfg)
 		eng, err := decision.NewOpenAIDecisionEngine(decision.OpenAIDecisionOptions{
-			Name:        "openai_decisions",
-			BaseURL:     ep,
-			Model:       cfg.ActiveModel(),
-			SupportsImg: true,
+			Name:                  "openai_decisions",
+			BaseURL:               ep,
+			AllowLANPlaintextHTTP: allowLAN,
+			Model:                 cfg.ActiveModel(),
+			SupportsImg:           true,
 			SecretFunc: func() ([]byte, error) {
 				if config.IsLoopbackEndpoint(ep) {
 					var getFn func(config.SecretKey) ([]byte, error)
@@ -314,6 +338,7 @@ func buildRuntimeDecisionRouterWithLocal(cfg config.DecisionConfig, localCfg con
 			},
 		})
 		if err != nil {
+			logger.Warn("runtime openai decision engine init failed; falling back to local", "err", err)
 			return localFallback
 		}
 		opts.L1Dedicated = eng
@@ -325,10 +350,11 @@ func buildRuntimeDecisionRouterWithLocal(cfg config.DecisionConfig, localCfg con
 		}
 		fb := config.FallbackSecretKeyForDecision(cfg)
 		eng, err := decision.NewOpenAIDecisionEngine(decision.OpenAIDecisionOptions{
-			Name:        "jev",
-			BaseURL:     ep,
-			Model:       cfg.ActiveModel(),
-			SupportsImg: false,
+			Name:                  "jev",
+			BaseURL:               ep,
+			AllowLANPlaintextHTTP: allowLAN,
+			Model:                 cfg.ActiveModel(),
+			SupportsImg:           false,
 			SecretFunc: func() ([]byte, error) {
 				if config.IsLoopbackEndpoint(ep) {
 					var getFn func(config.SecretKey) ([]byte, error)
@@ -345,6 +371,7 @@ func buildRuntimeDecisionRouterWithLocal(cfg config.DecisionConfig, localCfg con
 			},
 		})
 		if err != nil {
+			logger.Warn("runtime jev decision engine init failed; falling back to local", "err", err)
 			return localFallback
 		}
 		opts.L1Dedicated = eng
@@ -363,6 +390,13 @@ func buildRuntimeVLMGrounder(cfg config.GroundingConfig, secrets config.SecretRe
 }
 
 func buildRuntimeVLMGrounderWithLocal(cfg config.GroundingConfig, localCfg config.LocalLLMConfig, secrets config.SecretReader) grounding.VLMResolver {
+	return buildRuntimeVLMGrounderWithPolicy(cfg, localCfg, secrets, false, nil)
+}
+
+func buildRuntimeVLMGrounderWithPolicy(cfg config.GroundingConfig, localCfg config.LocalLLMConfig, secrets config.SecretReader, allowLAN bool, logger *slog.Logger) grounding.VLMResolver {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	if !cfg.Enabled || cfg.EffectiveMode() == config.GroundingModeAXOnly {
 		return nil
 	}
@@ -379,14 +413,16 @@ func buildRuntimeVLMGrounderWithLocal(cfg config.GroundingConfig, localCfg confi
 		proto = config.CustomProtocolOpenAI
 	}
 	if proto != config.CustomProtocolOpenAI && proto != config.CustomProtocolOpenAIResponses {
+		logger.Warn("runtime VLM grounder unsupported protocol; disabling VLM grounding", "protocol", proto)
 		return nil
 	}
 	ep := normalizeClassicEndpoint(baseURL, proto)
 	fb := config.FallbackSecretKeyForGrounding(cfg)
 	res, err := grounding.NewOpenAICompatVLMResolver(grounding.OpenAICompatVLMOptions{
-		Endpoint: ep,
-		Protocol: proto,
-		Model:    model,
+		Endpoint:              ep,
+		AllowLANPlaintextHTTP: allowLAN,
+		Protocol:              proto,
+		Model:                 model,
 		Secret: func() ([]byte, error) {
 			if config.IsLoopbackEndpoint(ep) {
 				var getFn func(config.SecretKey) ([]byte, error)
@@ -403,6 +439,7 @@ func buildRuntimeVLMGrounderWithLocal(cfg config.GroundingConfig, localCfg confi
 		},
 	})
 	if err != nil {
+		logger.Warn("runtime VLM grounder init failed; disabling VLM grounding", "err", err)
 		return nil
 	}
 	return res

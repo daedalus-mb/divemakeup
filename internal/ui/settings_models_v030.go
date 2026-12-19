@@ -58,7 +58,7 @@ func NewV030ModelSection(cfg config.Config) *V030ModelSection {
 		Profile:            ui.NewSignal(string(cfg.Profile)),
 		DisableThinking:    ui.NewSignal(cfg.Provider.DisableThinking),
 		ReasoningEffort:    ui.NewSignal(cfg.Provider.ReasoningEffort),
-		OpenRouterRealtime: ui.NewSignal(cfg.Provider.OpenRouterRealtime),
+		OpenRouterRealtime: ui.NewSignal(false),
 		RealtimeTextOnly:   ui.NewSignal(cfg.Speech.RealtimeTextOnly),
 		DecisionVerifyMode: ui.NewSignal(string(cfg.Decision.EffectiveVerifyMode())),
 		DecisionOpenAIURL:  ui.NewSignal(defaultIfEmpty(cfg.Decision.OpenAIURL, config.DefaultDecisionOpenAIURL)),
@@ -87,7 +87,7 @@ func NewV030ModelSection(cfg config.Config) *V030ModelSection {
 }
 
 func hostOriginsForConfig(cfg config.Config) map[config.SecretKey]string {
-	return map[config.SecretKey]string{
+	origins := map[config.SecretKey]string{
 		config.SecretKeyCustomAPIKey:         normalizedOriginFromURL(defaultIfEmpty(cfg.Provider.CustomBaseURL, config.DefaultCustomBaseURL)),
 		config.SecretKeyPlannerAPIKey:        normalizedOriginFromURL(defaultIfEmpty(cfg.Planner.BaseURL, config.DefaultPlannerBaseURL)),
 		config.SecretKeyDecisionCustomAPIKey: normalizedOriginFromURL(defaultIfEmpty(cfg.Decision.StructuredURL, config.DefaultDecisionStructuredURL)),
@@ -98,6 +98,19 @@ func hostOriginsForConfig(cfg config.Config) map[config.SecretKey]string {
 		config.SecretKeyTTSAPIKey:            normalizedOriginFromURL(defaultIfEmpty(cfg.Speech.TTSBaseURL, config.DefaultTTSBaseURL)),
 		config.SecretKeyLocalOMLXAPIKey:      normalizedOriginFromURL(cfg.LocalLLM.EffectiveOMLXBaseURL()),
 	}
+	for _, spec := range config.PlatformCatalog() {
+		if spec.PrimaryKey != "" && spec.DefaultBaseURL != "" {
+			if _, exists := origins[spec.PrimaryKey]; !exists {
+				origins[spec.PrimaryKey] = normalizedOriginFromURL(spec.DefaultBaseURL)
+			}
+		}
+		if spec.SecondaryKey != "" && spec.DefaultBaseURL != "" {
+			if _, exists := origins[spec.SecondaryKey]; !exists {
+				origins[spec.SecondaryKey] = normalizedOriginFromURL(spec.DefaultBaseURL)
+			}
+		}
+	}
+	return origins
 }
 
 func normalizedOriginFromURL(raw string) string {
@@ -131,7 +144,7 @@ func (m *V030ModelSection) SyncFromConfig(cfg config.Config) {
 	m.Profile.Set(string(cfg.Profile))
 	m.DisableThinking.Set(cfg.Provider.DisableThinking)
 	m.ReasoningEffort.Set(cfg.Provider.ReasoningEffort)
-	m.OpenRouterRealtime.Set(cfg.Provider.OpenRouterRealtime)
+	m.OpenRouterRealtime.Set(false)
 	m.RealtimeTextOnly.Set(cfg.Speech.RealtimeTextOnly)
 	m.DecisionVerifyMode.Set(string(cfg.Decision.EffectiveVerifyMode()))
 	m.DecisionOpenAIURL.Set(defaultIfEmpty(cfg.Decision.OpenAIURL, config.DefaultDecisionOpenAIURL))
@@ -165,7 +178,9 @@ func (m *V030ModelSection) ApplyToConfig(cfg *config.Config) {
 	cfg.Profile = config.ProfileID(strings.TrimSpace(m.Profile.Get()))
 	cfg.Provider.DisableThinking = m.DisableThinking.Get()
 	cfg.Provider.ReasoningEffort = strings.TrimSpace(m.ReasoningEffort.Get())
-	cfg.Provider.OpenRouterRealtime = m.OpenRouterRealtime.Get()
+	// OpenRouterRealtime transport is not yet implemented in config.Validate(); force false so legacy
+	// or stale configs never cause accidental ErrInvalidConfig failures on Save (Pi P2-1).
+	cfg.Provider.OpenRouterRealtime = false
 	cfg.Speech.RealtimeTextOnly = m.RealtimeTextOnly.Get()
 	cfg.Decision.VerifyMode = config.VerifyMode(strings.TrimSpace(m.DecisionVerifyMode.Get()))
 	cfg.Decision.OpenAIURL = strings.TrimSpace(m.DecisionOpenAIURL.Get())
@@ -271,18 +286,9 @@ func (st *SettingsState) ReconcileHostBoundSecrets(cfg config.Config) error {
 	if st == nil || st.V030 == nil {
 		return nil
 	}
-	for _, sk := range []config.SecretKey{
-		config.SecretKeyCustomAPIKey,
-		config.SecretKeyPlannerAPIKey,
-		config.SecretKeyDecisionCustomAPIKey,
-		config.SecretKeyDecisionOpenAIAPIKey,
-		config.SecretKeyDecisionJevAPIKey,
-		config.SecretKeyGroundingAPIKey,
-		config.SecretKeySTTAPIKey,
-		config.SecretKeyTTSAPIKey,
-		config.SecretKeyLocalOMLXAPIKey,
-	} {
-		nextOrigin := hostOriginsForConfig(cfg)[sk]
+	origins := hostOriginsForConfig(cfg)
+	for _, sk := range hostBoundSecretSlotOrder {
+		nextOrigin := origins[sk]
 		if _, err := st.ClearStaleKeyIfHostChanged(sk, nextOrigin); err != nil {
 			return err
 		}

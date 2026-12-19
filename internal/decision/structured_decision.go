@@ -23,13 +23,14 @@ const (
 // StructuredDecisionOptions configures an L2/L3 OpenAI-compatible structured JSON decider
 // (e.g., OpenCode Go deepseek-v4.1-flash or local Ollama/vLLM Nemotron Decision 8B).
 type StructuredDecisionOptions struct {
-	Secret       SecretFunc
-	Model        string
-	Endpoint     string
-	SessionID    string // Sent as x-opencode-session when targeting OpenCode Go.
-	Timeout      time.Duration
-	HTTPClient   *http.Client
-	BackendLabel string
+	Secret                SecretFunc
+	Model                 string
+	Endpoint              string
+	AllowLANPlaintextHTTP bool
+	SessionID             string // Sent as x-opencode-session when targeting OpenCode Go.
+	Timeout               time.Duration
+	HTTPClient            *http.Client
+	BackendLabel          string
 }
 
 // StructuredDecisionEngine evaluates bounded questions via strict JSON output from a fast LLM.
@@ -55,7 +56,8 @@ func NewStructuredDecisionEngine(opts StructuredDecisionOptions) (*StructuredDec
 	if ep == "" {
 		ep = DefaultOpenCodeGoEndpoint
 	}
-	if err := ValidateDecisionEndpoint(ep); err != nil {
+	ep, err := ValidateDecisionEndpointWithPolicy(ep, opts.AllowLANPlaintextHTTP)
+	if err != nil {
 		return nil, err
 	}
 	sid := strings.TrimSpace(opts.SessionID)

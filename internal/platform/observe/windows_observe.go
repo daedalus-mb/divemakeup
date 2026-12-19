@@ -387,7 +387,10 @@ func (b *windowsBackend) ActiveDisplayID(_ context.Context, displays []domain.Di
 			}
 		}
 	}
-	return matchDisplayByPhysicalBounds(displays, win)
+	if id := matchDisplayByPhysicalBounds(displays, win); id != "" {
+		return id
+	}
+	return resolveDesktopActiveDisplayID(displays, win)
 }
 
 func (b *windowsBackend) ActiveWindow(ctx context.Context, excludePIDs []int) (domain.WindowIdentity, *domain.WindowIdentity, error) {

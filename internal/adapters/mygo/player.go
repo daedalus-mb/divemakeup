@@ -186,6 +186,30 @@ func (p *StreamingPlayer) PlayChime(kind media.ChimeKind) error {
 	return nil
 }
 
+// PlayCueFloat32 plays an immutable mono float32 UI earcon cue on an independent voice
+// while folding its duration and samples into PlaybackClock and PlaybackReference so
+// hands-free echo suppression always accounts for the cue. Callers must not mutate samples
+// after calling PlayCueFloat32.
+func (p *StreamingPlayer) PlayCueFloat32(samples []float32, sampleRate int) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return media.ErrDecoderClosed
+	}
+	if sampleRate < 8000 || sampleRate > 192000 || len(samples) == 0 || len(samples) > sampleRate*5 {
+		return media.ErrInvalidAudioConfig
+	}
+	dur := time.Duration(int64(len(samples)) * int64(time.Second) / int64(sampleRate))
+	if p.clock != nil {
+		p.clock.OnChimePlayed(dur)
+	}
+	if p.ref != nil {
+		p.ref.FeedChimeFloat32(samples, sampleRate, time.Now())
+	}
+	audio.NewSound(sampleRate, 1, samples).Play()
+	return nil
+}
+
 // Playing reports whether the underlying MyGo player is currently active.
 func (p *StreamingPlayer) Playing() bool {
 	p.mu.Lock()

@@ -2,17 +2,30 @@ package uiclient
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/dsl"
 	"github.com/web-casa/divemakeup/internal/ipc"
 )
+
+var cliBridgeTagSeq atomic.Uint64
+
+func newCLIBridgeRequestTag() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return "cb-" + hex.EncodeToString(b[:])
+	}
+	return fmt.Sprintf("cb-%d-%d", time.Now().UnixNano(), cliBridgeTagSeq.Add(1))
+}
 
 const (
 	defaultHeartbeatInterval = 5 * time.Second
@@ -32,6 +45,49 @@ type LocalLLMStatus struct {
 	DownloadingID    string
 	DownloadPercent  int
 	DownloadStatus   string
+	ErrorText        string
+}
+
+// CLIBridgeAgentInfo describes one discovered or probed official CLI subscription bridge.
+type CLIBridgeAgentInfo struct {
+	ID               string
+	DisplayName      string
+	Tier             int
+	Installed        bool
+	Version          string
+	SupportsVision   bool
+	ReadOnlyVerified bool
+	AuthHint         string
+	AvailableModels  []string
+	ErrorText        string
+}
+
+// CLIBridgeSnapshot reports build support and discovered CLI bridge agents.
+type CLIBridgeSnapshot struct {
+	SupportedOnBuild bool
+	Agents           []CLIBridgeAgentInfo
+	ErrorText        string
+}
+
+// CLIBridgeTurnRequest submits a single read-only turn to an official CLI bridge.
+type CLIBridgeTurnRequest struct {
+	AgentID          string
+	ModelID          string
+	Prompt           string
+	ImagePNG         []byte
+	ImageSHA256      string
+	AllowTier2OptIn  bool
+	PrivacyCertified bool
+	Epoch            uint64
+	RequestTag       string
+}
+
+// CLIBridgeTurnResponse returns a read-only reply from an official CLI bridge.
+type CLIBridgeTurnResponse struct {
+	SupportedOnBuild bool
+	ReplyText        string
+	ModelUsed        string
+	RequestTag       string
 	ErrorText        string
 }
 
@@ -246,6 +302,159 @@ func (lc *LauncherClient) LocalLLMStop(ctx context.Context) (LocalLLMStatus, err
 		return *st.LocalLLM, nil
 	}
 	return LocalLLMStatus{PackageFlavor: "thin"}, nil
+}
+
+// RevealAppInFinder asks dive-launcher to reveal its own app bundle (or executable) in macOS Finder.
+// No caller-supplied path is ever sent over IPC.
+func (lc *LauncherClient) RevealAppInFinder(ctx context.Context) error {
+	_, err := lc.sendIntent(ctx, ipc.UserIntentRequest{Action: "reveal_app_in_finder"})
+	return err
+}
+
+func (lc *LauncherClient) activeClient() (*ipc.Client, error) {
+	lc.mu.Lock()
+	defer lc.mu.Unlock()
+	if lc.closed || lc.client == nil {
+		return nil, errors.New("uiclient: launcher client closed")
+	}
+	return lc.client, nil
+}
+
+func convertCLIBridgeAgent(a ipc.CLIBridgeAgentStatus) CLIBridgeAgentInfo {
+	return CLIBridgeAgentInfo{
+		ID:               a.ID,
+		DisplayName:      a.DisplayName,
+		Tier:             a.Tier,
+		Installed:        a.Installed,
+		Version:          a.Version,
+		SupportsVision:   a.SupportsVision,
+		ReadOnlyVerified: a.ReadOnlyVerified,
+		AuthHint:         a.AuthHint,
+		AvailableModels:  append([]string(nil), a.AvailableModels...),
+		ErrorText:        a.ErrorText,
+	}
+}
+
+// CLIBridgeDiscover queries dive-launcher for installed official CLI subscription bridges.
+func (lc *LauncherClient) CLIBridgeDiscover(ctx context.Context, allowTier2 bool) (CLIBridgeSnapshot, error) {
+	c, err := lc.activeClient()
+	if err != nil {
+		return CLIBridgeSnapshot{}, err
+	}
+	var resp ipc.CLIBridgeResponse
+	if err := c.Call(ctx, ipc.MsgCLIBridge, ipc.CLIBridgeRequest{
+		Action:          "discover",
+		AllowTier2OptIn: allowTier2,
+	}, &resp); err != nil {
+		return CLIBridgeSnapshot{}, err
+	}
+	agents := make([]CLIBridgeAgentInfo, 0, len(resp.Agents))
+	for _, a := range resp.Agents {
+		agents = append(agents, convertCLIBridgeAgent(a))
+	}
+	return CLIBridgeSnapshot{
+		SupportedOnBuild: resp.SupportedOnBuild,
+		Agents:           agents,
+		ErrorText:        resp.ErrorText,
+	}, nil
+}
+
+// CLIBridgeProbe actively probes read-only support, version, vision, and model availability for one CLI bridge.
+func (lc *LauncherClient) CLIBridgeProbe(ctx context.Context, agentID string, allowTier2 bool) (CLIBridgeAgentInfo, error) {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return CLIBridgeAgentInfo{}, errors.New("uiclient: cli bridge agentID required")
+	}
+	c, err := lc.activeClient()
+	if err != nil {
+		return CLIBridgeAgentInfo{}, err
+	}
+	var resp ipc.CLIBridgeResponse
+	if err := c.Call(ctx, ipc.MsgCLIBridge, ipc.CLIBridgeRequest{
+		Action:          "probe",
+		AgentID:         agentID,
+		AllowTier2OptIn: allowTier2,
+	}, &resp); err != nil {
+		return CLIBridgeAgentInfo{}, err
+	}
+	if len(resp.Agents) > 0 {
+		return convertCLIBridgeAgent(resp.Agents[0]), nil
+	}
+	if resp.ErrorText != "" {
+		return CLIBridgeAgentInfo{ID: agentID, ErrorText: resp.ErrorText}, fmt.Errorf("uiclient: cli bridge probe: %s", resp.ErrorText)
+	}
+	return CLIBridgeAgentInfo{ID: agentID}, errors.New("uiclient: cli bridge probe returned no agent status")
+}
+
+// CLIBridgeTurn executes a single read-only CLI bridge turn.
+// Fails closed before sending IPC if Prompt is empty, ImagePNG exceeds 512 KiB, or
+// ImagePNG is attached without PrivacyCertified == true.
+func (lc *LauncherClient) CLIBridgeTurn(ctx context.Context, req CLIBridgeTurnRequest) (CLIBridgeTurnResponse, error) {
+	if strings.TrimSpace(req.Prompt) == "" {
+		return CLIBridgeTurnResponse{}, errors.New("uiclient: cli bridge prompt must not be empty")
+	}
+	if len(req.ImagePNG) > ipc.MaxCLIBridgeImageBytes {
+		return CLIBridgeTurnResponse{}, fmt.Errorf("uiclient: cli bridge image exceeds %d bytes", ipc.MaxCLIBridgeImageBytes)
+	}
+	if len(req.ImagePNG) > 0 && !req.PrivacyCertified {
+		return CLIBridgeTurnResponse{}, errors.New("uiclient: cli bridge image attachment requires privacy exclusion certification")
+	}
+	if err := ctx.Err(); err != nil {
+		return CLIBridgeTurnResponse{}, err
+	}
+	c, err := lc.activeClient()
+	if err != nil {
+		return CLIBridgeTurnResponse{}, err
+	}
+	requestTag := strings.TrimSpace(req.RequestTag)
+	if requestTag == "" {
+		requestTag = newCLIBridgeRequestTag()
+	}
+	var resp ipc.CLIBridgeResponse
+	if err := c.Call(ctx, ipc.MsgCLIBridge, ipc.CLIBridgeRequest{
+		Action:           "turn",
+		AgentID:          strings.TrimSpace(req.AgentID),
+		ModelID:          strings.TrimSpace(req.ModelID),
+		Prompt:           req.Prompt,
+		ImagePNG:         req.ImagePNG,
+		ImageSHA256:      strings.TrimSpace(req.ImageSHA256),
+		AllowTier2OptIn:  req.AllowTier2OptIn,
+		PrivacyCertified: req.PrivacyCertified,
+		Epoch:            req.Epoch,
+		RequestTag:       requestTag,
+	}, &resp); err != nil {
+		if ctx.Err() != nil {
+			cancelCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = lc.CLIBridgeCancel(cancelCtx, requestTag)
+			cancel()
+			return CLIBridgeTurnResponse{}, ctx.Err()
+		}
+		return CLIBridgeTurnResponse{}, err
+	}
+	return CLIBridgeTurnResponse{
+		SupportedOnBuild: resp.SupportedOnBuild,
+		ReplyText:        resp.ReplyText,
+		ModelUsed:        resp.ModelUsed,
+		RequestTag:       resp.RequestTag,
+		ErrorText:        resp.ErrorText,
+	}, nil
+}
+
+// CLIBridgeCancel cancels an in-flight CLI bridge turn identified by requestTag.
+func (lc *LauncherClient) CLIBridgeCancel(ctx context.Context, requestTag string) error {
+	requestTag = strings.TrimSpace(requestTag)
+	if requestTag == "" {
+		return errors.New("uiclient: cli bridge requestTag required")
+	}
+	c, err := lc.activeClient()
+	if err != nil {
+		return err
+	}
+	var resp ipc.CLIBridgeResponse
+	return c.Call(ctx, ipc.MsgCLIBridge, ipc.CLIBridgeRequest{
+		Action:     "cancel",
+		RequestTag: requestTag,
+	}, &resp)
 }
 
 func (lc *LauncherClient) sendIntent(ctx context.Context, req ipc.UserIntentRequest) (LauncherState, error) {

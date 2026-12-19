@@ -2,6 +2,8 @@ package ui
 
 import (
 	"math"
+	"strconv"
+	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -21,6 +23,7 @@ const (
 	overlayArrowSpread          = 28.0 * math.Pi / 180.0
 	overlayMaxArcSteps          = 512
 	overlayMinArcSteps          = 16
+	overlayBadgeRadius  float32 = 12
 )
 
 var (
@@ -29,7 +32,95 @@ var (
 	overlayCardTextColor = s.Hex("#F9FAFB")
 	overlayLabelTextAttr = s.Of(s.FontSize(12))
 	overlayPlatterAttr   = s.Of(s.FontSize(13))
+	overlayBadgeTextAttr = s.Of(s.FontSize(12), s.FontWeight(700))
 )
+
+// NumberedBadge renders a high-contrast 24px circular numbered step marker above overlay strokes.
+type NumberedBadge struct {
+	Number int
+	X      float64
+	Y      float64
+	Color  string
+}
+
+// GhostCursorVisual renders a smoothly interpolated virtual pointer dart and subtle trail along waypoints.
+type GhostCursorVisual struct {
+	Waypoints []domain.Point
+	Progress  float64
+	Color     string
+	Label     string
+}
+
+// ClickRippleVisual renders expanding concentric click ripple rings (static single ring under ReduceMotion).
+type ClickRippleVisual struct {
+	X        float64
+	Y        float64
+	Progress float64
+	Color    string
+}
+
+// OverlayPaintOptions configures spotlight scrim, numbered badges, ghost cursor, ripples, progressive
+// polyline drawing, and accessibility contrast/transparency overrides for PaintAnnotationsWithOptions.
+type OverlayPaintOptions struct {
+	ReduceMotion        bool
+	HighContrast        bool
+	ReducedTransparency bool
+	Progress            float64 // [0,1]; <=0 or >=1 or ReduceMotion renders full 1.0
+	SpotlightRect       *ui.Rect
+	Badges              []NumberedBadge
+	GhostCursor         *GhostCursorVisual
+	ClickRipples        []ClickRippleVisual
+}
+
+func (o OverlayPaintOptions) hasVisualEffects() bool {
+	return (o.SpotlightRect != nil && !o.SpotlightRect.Empty()) ||
+		len(o.Badges) > 0 ||
+		(o.GhostCursor != nil && len(o.GhostCursor.Waypoints) > 0) ||
+		len(o.ClickRipples) > 0
+}
+
+type overlayContrastPalette struct {
+	tokens     AccessibilityTokens
+	strokeW    float32
+	rectStroke float32
+	whiteHalo  s.Color
+	darkRim    s.Color
+}
+
+func resolveOverlayPalette(opts OverlayPaintOptions) overlayContrastPalette {
+	tok := ResolveAccessibilityTokens(opts.HighContrast, opts.ReducedTransparency)
+	strokeW := overlayStrokeWidth
+	rectStroke := overlayRectStroke
+	whiteAlpha := float32(0.92)
+	darkAlpha := float32(0.50)
+	if opts.HighContrast {
+		strokeW += tok.BorderWidthPx * 0.5
+		rectStroke += tok.BorderWidthPx * 0.5
+		whiteAlpha = 1.0
+		darkAlpha = 0.78
+	}
+	return overlayContrastPalette{
+		tokens:     tok,
+		strokeW:    strokeW,
+		rectStroke: rectStroke,
+		whiteHalo:  s.RGBA(255, 255, 255, whiteAlpha),
+		darkRim:    s.RGBA(15, 23, 42, darkAlpha),
+	}
+}
+
+func effectiveStrokeProgress(progress float64, reduceMotion bool) float64 {
+	if reduceMotion || math.IsNaN(progress) || math.IsInf(progress, 0) || progress <= 0 || progress >= 1.0 {
+		return 1.0
+	}
+	return progress
+}
+
+func isFiniteRect(r ui.Rect) bool {
+	return isFiniteFloat64(float64(r.X)) &&
+		isFiniteFloat64(float64(r.Y)) &&
+		isFiniteFloat64(float64(r.W)) &&
+		isFiniteFloat64(float64(r.H))
+}
 
 // ParseAnnotationColor parses a validated annotation hex color with safe fallback to DefaultAnnotationColor.
 func ParseAnnotationColor(raw string) s.Color {
@@ -47,40 +138,262 @@ func PaintOverlayBorder(p *ui.Painter, bounds ui.Rect) {
 	p.Border(bounds, overlayBorderColor, overlayBorderWidth, 0)
 }
 
+// PaintSpotlightScrim draws a click-through 4-rectangle inverse scrim strictly outside spotRect.
+// It NEVER uses Element.Mask (which breaks click-through) and NEVER calls Painter.Hole after marks.
+func PaintSpotlightScrim(p *ui.Painter, bounds, spotRect ui.Rect, highContrast bool) {
+	if p == nil || bounds.Empty() || spotRect.Empty() || !isFiniteRect(bounds) || !isFiniteRect(spotRect) {
+		return
+	}
+	bx0, by0 := bounds.X, bounds.Y
+	bx1, by1 := bounds.X+bounds.W, bounds.Y+bounds.H
+	sx0 := clampFloat32(spotRect.X, bx0, bx1)
+	sy0 := clampFloat32(spotRect.Y, by0, by1)
+	sx1 := clampFloat32(spotRect.X+spotRect.W, bx0, bx1)
+	sy1 := clampFloat32(spotRect.Y+spotRect.H, by0, by1)
+	if sx1 <= sx0 || sy1 <= sy0 {
+		return
+	}
+	spot := ui.Rect{X: sx0, Y: sy0, W: sx1 - sx0, H: sy1 - sy0}
+
+	scrimAlpha := float32(0.42)
+	if highContrast {
+		scrimAlpha = 0.62
+	}
+	scrimColor := s.RGBA(8, 13, 26, scrimAlpha)
+
+	// Four strictly non-overlapping rectangles around spotRect: top, bottom, left, right.
+	if sy0 > by0 {
+		p.Fill(ui.Rect{X: bx0, Y: by0, W: bounds.W, H: sy0 - by0}, scrimColor, 0)
+	}
+	if by1 > sy1 {
+		p.Fill(ui.Rect{X: bx0, Y: sy1, W: bounds.W, H: by1 - sy1}, scrimColor, 0)
+	}
+	if sx0 > bx0 {
+		p.Fill(ui.Rect{X: bx0, Y: sy0, W: sx0 - bx0, H: spot.H}, scrimColor, 0)
+	}
+	if bx1 > sx1 {
+		p.Fill(ui.Rect{X: sx1, Y: sy0, W: bx1 - sx1, H: spot.H}, scrimColor, 0)
+	}
+
+	outerHalo := ui.Rect{
+		X: clampFloat32(spot.X-2, bx0, bx1),
+		Y: clampFloat32(spot.Y-2, by0, by1),
+		W: clampFloat32(spot.W+4, 0, bounds.W),
+		H: clampFloat32(spot.H+4, 0, bounds.H),
+	}
+	borderW := float32(2)
+	if highContrast {
+		borderW = 2.5
+	}
+	p.Border(outerHalo, s.RGBA(255, 255, 255, 0.94), 2, 4)
+	p.Border(spot, s.Hex("#2563EB"), borderW, 4)
+}
+
 // PaintAnnotations renders all 7 read-only Tutor annotation primitives directly onto the GPU
 // canvas in exact OverlayLocal DIPs, honoring OS ReduceMotion preferences.
 func PaintAnnotations(p *ui.Painter, bounds ui.Rect, items []dsl.AnnotationCommand, reduceMotion bool) {
-	if p == nil || bounds.Empty() || len(items) == 0 {
+	PaintAnnotationsWithOptions(p, bounds, items, OverlayPaintOptions{ReduceMotion: reduceMotion})
+}
+
+// PaintAnnotationsWithOptions paints the click-through spotlight scrim first, then dual-stroke
+// high-contrast annotations (with progressive polyline interpolation and smart obstacle-avoiding
+// label placement), then click ripples, ghost cursor, and finally numbered step badges on top.
+func PaintAnnotationsWithOptions(p *ui.Painter, bounds ui.Rect, items []dsl.AnnotationCommand, opts OverlayPaintOptions) {
+	if p == nil || bounds.Empty() {
+		return
+	}
+	if len(items) == 0 && !opts.hasVisualEffects() {
 		return
 	}
 	scale := float64(p.Scale())
 	if scale <= 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
 		scale = 2.0
 	}
+	pal := resolveOverlayPalette(opts)
+	effProgress := effectiveStrokeProgress(opts.Progress, opts.ReduceMotion)
+
+	// 1. Click-through 4-rectangle inverse spotlight scrim MUST paint BEFORE any marks or badges.
+	if opts.SpotlightRect != nil && !opts.SpotlightRect.Empty() {
+		PaintSpotlightScrim(p, bounds, *opts.SpotlightRect, opts.HighContrast)
+	}
+
+	// Collect obstacle bounds so label/platter cards dodge target shapes cleanly.
+	avoidRegions := collectCardAvoidRegions(bounds, items, opts.SpotlightRect)
+	autoBadges := make([]NumberedBadge, 0)
+
+	// 2. Dual-stroke high-contrast annotation primitives.
 	for _, item := range items {
 		col := ParseAnnotationColor(item.Color)
 		switch item.Op {
 		case dsl.AnnotCircle:
-			paintCircle(p, bounds, item, col, reduceMotion)
+			paintCircle(p, bounds, item, col, opts.ReduceMotion, pal)
 		case dsl.AnnotRect:
-			paintRect(p, bounds, item, col)
+			paintRect(p, bounds, item, col, pal)
 		case dsl.AnnotLine:
-			paintLine(p, bounds, item, col)
+			paintLine(p, bounds, item, col, pal)
 		case dsl.AnnotPolyline:
-			paintPolyline(p, bounds, item, col)
+			paintPolyline(p, bounds, item, col, effProgress, opts.ReduceMotion, pal)
 		case dsl.AnnotArc:
-			paintArc(p, bounds, item, col, scale)
+			paintArc(p, bounds, item, col, scale, pal)
 		case dsl.AnnotLabel:
-			paintCard(p, bounds, item, col, false)
+			card := paintCard(p, bounds, item, col, false, pal, avoidRegions)
+			if num, ok := extractLeadingBadgeNumber(item.Text); ok && !card.Empty() {
+				autoBadges = append(autoBadges, NumberedBadge{
+					Number: num,
+					X:      float64(card.X - bounds.X + 4),
+					Y:      float64(card.Y - bounds.Y + 4),
+					Color:  item.Color,
+				})
+			}
+			continue
 		case dsl.AnnotPlatter:
-			paintCard(p, bounds, item, col, true)
+			card := paintCard(p, bounds, item, col, true, pal, avoidRegions)
+			if num, ok := extractLeadingBadgeNumber(item.Text); ok && !card.Empty() {
+				autoBadges = append(autoBadges, NumberedBadge{
+					Number: num,
+					X:      float64(card.X - bounds.X + 4),
+					Y:      float64(card.Y - bounds.Y + 4),
+					Color:  item.Color,
+				})
+			}
+			continue
 		case dsl.AnnotPointer:
-			paintPointer(p, bounds, item, col, reduceMotion)
+			paintPointer(p, bounds, item, col, opts.ReduceMotion, pal)
+		}
+		if len(item.Points) >= 1 {
+			if num, ok := extractLeadingBadgeNumber(item.Text); ok {
+				autoBadges = append(autoBadges, NumberedBadge{
+					Number: num,
+					X:      item.Points[0].X,
+					Y:      item.Points[0].Y,
+					Color:  item.Color,
+				})
+			}
+		}
+	}
+
+	// 3. Expanding concentric click ripples (static ring when ReduceMotion is true).
+	for _, ripple := range opts.ClickRipples {
+		paintClickRipple(p, bounds, ripple, opts, pal)
+	}
+
+	// 4. Smoothly interpolated ghost cursor dart + trail along waypoints.
+	if opts.GhostCursor != nil {
+		paintGhostCursor(p, bounds, opts.GhostCursor, opts, pal)
+	}
+
+	// 5. Numbered badges ALWAYS paint last so step digits stay crisp and unobscured.
+	for _, badge := range opts.Badges {
+		paintBadge(p, bounds, badge, opts.HighContrast)
+	}
+	for _, auto := range autoBadges {
+		if !hasBadgeNear(opts.Badges, auto) {
+			paintBadge(p, bounds, auto, opts.HighContrast)
 		}
 	}
 }
 
-func paintPointer(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.Color, reduceMotion bool) {
+func collectCardAvoidRegions(bounds ui.Rect, items []dsl.AnnotationCommand, spotlight *ui.Rect) []AvoidRegion {
+	regions := liveBarAvoidRegions(bounds)
+	boundsArea := float64(bounds.W) * float64(bounds.H)
+	if spotlight != nil && !spotlight.Empty() && isFiniteRect(*spotlight) && boundsArea > 0 {
+		spotArea := float64(spotlight.W) * float64(spotlight.H)
+		if spotArea < boundsArea*0.55 {
+			regions = append(regions, AvoidRegion{
+				Rect: domain.Rect{
+					X:      float64(spotlight.X),
+					Y:      float64(spotlight.Y),
+					Width:  float64(spotlight.W),
+					Height: float64(spotlight.H),
+				},
+				Kind: RegionInputField,
+			})
+		}
+	}
+	for _, item := range items {
+		switch item.Op {
+		case dsl.AnnotCircle:
+			if len(item.Points) >= 1 && item.Radius > 0 && isFiniteFloat64(item.Radius) {
+				r := item.Radius + float64(overlayHaloWidth/2)
+				regions = append(regions, AvoidRegion{
+					Rect: domain.Rect{
+						X:      float64(bounds.X) + item.Points[0].X - r,
+						Y:      float64(bounds.Y) + item.Points[0].Y - r,
+						Width:  r * 2,
+						Height: r * 2,
+					},
+					Kind: RegionInputField,
+				})
+			}
+		case dsl.AnnotRect:
+			if len(item.Points) >= 2 {
+				x0 := math.Min(item.Points[0].X, item.Points[1].X)
+				y0 := math.Min(item.Points[0].Y, item.Points[1].Y)
+				w := math.Abs(item.Points[1].X - item.Points[0].X)
+				h := math.Abs(item.Points[1].Y - item.Points[0].Y)
+				if w > 0 && h > 0 {
+					regions = append(regions, AvoidRegion{
+						Rect: domain.Rect{
+							X:      float64(bounds.X) + x0,
+							Y:      float64(bounds.Y) + y0,
+							Width:  w,
+							Height: h,
+						},
+						Kind: RegionInputField,
+					})
+				}
+			}
+		}
+	}
+	return regions
+}
+
+func liveBarAvoidRegions(bounds ui.Rect) []AvoidRegion {
+	if bounds.W >= 900 && bounds.H >= 500 {
+		barLeft := float64(bounds.X+(bounds.W-740)/2) - 8
+		return []AvoidRegion{{
+			Rect: domain.Rect{
+				X:      barLeft,
+				Y:      float64(bounds.Y),
+				Width:  756,
+				Height: 124,
+			},
+			Kind: RegionModal,
+		}}
+	}
+	return nil
+}
+
+func extractLeadingBadgeNumber(text string) (int, bool) {
+	trimmed := strings.TrimLeft(text, " \t\r\n")
+	if len(trimmed) >= 3 && trimmed[0] == '[' && trimmed[1] >= '1' && trimmed[1] <= '9' && trimmed[2] == ']' {
+		return int(trimmed[1] - '0'), true
+	}
+	return 0, false
+}
+
+func hasBadgeNear(existing []NumberedBadge, candidate NumberedBadge) bool {
+	for _, b := range existing {
+		if b.Number == candidate.Number && math.Hypot(b.X-candidate.X, b.Y-candidate.Y) <= 16 {
+			return true
+		}
+	}
+	return false
+}
+
+func strokeDualContrastPath(p *ui.Painter, path *ui.Path, col s.Color, pal overlayContrastPalette) {
+	p.StrokePath(path, pal.strokeW+6, pal.darkRim)
+	p.StrokePath(path, pal.strokeW+3.5, pal.whiteHalo)
+	p.StrokePath(path, pal.strokeW, col.Alpha(0.96))
+}
+
+func strokeDualContrastPolyline(p *ui.Painter, pts [][2]float32, col s.Color, pal overlayContrastPalette) {
+	p.StrokePolyline(pts, pal.strokeW+6, pal.darkRim)
+	p.StrokePolyline(pts, pal.strokeW+3.5, pal.whiteHalo)
+	p.StrokePolyline(pts, pal.strokeW, col.Alpha(0.96))
+}
+
+func paintPointer(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.Color, reduceMotion bool, pal overlayContrastPalette) {
 	if len(item.Points) < 1 {
 		return
 	}
@@ -89,9 +402,11 @@ func paintPointer(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col
 	// Crisp target pulse ring at pointer tip (static when reduceMotion is active).
 	ring := (&ui.Path{}).Circle(tx, ty, 10)
 	if !reduceMotion {
-		p.StrokePath(ring, 5, col.Alpha(0.24))
+		p.StrokePath(ring, 7, col.Alpha(0.24))
 	}
-	p.StrokePath(ring, 2, col.Alpha(0.92))
+	p.StrokePath(ring, 5.5, pal.darkRim)
+	p.StrokePath(ring, 3.8, pal.whiteHalo)
+	p.StrokePath(ring, 2, col.Alpha(0.94))
 
 	// High-contrast pointer dart whose tip anchors directly at (tx, ty).
 	dart := (&ui.Path{}).
@@ -100,11 +415,13 @@ func paintPointer(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col
 		LineTo(tx+10, ty+14).
 		LineTo(tx+6, ty+22).
 		Close()
-	p.StrokePath(dart, 4.5, s.RGBA(15, 23, 42, 0.72))
-	p.StrokePath(dart, 2.2, col.Alpha(0.98))
+	p.StrokePath(dart, 6.2, pal.darkRim)
+	p.StrokePath(dart, 4.2, pal.whiteHalo)
+	p.FillPath(dart, col.Alpha(0.96))
+	p.StrokePath(dart, 1.6, pal.whiteHalo)
 }
 
-func paintCircle(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.Color, reduceMotion bool) {
+func paintCircle(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.Color, reduceMotion bool, pal overlayContrastPalette) {
 	if len(item.Points) < 1 || item.Radius <= 0 || math.IsNaN(item.Radius) || math.IsInf(item.Radius, 0) {
 		return
 	}
@@ -113,10 +430,8 @@ func paintCircle(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col 
 	r := float32(item.Radius)
 
 	ring := (&ui.Path{}).Circle(cx, cy, r)
-	// Crisp dark outer contrast rim so annotations remain legible on bright/same-hue apps (Audit P2-4).
-	p.StrokePath(ring, overlayStrokeWidth+2.5, s.RGBA(15, 23, 42, 0.55))
-	p.StrokePath(ring, overlayHaloWidth, col.Alpha(0.22))
-	p.StrokePath(ring, overlayStrokeWidth, col.Alpha(0.95))
+	// Dual-stroke contrast rim (dark drop + white halo + foreground) for light & dark apps.
+	strokeDualContrastPath(p, ring, col, pal)
 
 	if !reduceMotion && r > 14 {
 		inner := (&ui.Path{}).Circle(cx, cy, r-8)
@@ -124,7 +439,7 @@ func paintCircle(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col 
 	}
 }
 
-func paintRect(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.Color) {
+func paintRect(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.Color, pal overlayContrastPalette) {
 	if len(item.Points) < 2 {
 		return
 	}
@@ -137,10 +452,14 @@ func paintRect(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.
 		return
 	}
 	p.Fill(rect, col.Alpha(0.14), 6)
-	p.Border(rect, col.Alpha(0.95), overlayRectStroke, 6)
+	darkRect := ui.Rect{X: rect.X - 3.5, Y: rect.Y - 3.5, W: rect.W + 7, H: rect.H + 7}
+	haloRect := ui.Rect{X: rect.X - 2, Y: rect.Y - 2, W: rect.W + 4, H: rect.H + 4}
+	p.Border(darkRect, pal.darkRim, 1.8, 9)
+	p.Border(haloRect, pal.whiteHalo, 2, 8)
+	p.Border(rect, col.Alpha(0.96), pal.rectStroke, 6)
 }
 
-func paintLine(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.Color) {
+func paintLine(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.Color, pal overlayContrastPalette) {
 	if len(item.Points) < 2 {
 		return
 	}
@@ -152,12 +471,11 @@ func paintLine(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.
 	// Use StrokePolyline instead of Painter.Line because MyGo's Painter.Line only draws
 	// horizontal/vertical axis-aligned quads and detaches diagonal shafts from arrowheads (Codex P1-15).
 	shaft := [][2]float32{{x0, y0}, {x1, y1}}
-	p.StrokePolyline(shaft, overlayHaloWidth-2, col.Alpha(0.20))
-	p.StrokePolyline(shaft, overlayStrokeWidth, col.Alpha(0.95))
+	strokeDualContrastPolyline(p, shaft, col, pal)
 
 	if lx, ly, rx, ry, ok := arrowHeadWings(x0, y0, x1, y1); ok {
 		head := (&ui.Path{}).MoveTo(lx, ly).LineTo(x1, y1).LineTo(rx, ry)
-		p.StrokePath(head, overlayStrokeWidth, col.Alpha(0.95))
+		strokeDualContrastPath(p, head, col, pal)
 	}
 }
 
@@ -177,19 +495,22 @@ func arrowHeadWings(x0, y0, x1, y1 float32) (lx, ly, rx, ry float32, ok bool) {
 	return lx, ly, rx, ry, true
 }
 
-func paintPolyline(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.Color) {
+func paintPolyline(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.Color, progress float64, reduceMotion bool, pal overlayContrastPalette) {
 	if len(item.Points) < 2 {
 		return
 	}
-	pts := make([][2]float32, len(item.Points))
-	for i, pt := range item.Points {
+	interp := InterpolatePolylineProgress(item.Points, progress, reduceMotion)
+	if len(interp) < 2 {
+		return
+	}
+	pts := make([][2]float32, len(interp))
+	for i, pt := range interp {
 		pts[i] = [2]float32{bounds.X + float32(pt.X), bounds.Y + float32(pt.Y)}
 	}
-	p.StrokePolyline(pts, overlayHaloWidth-2, col.Alpha(0.18))
-	p.StrokePolyline(pts, overlayStrokeWidth, col.Alpha(0.95))
+	strokeDualContrastPolyline(p, pts, col, pal)
 }
 
-func paintArc(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.Color, scale float64) {
+func paintArc(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.Color, scale float64, pal overlayContrastPalette) {
 	if len(item.Points) < 1 || item.Radius <= 0 || math.IsNaN(item.Radius) || math.IsInf(item.Radius, 0) {
 		return
 	}
@@ -214,8 +535,185 @@ func paintArc(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.C
 			float32(cy + item.Radius*math.Sin(rad)),
 		}
 	}
-	p.StrokePolyline(pts, overlayHaloWidth-2, col.Alpha(0.20))
-	p.StrokePolyline(pts, overlayStrokeWidth, col.Alpha(0.95))
+	strokeDualContrastPolyline(p, pts, col, pal)
+}
+
+func paintBadge(p *ui.Painter, bounds ui.Rect, badge NumberedBadge, highContrast bool) {
+	if p == nil || badge.Number <= 0 || !isFiniteFloat64(badge.X) || !isFiniteFloat64(badge.Y) {
+		return
+	}
+	cx := bounds.X + float32(badge.X)
+	cy := bounds.Y + float32(badge.Y)
+	if bounds.W > overlayBadgeRadius*2 && bounds.H > overlayBadgeRadius*2 {
+		cx = clampFloat32(cx, bounds.X+overlayBadgeRadius+2, bounds.X+bounds.W-overlayBadgeRadius-2)
+		cy = clampFloat32(cy, bounds.Y+overlayBadgeRadius+2, bounds.Y+bounds.H-overlayBadgeRadius-2)
+	}
+
+	fillCol := s.Hex("#2563EB")
+	if strings.TrimSpace(badge.Color) != "" {
+		fillCol = ParseAnnotationColor(badge.Color)
+	}
+	rimAlpha := float32(0.50)
+	if highContrast {
+		rimAlpha = 0.85
+	}
+	circle := (&ui.Path{}).Circle(cx, cy, overlayBadgeRadius)
+	shadowRim := (&ui.Path{}).Circle(cx, cy, overlayBadgeRadius+1.5)
+	p.StrokePath(shadowRim, 3, s.RGBA(15, 23, 42, rimAlpha))
+	p.FillPath(circle, fillCol)
+	digitCol, ringCol := badgeContrastColors(fillCol, highContrast)
+	p.StrokePath(circle, 2, ringCol)
+
+	label := strconv.Itoa(badge.Number)
+	layout := p.ShapeText(label, overlayBadgeTextAttr, overlayBadgeRadius*2)
+	if layout != nil {
+		tx := cx - layout.Width/2
+		ty := cy - layout.Height/2
+		p.Text(layout, tx, ty, digitCol)
+	}
+}
+
+func overlayRelLum(c s.Color) float64 {
+	lin := func(v uint8) float64 {
+		x := float64(v) / 255.0
+		if x <= 0.04045 {
+			return x / 12.92
+		}
+		return math.Pow((x+0.055)/1.055, 2.4)
+	}
+	return 0.2126*lin(c.R) + 0.7152*lin(c.G) + 0.0722*lin(c.B)
+}
+
+func overlayContrastRatio(a, b s.Color) float64 {
+	la, lb := overlayRelLum(a), overlayRelLum(b)
+	if la < lb {
+		la, lb = lb, la
+	}
+	return (la + 0.05) / (lb + 0.05)
+}
+
+func badgeContrastColors(fill s.Color, highContrast bool) (digit s.Color, ring s.Color) {
+	white := s.Hex("#FFFFFF")
+	dark := s.Hex("#0E1A33")
+	darkRing := s.RGBA(15, 23, 42, 0.85)
+	if highContrast {
+		dark = s.Hex("#000000")
+		darkRing = s.Hex("#111827")
+	}
+	whiteCR := overlayContrastRatio(white, fill)
+	darkCR := overlayContrastRatio(dark, fill)
+	if darkCR > whiteCR {
+		return dark, darkRing
+	}
+	// Mid-luminance fills (e.g. #8B5CF6: white=4.24, #0E1A33=4.08) fall back to pure black (4.96)
+	// so every badge meets WCAG AA >= 4.5:1.
+	if whiteCR < 4.5 {
+		black := s.Hex("#000000")
+		if overlayContrastRatio(black, fill) > whiteCR {
+			return black, s.Hex("#111827")
+		}
+	}
+	return white, s.RGBA(255, 255, 255, 0.96)
+}
+
+func paintClickRipple(p *ui.Painter, bounds ui.Rect, cr ClickRippleVisual, opts OverlayPaintOptions, pal overlayContrastPalette) {
+	if p == nil || !isFiniteFloat64(cr.X) || !isFiniteFloat64(cr.Y) {
+		return
+	}
+	cx := bounds.X + float32(cr.X)
+	cy := bounds.Y + float32(cr.Y)
+	col := s.Hex("#2563EB")
+	if strings.TrimSpace(cr.Color) != "" {
+		col = ParseAnnotationColor(cr.Color)
+	}
+	if opts.ReduceMotion {
+		ring := (&ui.Path{}).Circle(cx, cy, 16)
+		p.StrokePath(ring, 5.5, pal.darkRim)
+		p.StrokePath(ring, 3.8, pal.whiteHalo)
+		p.StrokePath(ring, 2.2, col.Alpha(0.94))
+		return
+	}
+	prog := cr.Progress
+	if math.IsNaN(prog) || math.IsInf(prog, 0) {
+		prog = 0.4
+	}
+	if prog < 0 {
+		prog = 0
+	} else if prog > 1 {
+		prog = 1
+	}
+	alpha := float32(1.0 - 0.65*prog)
+	outerR := float32(10.0 + 26.0*prog)
+	innerR := float32(5.0 + 14.0*prog)
+	outer := (&ui.Path{}).Circle(cx, cy, outerR)
+	inner := (&ui.Path{}).Circle(cx, cy, innerR)
+	p.StrokePath(outer, 4.2, s.RGBA(255, 255, 255, alpha*0.85))
+	p.StrokePath(outer, 2.2, col.Alpha(alpha))
+	p.StrokePath(inner, 1.8, col.Alpha(alpha*0.72))
+}
+
+func paintGhostCursor(p *ui.Painter, bounds ui.Rect, gc *GhostCursorVisual, opts OverlayPaintOptions, pal overlayContrastPalette) {
+	if p == nil || gc == nil || len(gc.Waypoints) == 0 {
+		return
+	}
+	prog := gc.Progress
+	if opts.ReduceMotion || math.IsNaN(prog) || math.IsInf(prog, 0) {
+		prog = 1.0
+	} else if prog < 0 {
+		prog = 0
+	} else if prog > 1 {
+		prog = 1
+	}
+	trail := InterpolatePolylineProgress(gc.Waypoints, prog, opts.ReduceMotion)
+	if len(trail) == 0 {
+		return
+	}
+	col := s.Hex("#2563EB")
+	if strings.TrimSpace(gc.Color) != "" {
+		col = ParseAnnotationColor(gc.Color)
+	}
+	if len(trail) >= 2 {
+		pts := make([][2]float32, len(trail))
+		for i, pt := range trail {
+			pts[i] = [2]float32{bounds.X + float32(pt.X), bounds.Y + float32(pt.Y)}
+		}
+		p.StrokePolyline(pts, 5.5, s.RGBA(255, 255, 255, 0.72))
+		p.StrokePolyline(pts, 2.5, col.Alpha(0.60))
+	}
+
+	tip := trail[len(trail)-1]
+	tx := bounds.X + float32(tip.X)
+	ty := bounds.Y + float32(tip.Y)
+	dart := (&ui.Path{}).
+		MoveTo(tx, ty).
+		LineTo(tx+18, ty+12).
+		LineTo(tx+10, ty+14).
+		LineTo(tx+6, ty+22).
+		Close()
+	p.StrokePath(dart, 6, pal.darkRim)
+	p.StrokePath(dart, 4, pal.whiteHalo)
+	p.FillPath(dart, col.Alpha(0.96))
+	p.StrokePath(dart, 1.5, pal.whiteHalo)
+
+	if strings.TrimSpace(gc.Label) != "" {
+		layout := p.ShapeText(gc.Label, overlayLabelTextAttr, 220)
+		if layout != nil {
+			cardW := layout.Width + 16
+			cardH := layout.Height + 8
+			lx := tx + 20
+			ly := ty + 18
+			if bounds.W > cardW+8 {
+				lx = clampFloat32(lx, bounds.X+4, bounds.X+bounds.W-cardW-4)
+			}
+			if bounds.H > cardH+8 {
+				ly = clampFloat32(ly, bounds.Y+4, bounds.Y+bounds.H-cardH-4)
+			}
+			pill := ui.Rect{X: lx, Y: ly, W: cardW, H: cardH}
+			p.Fill(pill, s.RGBA(17, 24, 39, pal.tokens.Opacity), 6)
+			p.Border(pill, col.Alpha(0.92), pal.tokens.BorderWidthPx, 6)
+			p.Text(layout, lx+8, ly+4, overlayCardTextColor)
+		}
+	}
 }
 
 func clampArcSweep(sweep float64) float64 {
@@ -259,6 +757,10 @@ func arcSegmentCount(radiusDIP, sweepDeg, displayScale float64) int {
 }
 
 func cardGeometry(bounds ui.Rect, anchor domain.Point, textW, textH float32, platter bool) (card ui.Rect, padX, padY, radius, accentW float32) {
+	return cardGeometryAvoiding(bounds, anchor, textW, textH, platter, liveBarAvoidRegions(bounds))
+}
+
+func cardGeometryAvoiding(bounds ui.Rect, anchor domain.Point, textW, textH float32, platter bool, avoidRegions []AvoidRegion) (card ui.Rect, padX, padY, radius, accentW float32) {
 	padX, padY, radius = 10, 6, 8
 	accentW = 0
 	if platter {
@@ -279,40 +781,31 @@ func cardGeometry(bounds ui.Rect, anchor domain.Point, textW, textH float32, pla
 	cardH := textH + padY*2
 	x := bounds.X + float32(anchor.X)
 	y := bounds.Y + float32(anchor.Y) - cardH - 6
-	if bounds.W > 0 && bounds.H > 0 {
+	if bounds.W > 8 && bounds.H > 8 {
 		if y < bounds.Y+4 {
 			y = bounds.Y + float32(anchor.Y) + 6
 		}
-		if x+cardW > bounds.X+bounds.W-4 {
-			x = bounds.X + bounds.W - cardW - 4
+		workArea := domain.Rect{
+			X:      float64(bounds.X + 4),
+			Y:      float64(bounds.Y + 4),
+			Width:  float64(bounds.W - 8),
+			Height: float64(bounds.H - 8),
 		}
-		if x < bounds.X+4 {
-			x = bounds.X + 4
-		}
-		// Gently avoid overlapping the top-center floating LiveBar strip on wide desktops (Audit P2-4).
-		if bounds.W >= 900 && bounds.H >= 500 {
-			barLeft := bounds.X + (bounds.W-740)/2 - 8
-			barRight := barLeft + 756
-			barBottom := bounds.Y + 124
-			if x+cardW > barLeft && x < barRight && y < barBottom && y+cardH > bounds.Y {
-				if barBottom+cardH <= bounds.Y+bounds.H-4 {
-					y = barBottom + 6
-				}
-			}
-		}
-		if y+cardH > bounds.Y+bounds.H-4 {
-			y = bounds.Y + bounds.H - cardH - 4
-		}
-		if y < bounds.Y+4 {
-			y = bounds.Y + 4
-		}
+		placed := ComputeSmartCardPlacement(
+			domain.Size{Width: float64(cardW), Height: float64(cardH)},
+			domain.Point{X: float64(x), Y: float64(y)},
+			avoidRegions,
+			workArea,
+		)
+		x = float32(placed.X)
+		y = float32(placed.Y)
 	}
 	return ui.Rect{X: x, Y: y, W: cardW, H: cardH}, padX, padY, radius, accentW
 }
 
-func paintCard(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.Color, platter bool) {
+func paintCard(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.Color, platter bool, pal overlayContrastPalette, avoidRegions []AvoidRegion) ui.Rect {
 	if len(item.Points) < 1 || item.Text == "" {
-		return
+		return ui.Rect{}
 	}
 	textAttr := overlayLabelTextAttr
 	if platter {
@@ -328,15 +821,35 @@ func paintCard(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.
 		textW = layout.Width
 		textH = layout.Height
 	}
-	card, padX, padY, radius, accentW := cardGeometry(bounds, item.Points[0], textW, textH, platter)
-	p.Fill(card, overlayCardFill, radius)
-	p.Border(card, col.Alpha(0.92), 1.5, radius)
+	card, padX, padY, radius, accentW := cardGeometryAvoiding(bounds, item.Points[0], textW, textH, platter, avoidRegions)
+
+	fillCol := s.RGBA(17, 24, 39, pal.tokens.Opacity)
+	borderCol := col.Alpha(0.92)
+	textCol := overlayCardTextColor
+	borderW := float32(1.5)
+	if pal.tokens.BorderWidthPx > borderW {
+		borderW = pal.tokens.BorderWidthPx
+	}
+	if pal.tokens.SurfaceHex == "#FFFFFF" {
+		if surf, err := s.ParseHex(pal.tokens.SurfaceHex); err == nil {
+			fillCol = surf.Alpha(pal.tokens.Opacity)
+		}
+		if bdr, err := s.ParseHex(pal.tokens.BorderHex); err == nil {
+			borderCol = bdr
+		}
+		if txt, err := s.ParseHex(pal.tokens.TextPrimary); err == nil {
+			textCol = txt
+		}
+	}
+	p.Fill(card, fillCol, radius)
+	p.Border(card, borderCol, borderW, radius)
 	if accentW > 0 {
 		p.Fill(ui.Rect{X: card.X + 2, Y: card.Y + 4, W: accentW, H: card.H - 8}, col.Alpha(0.95), 2)
 	}
 	if layout != nil {
-		p.Text(layout, card.X+padX+accentW, card.Y+padY, overlayCardTextColor)
+		p.Text(layout, card.X+padX+accentW, card.Y+padY, textCol)
 	}
+	return card
 }
 
 // AnnotationAccessibleBounds computes a non-empty OverlayLocal bounding box for assistive
@@ -348,6 +861,12 @@ func AnnotationAccessibleBounds(a dsl.AnnotationCommand) (x, y, w, h float32) {
 // AnnotationAccessibleBoundsIn computes the clipped OverlayLocal bounding box for assistive
 // technology using the exact same card-clamping, arrowhead, and arc geometry as PaintAnnotations.
 func AnnotationAccessibleBoundsIn(bounds ui.Rect, a dsl.AnnotationCommand, ctx *ui.Context) (x, y, w, h float32) {
+	return AnnotationAccessibleBoundsInWithAvoid(bounds, a, ctx, nil)
+}
+
+// AnnotationAccessibleBoundsInWithAvoid computes the clipped OverlayLocal bounding box using the
+// exact same obstacle-avoiding smart card placement as PaintAnnotationsWithOptions.
+func AnnotationAccessibleBoundsInWithAvoid(bounds ui.Rect, a dsl.AnnotationCommand, ctx *ui.Context, avoidRegions []AvoidRegion) (x, y, w, h float32) {
 	var r ui.Rect
 	hasRect := false
 
@@ -489,7 +1008,7 @@ func AnnotationAccessibleBoundsIn(bounds ui.Rect, a dsl.AnnotationCommand, ctx *
 					textH = layout.Height
 				}
 			}
-			r, _, _, _, _ = cardGeometry(bounds, a.Points[0], textW, textH, platter)
+			r, _, _, _, _ = cardGeometryAvoiding(bounds, a.Points[0], textW, textH, platter, avoidRegions)
 			hasRect = true
 		}
 	}

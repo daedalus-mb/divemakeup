@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/jpeg"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/web-casa/divemakeup/internal/config"
+	"github.com/web-casa/divemakeup/internal/decision"
 	"github.com/web-casa/divemakeup/internal/engine/classic"
 )
 
@@ -275,5 +277,114 @@ func TestV053PlannerSendImageOriginBinding(t *testing.T) {
 	}
 	if !shouldSendPlannerImages(cfg, resolvedClassicPlanner{Source: "cli", Endpoint: "http://127.0.0.1:11434/v1/responses"}, "vlm_only") {
 		t.Fatal("same-origin CLI override should preserve explicit Planner.SendImage=true")
+	}
+}
+
+func TestAllowLANPlaintextHTTPPropagationAcrossRuntimeAndCore(t *testing.T) {
+	const lanBase = "http://192.168.1.50:11434/v1"
+	const lanChat = lanBase + "/chat/completions"
+	const lanResp = lanBase + "/responses"
+	const lanMsgs = lanBase + "/messages"
+
+	// 1. decision.ValidateDecisionEndpointWithPolicy & engines
+	if _, err := decision.ValidateDecisionEndpointWithPolicy(lanBase, false); err == nil {
+		t.Fatal("expected LAN HTTP rejected when allowLAN=false")
+	}
+	if got, err := decision.ValidateDecisionEndpointWithPolicy(lanBase, true); err != nil || got != lanBase {
+		t.Fatalf("expected LAN HTTP accepted when allowLAN=true, got=%q err=%v", got, err)
+	}
+	if _, err := decision.NewStructuredDecisionEngine(decision.StructuredDecisionOptions{
+		Endpoint: lanChat,
+		Secret:   decision.StaticSecret([]byte("sk-lan")),
+	}); err == nil {
+		t.Fatal("StructuredDecisionEngine must reject LAN HTTP when AllowLANPlaintextHTTP=false")
+	}
+	if _, err := decision.NewStructuredDecisionEngine(decision.StructuredDecisionOptions{
+		Endpoint:              lanChat,
+		AllowLANPlaintextHTTP: true,
+		Secret:                decision.StaticSecret([]byte("sk-lan")),
+	}); err != nil {
+		t.Fatalf("StructuredDecisionEngine must allow LAN HTTP when AllowLANPlaintextHTTP=true: %v", err)
+	}
+	if _, err := decision.NewOpenAIDecisionEngine(decision.OpenAIDecisionOptions{
+		Name:    "openai_decisions",
+		BaseURL: lanBase,
+		Model:   "gpt-6-luna",
+	}); err == nil {
+		t.Fatal("OpenAIDecisionEngine must reject LAN HTTP when AllowLANPlaintextHTTP=false")
+	}
+	if _, err := decision.NewOpenAIDecisionEngine(decision.OpenAIDecisionOptions{
+		Name:                  "openai_decisions",
+		BaseURL:               lanBase,
+		AllowLANPlaintextHTTP: true,
+		Model:                 "gpt-6-luna",
+	}); err != nil {
+		t.Fatalf("OpenAIDecisionEngine must allow LAN HTTP when AllowLANPlaintextHTTP=true: %v", err)
+	}
+
+	// 2. classic planners (OpenAI-compat, Responses, Anthropic-compat)
+	if _, err := classic.NewOpenAICompatPlanner(classic.OpenAICompatConfig{Endpoint: lanChat, Model: "m"}); err == nil {
+		t.Fatal("NewOpenAICompatPlanner must reject LAN HTTP by default")
+	}
+	if p, err := classic.NewOpenAICompatPlanner(classic.OpenAICompatConfig{Endpoint: lanChat, AllowLANPlaintextHTTP: true, Model: "m"}); err != nil {
+		t.Fatalf("NewOpenAICompatPlanner with AllowLANPlaintextHTTP=true failed: %v", err)
+	} else {
+		p.Close()
+	}
+	if _, err := classic.NewOpenAIResponsesPlanner(classic.OpenAICompatConfig{Endpoint: lanResp, Model: "m"}); err == nil {
+		t.Fatal("NewOpenAIResponsesPlanner must reject LAN HTTP by default")
+	}
+	if p, err := classic.NewOpenAIResponsesPlanner(classic.OpenAICompatConfig{Endpoint: lanResp, AllowLANPlaintextHTTP: true, Model: "m"}); err != nil {
+		t.Fatalf("NewOpenAIResponsesPlanner with AllowLANPlaintextHTTP=true failed: %v", err)
+	} else {
+		p.Close()
+	}
+	if _, err := classic.NewAnthropicCompatPlanner(classic.AnthropicCompatConfig{Endpoint: lanMsgs, Model: "m", APIKey: "sk-lan"}); err == nil {
+		t.Fatal("NewAnthropicCompatPlanner must reject LAN HTTP by default")
+	}
+	if p, err := classic.NewAnthropicCompatPlanner(classic.AnthropicCompatConfig{Endpoint: lanMsgs, AllowLANPlaintextHTTP: true, Model: "m", APIKey: "sk-lan"}); err != nil {
+		t.Fatalf("NewAnthropicCompatPlanner with AllowLANPlaintextHTTP=true failed: %v", err)
+	} else {
+		p.Close()
+	}
+
+	// 3. buildRuntimeDecisionRouterWithPolicy propagates allowLAN & logs init error when disallowed.
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	decCfg := config.DecisionConfig{
+		Strategy:        config.DecisionStrategyHybrid,
+		Backend:         config.DecisionBackendStructured,
+		StructuredURL:   lanBase,
+		StructuredModel: "local-decider",
+	}
+	secrets := config.NewMemorySecretStore()
+	_ = secrets.Set(config.SecretKeyDecisionCustomAPIKey, []byte("sk-lan"))
+	_ = buildRuntimeDecisionRouterWithPolicy(decCfg, config.LocalLLMConfig{}, secrets, false, logger)
+	if !strings.Contains(logBuf.String(), "init failed") {
+		t.Fatalf("expected warning log when LAN decision router rejected with allowLAN=false, got: %s", logBuf.String())
+	}
+	logBuf.Reset()
+	_ = buildRuntimeDecisionRouterWithPolicy(decCfg, config.LocalLLMConfig{}, secrets, true, logger)
+	if strings.Contains(logBuf.String(), "init failed") {
+		t.Fatalf("expected no init error when LAN decision router opted in, got: %s", logBuf.String())
+	}
+
+	// 4. buildRuntimeVLMGrounderWithPolicy propagates allowLAN & logs error instead of failing silently.
+	gCfg := config.GroundingConfig{
+		Enabled: true,
+		Mode:    config.GroundingModeVLMOnly,
+		BaseURL: lanBase,
+		Model:   "qwen3-vl:4b",
+	}
+	logBuf.Reset()
+	if got := buildRuntimeVLMGrounderWithPolicy(gCfg, config.LocalLLMConfig{}, secrets, false, logger); got != nil {
+		t.Fatal("expected nil VLMResolver when allowLAN=false on LAN HTTP URL")
+	}
+	if !strings.Contains(logBuf.String(), "init failed") {
+		t.Fatalf("expected warning log when VLM grounder build fails, got: %s", logBuf.String())
+	}
+	logBuf.Reset()
+	if got := buildRuntimeVLMGrounderWithPolicy(gCfg, config.LocalLLMConfig{}, secrets, true, logger); got == nil {
+		t.Fatalf("expected non-nil VLMResolver when allowLAN=true on LAN HTTP URL, log=%s", logBuf.String())
 	}
 }

@@ -17,13 +17,14 @@ import (
 // OpenAIDecisionOptions configures the dedicated OpenAI /v1/decisions (GPT-6 Luna Decisions)
 // or TypeSafe Jev bounded decision API adapter (Zero-MyGo, pure net/http).
 type OpenAIDecisionOptions struct {
-	Name        string // "openai_decisions" or "jev"
-	BaseURL     string
-	Model       string
-	SecretFunc  SecretFunc
-	Timeout     time.Duration
-	HTTPClient  *http.Client
-	SupportsImg bool
+	Name                  string // "openai_decisions" or "jev"
+	BaseURL               string
+	AllowLANPlaintextHTTP bool
+	Model                 string
+	SecretFunc            SecretFunc
+	Timeout               time.Duration
+	HTTPClient            *http.Client
+	SupportsImg           bool
 }
 
 // OpenAIDecisionEngine calls OpenAI-style /v1/decisions (or OpenRouter TypeSafe Jev chat/decisions)
@@ -41,7 +42,8 @@ type OpenAIDecisionEngine struct {
 // NewOpenAIDecisionEngine constructs a hardened L1 engine for OpenAI /v1/decisions or TypeSafe Jev.
 func NewOpenAIDecisionEngine(opts OpenAIDecisionOptions) (*OpenAIDecisionEngine, error) {
 	base := strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/")
-	if err := ValidateDecisionEndpoint(base); err != nil {
+	base, err := ValidateDecisionEndpointWithPolicy(base, opts.AllowLANPlaintextHTTP)
+	if err != nil {
 		return nil, err
 	}
 	model := strings.TrimSpace(opts.Model)

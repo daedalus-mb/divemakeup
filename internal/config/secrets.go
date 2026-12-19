@@ -32,6 +32,9 @@ const (
 	SecretKeyOpenRouterAPIKey     SecretKey = "provider.openrouter.api_key"
 	SecretKeyGroqAPIKey           SecretKey = "provider.groq.api_key"
 	SecretKeySiliconFlowAPIKey    SecretKey = "provider.siliconflow.api_key"
+	SecretKeyBigModelAPIKey       SecretKey = "provider.bigmodel.api_key"
+	SecretKeyModelScopeAPIKey     SecretKey = "provider.modelscope.api_key"
+	SecretKeyVercelGatewayAPIKey  SecretKey = "provider.vercel_gateway.api_key"
 	SecretKeyCustomAPIKey         SecretKey = "provider.custom.api_key"
 	SecretKeyDecisionGeminiAPIKey SecretKey = "decision.gemini.api_key"
 	SecretKeyDecisionClefAPIKey   SecretKey = "decision.clef.api_key"
@@ -62,6 +65,9 @@ func (k SecretKey) Valid() bool {
 		SecretKeyOpenRouterAPIKey,
 		SecretKeyGroqAPIKey,
 		SecretKeySiliconFlowAPIKey,
+		SecretKeyBigModelAPIKey,
+		SecretKeyModelScopeAPIKey,
+		SecretKeyVercelGatewayAPIKey,
 		SecretKeyCustomAPIKey,
 		SecretKeyDecisionGeminiAPIKey,
 		SecretKeyDecisionClefAPIKey,
@@ -207,26 +213,32 @@ func VendorFallbackSecretKeyForURL(rawURL string) SecretKey {
 	if rawHost == "" || strings.HasSuffix(rawHost, ".") {
 		return ""
 	}
-	switch strings.ToLower(rawHost) {
-	case "api.openai.com":
-		return SecretKeyOpenAIAPIKey
-	case "generativelanguage.googleapis.com":
-		return SecretKeyGeminiAPIKey
-	case "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com":
-		return SecretKeyQwenAPIKey
-	case "api.deepseek.com":
-		return SecretKeyDeepSeekAPIKey
+	host := strings.ToLower(rawHost)
+	for _, spec := range platformRegistry {
+		// Doubao Voice (openspeech.bytedance.com) is WSS-only and strictly isolated from HTTP
+		// vendor fallbacks; SecondaryOfficialHosts maps ark.cn-beijing.volces.com -> VolcArk (Pi P0-2).
+		if spec.ID != PlatformDoubao {
+			for _, h := range spec.OfficialHosts {
+				if h == host {
+					return spec.PrimaryKey
+				}
+			}
+		}
+		if spec.SecondaryKey != "" {
+			for _, h := range spec.SecondaryOfficialHosts {
+				if h == host {
+					return spec.SecondaryKey
+				}
+			}
+		}
+	}
+	switch host {
 	case "api.anthropic.com":
 		return SecretKeyAnthropicAPIKey
-	case "openrouter.ai":
-		return SecretKeyOpenRouterAPIKey
 	case "api.groq.com":
 		return SecretKeyGroqAPIKey
-	case "api.siliconflow.cn", "api.siliconflow.com":
+	case "api.siliconflow.com":
 		return SecretKeySiliconFlowAPIKey
-	case "ark.cn-beijing.volces.com":
-		// Volcengine Ark LLM keys are strictly isolated from Doubao Voice openspeech.bytedance.com keys (Pi P0-2).
-		return SecretKeyVolcArkAPIKey
 	default:
 		return ""
 	}

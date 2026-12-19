@@ -10,7 +10,9 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/web-casa/divemakeup/internal/domain"
 )
@@ -39,6 +41,8 @@ const (
 	maxModelNameLen             = 128
 	maxCustomURLLen             = 512
 	defaultTogglePTTSecs        = 45
+	MaxCustomInstructionsRunes  = 2000
+	maxLiveBarAnchorCoord       = 32768.0
 )
 
 var (
@@ -154,10 +158,49 @@ const (
 type CLIBridgeKind string
 
 const (
-	CLIBridgeNone   CLIBridgeKind = ""
-	CLIBridgeCodex  CLIBridgeKind = "codex"
-	CLIBridgeClaude CLIBridgeKind = "claude"
+	// Tier-1 CLI bridges (enabled without tier-2 opt-in).
+	CLIBridgeNone     CLIBridgeKind = ""
+	CLIBridgeCodex    CLIBridgeKind = "codex"
+	CLIBridgeOpenCode CLIBridgeKind = "opencode"
+	CLIBridgeClaude   CLIBridgeKind = "claude"
+	CLIBridgePi       CLIBridgeKind = "pi"
+
+	// Tier-2 CLI bridges (require explicit PlannerConfig.CLIBridgeTier2OptIn=true).
+	CLIBridgeAgy       CLIBridgeKind = "agy"
+	CLIBridgeKimi      CLIBridgeKind = "kimi"
+	CLIBridgeCursor    CLIBridgeKind = "cursor"
+	CLIBridgeCopilot   CLIBridgeKind = "copilot"
+	CLIBridgeGemini    CLIBridgeKind = "gemini"
+	CLIBridgeQoder     CLIBridgeKind = "qoder"
+	CLIBridgeCodeBuddy CLIBridgeKind = "codebuddy"
+	CLIBridgeQwenCode  CLIBridgeKind = "qwen-code"
 )
+
+// IsEnabled reports whether k selects any CLI bridge backend.
+func (k CLIBridgeKind) IsEnabled() bool {
+	return k != CLIBridgeNone
+}
+
+// IsTier2 reports whether k is a Tier-2 CLI bridge requiring explicit opt-in.
+func (k CLIBridgeKind) IsTier2() bool {
+	switch k {
+	case CLIBridgeAgy, CLIBridgeKimi, CLIBridgeCursor, CLIBridgeCopilot,
+		CLIBridgeGemini, CLIBridgeQoder, CLIBridgeCodeBuddy, CLIBridgeQwenCode:
+		return true
+	default:
+		return false
+	}
+}
+
+// Valid reports whether k is empty or one of the supported Tier-1 / Tier-2 CLI bridge kinds.
+func (k CLIBridgeKind) Valid() bool {
+	switch k {
+	case CLIBridgeNone, CLIBridgeCodex, CLIBridgeOpenCode, CLIBridgeClaude, CLIBridgePi:
+		return true
+	default:
+		return k.IsTier2()
+	}
+}
 
 // ProfileID selects a 1-click multi-tier model preset bundle.
 type ProfileID string
@@ -314,6 +357,7 @@ func (a AudioConfig) EffectiveTurnStyle() TurnStyle {
 type PrivacyConfig struct {
 	ProtectTerminals           bool     `json:"protect_terminals"`
 	HideWindowsFromScreenShare bool     `json:"hide_windows_from_screen_share,omitempty"`
+	AllowLANPlaintextHTTP      bool     `json:"allow_lan_plaintext_http,omitempty"`
 	ExtraBlockedKeywords       []string `json:"extra_blocked_keywords,omitempty"`
 	ConsentedAIProviders       []string `json:"consented_ai_providers,omitempty"`
 	MaxJPEGBytes               int      `json:"max_jpeg_bytes"`
@@ -429,6 +473,34 @@ type UIConfig struct {
 	EmergencyStopHotkey   string      `json:"emergency_stop_hotkey,omitempty"`
 	GentleMouseDeadZonePx int         `json:"gentle_mouse_dead_zone_px,omitempty"`
 	LiveBarDock           LiveBarDock `json:"live_bar_dock,omitempty"`
+	LiveBarAnchorX        float64     `json:"livebar_anchor_x,omitempty"`
+	LiveBarAnchorY        float64     `json:"livebar_anchor_y,omitempty"`
+	LiveBarAnchorSet      bool        `json:"livebar_anchor_set,omitempty"`
+	LiveBarAnchorEdge     string      `json:"livebar_anchor_edge,omitempty"`
+	LiveBarCollapsed      bool        `json:"livebar_collapsed,omitempty"`
+	EarconsEnabled        *bool       `json:"earcons_enabled,omitempty"`
+	CustomInstructions    string      `json:"custom_instructions,omitempty"`
+	ShowInMode            string      `json:"show_in_mode,omitempty"`
+}
+
+// EffectiveEarconsEnabled returns whether subtle UI sound cues are enabled (nil defaults to true).
+func (u UIConfig) EffectiveEarconsEnabled() bool {
+	if u.EarconsEnabled == nil {
+		return true
+	}
+	return *u.EarconsEnabled
+}
+
+// EffectiveShowInMode returns the normalized app presence mode ("both", "menubar", or "dock").
+func (u UIConfig) EffectiveShowInMode() string {
+	switch strings.ToLower(strings.TrimSpace(u.ShowInMode)) {
+	case "menubar":
+		return "menubar"
+	case "dock":
+		return "dock"
+	default:
+		return "both"
+	}
 }
 
 // EffectiveLiveBarDock returns the validated dock preference or LiveBarDockTopCenter by default.
@@ -547,6 +619,7 @@ type PlannerConfig struct {
 	DisableThinking      bool           `json:"disable_thinking,omitempty"`
 	ReasoningEffort      string         `json:"reasoning_effort,omitempty"`
 	CLIBridge            CLIBridgeKind  `json:"cli_bridge,omitempty"`
+	CLIBridgeTier2OptIn  bool           `json:"cli_bridge_tier2_opt_in,omitempty"`
 	SendImage            bool           `json:"send_image,omitempty"`
 	MaxImagesPerTask     int            `json:"max_images_per_task,omitempty"`
 	MaxImageBytesPerTask int64          `json:"max_image_bytes_per_task,omitempty"`
@@ -705,6 +778,14 @@ func cloneIntPtr(p *int) *int {
 	return &v
 }
 
+func cloneBoolPtr(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
 // Clone returns a deep copy of Config so callers cannot mutate shared slices or pointer fields.
 func (c Config) Clone() Config {
 	out := c
@@ -714,6 +795,7 @@ func (c Config) Clone() Config {
 	out.Audio.PreRollMillis = cloneIntPtr(c.Audio.PreRollMillis)
 	out.Budget.IdleSleepSeconds = cloneIntPtr(c.Budget.IdleSleepSeconds)
 	out.Budget.IdleTimeoutMinutes = cloneIntPtr(c.Budget.IdleTimeoutMinutes)
+	out.UI.EarconsEnabled = cloneBoolPtr(c.UI.EarconsEnabled)
 	return out
 }
 
@@ -755,8 +837,19 @@ func (c Config) Validate() error {
 	if err := validateShortIdentifier("custom_model", c.Provider.CustomModel, maxModelNameLen, c.Provider.Active == ProviderCustom); err != nil {
 		return err
 	}
+	if c.Provider.Active != ProviderMock {
+		if activeModel := c.Provider.ActiveModel(); activeModel != "" {
+			if capEntry, ok := LookupModelCapability(activeModel); ok && capEntry.FunctionCalling == CapUnsupported {
+				warn := strings.TrimSpace(capEntry.VideoFCWarning)
+				if warn == "" {
+					warn = "model does not support Function Calling in video mode"
+				}
+				return fmt.Errorf("%w: model %q cannot be used: %s", ErrInvalidConfig, activeModel, warn)
+			}
+		}
+	}
 	if c.Provider.Active == ProviderCustom || strings.TrimSpace(c.Provider.CustomBaseURL) != "" {
-		if _, err := VerifyCustomHTTPEndpoint(c.Provider.CustomBaseURL); err != nil {
+		if _, err := VerifyCustomHTTPEndpointWithPolicy(c.Provider.CustomBaseURL, c.Privacy.AllowLANPlaintextHTTP); err != nil {
 			return err
 		}
 	}
@@ -799,7 +892,7 @@ func (c Config) Validate() error {
 		return err
 	}
 	if (c.Decision.EffectiveStrategy() != DecisionStrategyLocalOnly && c.Decision.EffectiveBackend() == DecisionBackendStructured) || strings.TrimSpace(c.Decision.StructuredURL) != "" {
-		if _, err := VerifyCustomHTTPEndpoint(c.Decision.StructuredURL); err != nil {
+		if _, err := VerifyCustomHTTPEndpointWithPolicy(c.Decision.StructuredURL, c.Privacy.AllowLANPlaintextHTTP); err != nil {
 			return fmt.Errorf("%w: decision.structured_base_url: %v", ErrDisallowedEndpoint, err)
 		}
 	}
@@ -814,7 +907,7 @@ func (c Config) Validate() error {
 		return err
 	}
 	if c.Planner.Enabled || strings.TrimSpace(c.Planner.BaseURL) != "" {
-		if _, err := VerifyCustomHTTPEndpoint(c.Planner.BaseURL); err != nil {
+		if _, err := VerifyCustomHTTPEndpointWithPolicy(c.Planner.BaseURL, c.Privacy.AllowLANPlaintextHTTP); err != nil {
 			return fmt.Errorf("%w: planner.base_url: %v", ErrDisallowedEndpoint, err)
 		}
 	}
@@ -862,7 +955,7 @@ func (c Config) Validate() error {
 		return fmt.Errorf("%w: unsupported audio turn_style %q", ErrInvalidConfig, c.Audio.TurnStyle)
 	}
 	if strings.TrimSpace(c.Audio.TurnJudgeEndpoint) != "" {
-		if _, err := VerifyCustomHTTPEndpoint(c.Audio.TurnJudgeEndpoint); err != nil {
+		if _, err := VerifyCustomHTTPEndpointWithPolicy(c.Audio.TurnJudgeEndpoint, c.Privacy.AllowLANPlaintextHTTP); err != nil {
 			return fmt.Errorf("%w: audio.turn_judge_endpoint: %v", ErrDisallowedEndpoint, err)
 		}
 	}
@@ -931,6 +1024,25 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("%w: unsupported live_bar_dock %q", ErrInvalidConfig, c.UI.LiveBarDock)
 	}
+	if math.IsNaN(c.UI.LiveBarAnchorX) || math.IsInf(c.UI.LiveBarAnchorX, 0) || c.UI.LiveBarAnchorX < -maxLiveBarAnchorCoord || c.UI.LiveBarAnchorX > maxLiveBarAnchorCoord {
+		return fmt.Errorf("%w: livebar_anchor_x must be finite and within [%.0f, %.0f]", ErrInvalidConfig, -maxLiveBarAnchorCoord, maxLiveBarAnchorCoord)
+	}
+	if math.IsNaN(c.UI.LiveBarAnchorY) || math.IsInf(c.UI.LiveBarAnchorY, 0) || c.UI.LiveBarAnchorY < -maxLiveBarAnchorCoord || c.UI.LiveBarAnchorY > maxLiveBarAnchorCoord {
+		return fmt.Errorf("%w: livebar_anchor_y must be finite and within [%.0f, %.0f]", ErrInvalidConfig, -maxLiveBarAnchorCoord, maxLiveBarAnchorCoord)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.UI.LiveBarAnchorEdge)) {
+	case "", "top", "left", "right", "bottom":
+	default:
+		return fmt.Errorf("%w: unsupported livebar_anchor_edge %q", ErrInvalidConfig, c.UI.LiveBarAnchorEdge)
+	}
+	if utf8.RuneCountInString(c.UI.CustomInstructions) > MaxCustomInstructionsRunes {
+		return fmt.Errorf("%w: custom_instructions exceeds %d runes", ErrInvalidConfig, MaxCustomInstructionsRunes)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.UI.ShowInMode)) {
+	case "", "both", "menubar", "dock":
+	default:
+		return fmt.Errorf("%w: unsupported show_in_mode %q", ErrInvalidConfig, c.UI.ShowInMode)
+	}
 
 	if err := c.LocalLLM.Validate(); err != nil {
 		return err
@@ -939,7 +1051,7 @@ func (c Config) Validate() error {
 		return err
 	}
 
-	if _, err := ResolveVerifiedEndpoint(c.Provider); err != nil {
+	if _, err := ResolveVerifiedEndpointWithPolicy(c.Provider, c.Privacy.AllowLANPlaintextHTTP); err != nil {
 		return err
 	}
 	return nil
@@ -1100,15 +1212,22 @@ func (d DecisionConfig) ActiveSecretKey() SecretKey {
 // KeyOptional reports whether the configured L1 decision backend can operate without its dedicated key
 // (L0 local, or loopback structured/openai/jev endpoint like Ollama/vLLM).
 func (d DecisionConfig) KeyOptional() bool {
+	return d.KeyOptionalWithPolicy(false)
+}
+
+// KeyOptionalWithPolicy reports whether the configured L1 decision backend can operate without its
+// dedicated key under the specified LAN plaintext HTTP policy (L0 local, loopback, or opted-in
+// explicit-port RFC1918/IPv6-ULA LAN HTTP endpoint).
+func (d DecisionConfig) KeyOptionalWithPolicy(allowLAN bool) bool {
 	switch d.EffectiveBackend() {
 	case DecisionBackendLocal:
 		return true
 	case DecisionBackendStructured:
-		return IsLoopbackEndpoint(d.StructuredURL)
+		return IsKeylessLocalEndpoint(d.StructuredURL, allowLAN)
 	case DecisionBackendOpenAI:
-		return IsLoopbackEndpoint(d.OpenAIURL)
+		return IsKeylessLocalEndpoint(d.OpenAIURL, allowLAN)
 	case DecisionBackendJev:
-		return IsLoopbackEndpoint(d.JevURL)
+		return IsKeylessLocalEndpoint(d.JevURL, allowLAN)
 	default:
 		return false
 	}
@@ -1133,7 +1252,13 @@ func (p PlannerConfig) ActiveSecretKey() SecretKey {
 
 // KeyOptional reports whether the Planner endpoint targets local loopback (Ollama / LM Studio).
 func (p PlannerConfig) KeyOptional() bool {
-	return IsLoopbackEndpoint(p.BaseURL)
+	return p.KeyOptionalWithPolicy(false)
+}
+
+// KeyOptionalWithPolicy reports whether the Planner endpoint is a valid keyless local endpoint
+// under the specified LAN plaintext HTTP policy.
+func (p PlannerConfig) KeyOptionalWithPolicy(allowLAN bool) bool {
+	return IsKeylessLocalEndpoint(p.BaseURL, allowLAN)
 }
 
 // validateClefAccountID enforces Cloudflare's canonical 32-hex Account ID format,
@@ -1224,10 +1349,15 @@ func ValidateWorkspaceDNSLabel(id string) error {
 	return nil
 }
 
-// ResolveVerifiedEndpoint returns the exact official verified WebSocket endpoint for p,
-// enforcing workspace-bound MaaS hostnames for qwen3.8-omni-flash-realtime and rejecting
-// unverified model-region combinations, invalid DNS labels, non-wss schemes, or credentials.
+// ResolveVerifiedEndpoint returns the exact official verified WebSocket endpoint (or strict
+// custom HTTPS / loopback HTTP endpoint) for p with LAN plaintext HTTP disabled.
 func ResolveVerifiedEndpoint(p ProviderConfig) (string, error) {
+	return ResolveVerifiedEndpointWithPolicy(p, false)
+}
+
+// ResolveVerifiedEndpointWithPolicy resolves the verified endpoint for p, optionally allowing
+// numeric RFC1918/ULA LAN plaintext http:// with an explicit port for ProviderCustom only.
+func ResolveVerifiedEndpointWithPolicy(p ProviderConfig, allowLANPlaintext bool) (string, error) {
 	switch p.Active {
 	case ProviderMock:
 		return EndpointMockLocal, nil
@@ -1300,7 +1430,7 @@ func ResolveVerifiedEndpoint(p ProviderConfig) (string, error) {
 		}
 		return EndpointDoubaoSeedRealtime, nil
 	case ProviderCustom:
-		return VerifyCustomHTTPEndpoint(p.CustomBaseURL)
+		return VerifyCustomHTTPEndpointWithPolicy(p.CustomBaseURL, allowLANPlaintext)
 	default:
 		return "", fmt.Errorf("%w: unknown provider %q", ErrDisallowedEndpoint, p.Active)
 	}
@@ -1338,11 +1468,75 @@ func IsLoopbackEndpoint(raw string) bool {
 	return (u.Scheme == "http" || u.Scheme == "https") && IsLoopbackHost(u.Hostname())
 }
 
-// VerifyCustomHTTPEndpoint validates a user-configured multimodal model base URL:
-//   - Requires https:// for any remote host;
-//   - Allows http:// ONLY for loopback hosts (127.0.0.1 / localhost / ::1) to support local Ollama / LM Studio;
-//   - Forbids embedded credentials (userinfo), query parameters, fragments, and control characters.
+var (
+	rfc1918Net10     = netip.MustParsePrefix("10.0.0.0/8")
+	rfc1918Net172    = netip.MustParsePrefix("172.16.0.0/12")
+	rfc1918Net192    = netip.MustParsePrefix("192.168.0.0/16")
+	ipv6ULANet       = netip.MustParsePrefix("fc00::/7")
+	ipv6LinkLocalNet = netip.MustParsePrefix("fe80::/10")
+	ipv6AWSIMDSNet   = netip.MustParsePrefix("fd00:ec2::/32")
+)
+
+// isAllowedLANPlaintextHost permits ONLY numeric RFC1918 IPv4 or IPv6 ULA literals with an
+// explicit valid port (1..65535), rejecting public IPs, 169.254.0.0/16 and fe80::/10 link-local,
+// fd00:ec2::/32 AWS IPv6 IMDS metadata IPs, IPv4-mapped IPv6 ambiguity, zoned addresses, and
+// arbitrary/mDNS hostnames.
+func isAllowedLANPlaintextHost(host, port string) bool {
+	if port == "" {
+		return false
+	}
+	p, err := strconv.Atoi(port)
+	if err != nil || p < 1 || p > 65535 {
+		return false
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil || addr.Zone() != "" || addr.Is4In6() {
+		return false
+	}
+	if ipv6AWSIMDSNet.Contains(addr) || ipv6LinkLocalNet.Contains(addr) || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() {
+		return false
+	}
+	return rfc1918Net10.Contains(addr) ||
+		rfc1918Net172.Contains(addr) ||
+		rfc1918Net192.Contains(addr) ||
+		ipv6ULANet.Contains(addr)
+}
+
+// IsKeylessLocalEndpoint reports whether rawURL is a valid local endpoint where an API key is
+// optional: always true for loopback endpoints, and true for explicit-port RFC1918/IPv6-ULA LAN
+// endpoints when allowLANPlaintext is enabled (never true for public/cloud/IMDS/link-local hosts).
+func IsKeylessLocalEndpoint(rawURL string, allowLANPlaintext bool) bool {
+	if IsLoopbackEndpoint(rawURL) {
+		return true
+	}
+	if !allowLANPlaintext {
+		return false
+	}
+	clean, err := VerifyCustomHTTPEndpointWithPolicy(rawURL, true)
+	if err != nil {
+		return false
+	}
+	u, err := url.Parse(clean)
+	if err != nil || u.Scheme != "http" {
+		return false
+	}
+	return isAllowedLANPlaintextHost(strings.ToLower(u.Hostname()), u.Port())
+}
+
+// VerifyCustomHTTPEndpoint validates a user-configured multimodal model base URL with LAN plaintext
+// HTTP disabled (strict https:// for remote hosts; http:// allowed only for loopback).
 func VerifyCustomHTTPEndpoint(raw string) (string, error) {
+	return VerifyCustomHTTPEndpointWithPolicy(raw, false)
+}
+
+// VerifyCustomHTTPEndpointWithPolicy validates a user-configured multimodal model base URL:
+//   - Requires https:// for remote hosts;
+//   - Always allows http:// for loopback hosts (127.0.0.1 / localhost / ::1);
+//   - When allowLANPlaintext is true, additionally allows http:// ONLY for numeric RFC1918 IPv4
+//     (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) or IPv6 ULA (fc00::/7, excluding cloud IMDS
+//     fd00:ec2::/32 and link-local fe80::/10) with an explicit port;
+//   - Forbids embedded credentials (userinfo), query parameters, fragments, and control characters.
+func VerifyCustomHTTPEndpointWithPolicy(raw string, allowLANPlaintext bool) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", fmt.Errorf("%w: custom_base_url is required", ErrDisallowedEndpoint)
@@ -1372,9 +1566,16 @@ func VerifyCustomHTTPEndpoint(raw string) (string, error) {
 	switch u.Scheme {
 	case "https":
 	case "http":
-		if !IsLoopbackHost(host) {
-			return "", fmt.Errorf("%w: plain http:// is allowed only for localhost/127.0.0.1; use https:// for remote endpoints", ErrDisallowedEndpoint)
+		if IsLoopbackHost(host) {
+			break
 		}
+		if allowLANPlaintext && isAllowedLANPlaintextHost(host, u.Port()) {
+			break
+		}
+		if allowLANPlaintext {
+			return "", fmt.Errorf("%w: plain http:// with allow_lan_plaintext_http requires loopback or numeric RFC1918/IPv6-ULA IP with explicit port", ErrDisallowedEndpoint)
+		}
+		return "", fmt.Errorf("%w: plain http:// is allowed only for localhost/127.0.0.1; use https:// for remote endpoints", ErrDisallowedEndpoint)
 	default:
 		return "", fmt.Errorf("%w: custom_base_url scheme must be https (or http for localhost)", ErrDisallowedEndpoint)
 	}
@@ -1492,8 +1693,21 @@ func ApplyDisplaySelection(cur ShareConfig, visibleDisplayIDs []string, toggledI
 		current = normalizeUniqueIDs(cur.AuthorizedDisplayIDs)
 	}
 
+	var visibleSet map[string]struct{}
+	if len(visible) > 0 {
+		visibleSet = make(map[string]struct{}, len(visible))
+		for _, id := range visible {
+			visibleSet[id] = struct{}{}
+		}
+	}
+
 	set := make(map[string]struct{}, len(current)+1)
 	for _, id := range current {
+		if visibleSet != nil {
+			if _, ok := visibleSet[id]; !ok {
+				continue
+			}
+		}
 		set[id] = struct{}{}
 	}
 	if target != "" {

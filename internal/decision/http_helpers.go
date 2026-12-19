@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/domain"
 )
 
@@ -86,28 +87,22 @@ func isLoopbackURL(raw string) bool {
 	return host == "127.0.0.1" || host == "::1" || host == "localhost"
 }
 
+// ValidateDecisionEndpointWithPolicy delegates endpoint transport validation to
+// config.VerifyCustomHTTPEndpointWithPolicy so HTTPS, loopback, explicit-port numeric LAN HTTP,
+// cloud IMDS/link-local exclusions, and userinfo/query/fragment rules stay single-source-of-truth.
+func ValidateDecisionEndpointWithPolicy(raw string, allowLAN bool) (string, error) {
+	clean, err := config.VerifyCustomHTTPEndpointWithPolicy(raw, allowLAN)
+	if err != nil {
+		return "", fmt.Errorf("decision: %w", err)
+	}
+	return clean, nil
+}
+
 // ValidateDecisionEndpoint enforces HTTPS on all remote decision endpoints, permitting plain HTTP
 // ONLY for explicit loopback addresses (127.0.0.1 / ::1 / localhost) in local tests (Pi P2-3).
 func ValidateDecisionEndpoint(raw string) error {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" {
-		return errors.New("decision: invalid endpoint URL")
-	}
-	if u.User != nil {
-		return errors.New("decision: endpoint URL must not embed credentials")
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "https":
-		return nil
-	case "http":
-		host := strings.ToLower(u.Hostname())
-		if host == "127.0.0.1" || host == "::1" || host == "localhost" {
-			return nil
-		}
-		return errors.New("decision: plain HTTP endpoint disallowed outside loopback (HTTPS required)")
-	default:
-		return fmt.Errorf("decision: unsupported endpoint scheme %q", u.Scheme)
-	}
+	_, err := ValidateDecisionEndpointWithPolicy(raw, false)
+	return err
 }
 
 func readBoundedBody(r io.Reader) ([]byte, error) {

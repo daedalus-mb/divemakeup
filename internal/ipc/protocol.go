@@ -29,6 +29,9 @@ const (
 
 	// DefaultTicketTTL bounds one-shot ticket validity on disk.
 	DefaultTicketTTL = 30 * time.Second
+
+	// MaxCLIBridgeImageBytes bounds optional privacy-certified PNG attachments sent to read-only CLI bridges.
+	MaxCLIBridgeImageBytes = 512 * 1024
 )
 
 var (
@@ -342,7 +345,7 @@ type LocalLLMStatusPayload struct {
 
 // UserIntentRequest is accepted ONLY by cmd/dive-launcher's local control server from RoleUI.
 type UserIntentRequest struct {
-	Action              string `json:"action"` // "status" | "enable_execution" | "disable_execution" | "emergency_stop" | "local_llm_status" | "local_llm_download" | "local_llm_cancel" | "local_llm_start" | "local_llm_stop"
+	Action              string `json:"action"` // "status" | "enable_execution" | "disable_execution" | "emergency_stop" | "local_llm_status" | "local_llm_download" | "local_llm_cancel" | "local_llm_start" | "local_llm_stop" | "reveal_app_in_finder"
 	ConsentAcknowledged bool   `json:"consent_acknowledged,omitempty"`
 	ModelID             string `json:"model_id,omitempty"`
 	CustomGGUFPath      string `json:"custom_gguf_path,omitempty"`
@@ -362,6 +365,45 @@ type UserIntentResponse struct {
 	BrokerReady      bool                   `json:"broker_ready"`
 	Detail           string                 `json:"detail,omitempty"`
 	LocalLLM         *LocalLLMStatusPayload `json:"local_llm,omitempty"`
+}
+
+// CLIBridgeRequest carries one bounded read-only CLI subscription bridge command (v0.7.0).
+// Accepted strictly from RoleUI and never exposes host secrets or write capabilities.
+type CLIBridgeRequest struct {
+	Action           string `json:"action"` // "discover" | "probe" | "turn" | "cancel"
+	AgentID          string `json:"agent_id,omitempty"`
+	ModelID          string `json:"model_id,omitempty"`
+	Prompt           string `json:"prompt,omitempty"`
+	ImagePNG         []byte `json:"image_png,omitempty"` // Bounded <= MaxCLIBridgeImageBytes (512 KiB)
+	ImageSHA256      string `json:"image_sha256,omitempty"`
+	AllowTier2OptIn  bool   `json:"allow_tier2_opt_in,omitempty"`
+	PrivacyCertified bool   `json:"privacy_certified,omitempty"`
+	Epoch            uint64 `json:"epoch,omitempty"`
+	RequestTag       string `json:"request_tag,omitempty"`
+}
+
+// CLIBridgeAgentStatus reports discovery/probe status for one official CLI bridge agent.
+type CLIBridgeAgentStatus struct {
+	ID               string   `json:"id"`
+	DisplayName      string   `json:"display_name"`
+	Tier             int      `json:"tier"` // 1 or 2
+	Installed        bool     `json:"installed"`
+	Version          string   `json:"version,omitempty"`
+	SupportsVision   bool     `json:"supports_vision"`
+	ReadOnlyVerified bool     `json:"read_only_verified"`
+	AuthHint         string   `json:"auth_hint,omitempty"`
+	AvailableModels  []string `json:"available_models,omitempty"`
+	ErrorText        string   `json:"error_text,omitempty"`
+}
+
+// CLIBridgeResponse returns sanitized CLI bridge discovery, probe, turn, or cancel results.
+type CLIBridgeResponse struct {
+	SupportedOnBuild bool                   `json:"supported_on_build"`
+	Agents           []CLIBridgeAgentStatus `json:"agents,omitempty"`
+	ReplyText        string                 `json:"reply_text,omitempty"`
+	ModelUsed        string                 `json:"model_used,omitempty"`
+	RequestTag       string                 `json:"request_tag,omitempty"`
+	ErrorText        string                 `json:"error_text,omitempty"`
 }
 
 // LauncherBootstrap is passed strictly over an inherited anonymous pipe (stdin) from dive-launcher

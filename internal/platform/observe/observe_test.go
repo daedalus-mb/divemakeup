@@ -43,7 +43,10 @@ func (f *fakeBackend) ActiveWindow(context.Context, []int) (domain.WindowIdentit
 }
 
 func (f *fakeBackend) ActiveDisplayID(_ context.Context, displays []domain.DisplayInfo, win domain.WindowIdentity) string {
-	return matchDisplayByLogicalBounds(displays, win)
+	if id := matchDisplayByLogicalBounds(displays, win); id != "" {
+		return id
+	}
+	return resolveDesktopActiveDisplayID(displays, win)
 }
 
 func (f *fakeBackend) CaptureDisplays(_ context.Context, displays []domain.DisplayInfo, _ []int, _ []uint64, _ SensitiveClassifier) ([]privacy.RawDisplayFrame, error) {
@@ -270,6 +273,105 @@ func TestNormalizeDesktopOrientationFourCorners(t *testing.T) {
 	if r270.RGBAAt(0, 0) != green || r270.RGBAAt(1, 0) != yellow || r270.RGBAAt(0, 3) != red || r270.RGBAAt(1, 3) != blue {
 		t.Fatalf("rot 270 corners wrong: TL=%v TR=%v BL=%v BR=%v",
 			r270.RGBAAt(0, 0), r270.RGBAAt(1, 0), r270.RGBAAt(0, 3), r270.RGBAAt(1, 3))
+	}
+}
+
+func TestDesktopActiveWindowFallbackFailClosed(t *testing.T) {
+	displays := []domain.DisplayInfo{
+		{
+			ID:             "disp-ext",
+			Name:           "External DELL",
+			LogicalBounds:  domain.Rect{X: 1440, Y: 0, Width: 1920, Height: 1080},
+			PhysicalBounds: domain.Rect{X: 1440, Y: 0, Width: 1920, Height: 1080},
+			ScaleFactor:    1.0,
+		},
+		{
+			ID:             "disp-retina",
+			Name:           "Built-in Retina",
+			LogicalBounds:  domain.Rect{X: 0, Y: 0, Width: 1440, Height: 900},
+			PhysicalBounds: domain.Rect{X: 0, Y: 0, Width: 2880, Height: 1800},
+			ScaleFactor:    2.0,
+			IsPrimary:      true,
+		},
+	}
+	desktopWin := domain.WindowIdentity{WindowID: "desktop"}
+
+	// Helper unit assertions.
+	if got := resolveDesktopActiveDisplayID(displays, desktopWin); got != "disp-retina" {
+		t.Fatalf("expected primary disp-retina for desktop window, got %q", got)
+	}
+	if got := resolveDesktopActiveDisplayID(displays, domain.WindowIdentity{WindowID: "desktop", IsSecureInput: true}); got != "" {
+		t.Fatalf("expected empty display ID when IsSecureInput is true, got %q", got)
+	}
+	if got := resolveDesktopActiveDisplayID(displays, domain.WindowIdentity{WindowID: "desktop", SensitiveApp: true}); got != "" {
+		t.Fatalf("expected empty display ID when SensitiveApp is true, got %q", got)
+	}
+	if got := resolveDesktopActiveDisplayID(displays, domain.WindowIdentity{WindowID: "unknown-win"}); got != "" {
+		t.Fatalf("expected empty display ID for non-desktop window with empty bounds, got %q", got)
+	}
+	noPrimary := []domain.DisplayInfo{{ID: "disp-a"}, {ID: "disp-b"}}
+	if got := resolveDesktopActiveDisplayID(noPrimary, desktopWin); got != "disp-a" {
+		t.Fatalf("expected displays[0] fallback when none marked primary, got %q", got)
+	}
+	if got := resolveDesktopActiveDisplayID(nil, desktopWin); got != "" {
+		t.Fatalf("expected empty display ID for empty display slice, got %q", got)
+	}
+
+	fb := &fakeBackend{
+		displays:  displays,
+		activeWin: desktopWin,
+		frames: map[string]*image.RGBA{
+			"disp-retina": solidRGBA(320, 200, color.RGBA{R: 30, G: 40, B: 50, A: 255}),
+			"disp-ext":    solidRGBA(320, 180, color.RGBA{R: 60, G: 70, B: 80, A: 255}),
+		},
+		exclusion: privacy.ExclusionConfigured,
+	}
+	obs := newWithBackend(fb, Options{Privacy: privacy.Policy{JPEGQuality: 75}})
+	defer obs.Close()
+
+	// 1. Unrestricted ShareFollowActive(nil) resolves primary display cleanly.
+	if _, err := obs.Capture(context.Background(), ports.CaptureRequest{
+		SessionID: "s1", Epoch: 1, ShareMode: domain.ShareFollowActive,
+	}); err != nil {
+		t.Fatalf("expected unrestricted ShareFollowActive desktop capture to succeed, got %v", err)
+	}
+	if len(fb.capturedIDs) != 1 || fb.capturedIDs[0] != "disp-retina" {
+		t.Fatalf("expected primary disp-retina captured, got %v", fb.capturedIDs)
+	}
+
+	// 2. Explicit ShareFollowActive containing primary succeeds.
+	if _, err := obs.Capture(context.Background(), ports.CaptureRequest{
+		SessionID: "s1", Epoch: 1, ShareMode: domain.ShareFollowActive, AuthorizedDisplayIDs: []string{"disp-retina"},
+	}); err != nil {
+		t.Fatalf("expected authorized primary ShareFollowActive desktop capture to succeed, got %v", err)
+	}
+
+	// 3. Explicit ShareFollowActive NOT containing primary MUST fail closed.
+	callsBefore := fb.captureCalls
+	if _, err := obs.Capture(context.Background(), ports.CaptureRequest{
+		SessionID: "s1", Epoch: 1, ShareMode: domain.ShareFollowActive, AuthorizedDisplayIDs: []string{"disp-ext"},
+	}); !errors.Is(err, privacy.ErrNoAuthorizedDisplay) {
+		t.Fatalf("expected ErrNoAuthorizedDisplay when primary not authorized, got %v", err)
+	}
+	if fb.captureCalls != callsBefore {
+		t.Fatal("unauthorized desktop capture must fail before CaptureDisplays")
+	}
+
+	// 4. Explicitly revoked []string{} MUST fail closed.
+	if _, err := obs.Capture(context.Background(), ports.CaptureRequest{
+		SessionID: "s1", Epoch: 1, ShareMode: domain.ShareFollowActive, AuthorizedDisplayIDs: []string{},
+	}); !errors.Is(err, privacy.ErrNoAuthorizedDisplay) {
+		t.Fatalf("expected ErrNoAuthorizedDisplay when AuthorizedDisplayIDs is empty slice, got %v", err)
+	}
+
+	// 5. Desktop with IsSecureInput == true MUST block capture fail-closed.
+	fb.mu.Lock()
+	fb.activeWin = domain.WindowIdentity{WindowID: "desktop", IsSecureInput: true}
+	fb.mu.Unlock()
+	if _, err := obs.Capture(context.Background(), ports.CaptureRequest{
+		SessionID: "s1", Epoch: 1, ShareMode: domain.ShareFollowActive,
+	}); !errors.Is(err, privacy.ErrCaptureBlockedSensitive) {
+		t.Fatalf("expected ErrCaptureBlockedSensitive on secure desktop, got %v", err)
 	}
 }
 

@@ -3,6 +3,7 @@ package ui
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -11,6 +12,8 @@ import (
 	"github.com/web-casa/divemakeup/internal/dsl"
 	"github.com/web-casa/divemakeup/internal/engine/tutor"
 )
+
+const targetMoveClearThresholdDIP = 6.0
 
 var (
 	// ErrOverlayDisplayNotBound reports an annotation targeted at an unbound display ID.
@@ -36,16 +39,18 @@ type displayBinding struct {
 // (OverlayManager.mu -> OverlayStore.mu), while subscriber notifications ALWAYS run lock-free
 // (Codex P1-10, P1-11, P1-12).
 type OverlayManager struct {
-	mu              sync.RWMutex
-	epoch           uint64
-	displayRevision uint64
-	targetRevision  uint64
-	enableMarker    bool
-	sharingActive   bool
-	authorizedIDs   map[string]struct{}
-	reduceMotion    bool
-	bindings        map[string]*displayBinding
-	onBatchApplied  func(displayID string, inset domain.Point, cmds []dsl.AnnotationCommand)
+	mu               sync.RWMutex
+	epoch            uint64
+	displayRevision  uint64
+	targetRevision   uint64
+	enableMarker     bool
+	sharingActive    bool
+	authorizedIDs    map[string]struct{}
+	reduceMotion     bool
+	revealDetails    bool
+	lastAnnouncement string
+	bindings         map[string]*displayBinding
+	onBatchApplied   func(displayID string, inset domain.Point, cmds []dsl.AnnotationCommand)
 }
 
 // SetOnBatchApplied registers an optional visual notification hook invoked lock-free after
@@ -382,6 +387,15 @@ func (m *OverlayManager) ApplyBatch(epoch, expectedDisplayRev, expectedTargetRev
 		st.commitStagedLocked(stagedStates[i])
 		st.mu.Unlock()
 	}
+	announcement := FormatAnnounceThenReveal(
+		"Guided annotations",
+		fmt.Sprintf("%d annotation update(s) ready", len(items)),
+		m.revealDetails,
+	)
+	m.lastAnnouncement = announcement
+	for _, st := range lockedStores {
+		st.setAnnouncementQuiet(announcement)
+	}
 	m.mu.Unlock()
 
 	for _, st := range lockedStores {
@@ -425,12 +439,108 @@ func (m *OverlayManager) ClearAll(newEpoch uint64) {
 
 func (m *OverlayManager) clearAllStoresQuietLocked(targetEpoch uint64) []*OverlayStore {
 	var notified []*OverlayStore
+	m.lastAnnouncement = ""
 	for _, b := range m.bindings {
 		if b.store.clearForEpochQuiet(targetEpoch) {
 			notified = append(notified, b.store)
 		}
 	}
 	return notified
+}
+
+// SetRevealDetails controls whether FormatOverlayAnnouncement reveals detail text immediately
+// or emits the privacy-safe announce-before-reveal prompt.
+func (m *OverlayManager) SetRevealDetails(reveal bool) {
+	m.mu.Lock()
+	m.revealDetails = reveal
+	m.mu.Unlock()
+}
+
+// FormatOverlayAnnouncement formats a privacy-safe overlay status announcement via
+// FormatAnnounceThenReveal and caches it on overlay manager and bound stores.
+func (m *OverlayManager) FormatOverlayAnnouncement(summary string, hasAnnotations bool) string {
+	category := "Overlay update"
+	if hasAnnotations {
+		category = "Guided annotations"
+	}
+	m.mu.Lock()
+	revealed := m.revealDetails
+	msg := FormatAnnounceThenReveal(category, summary, revealed)
+	m.lastAnnouncement = msg
+	stores := make([]*OverlayStore, 0, len(m.bindings))
+	for _, b := range m.bindings {
+		stores = append(stores, b.store)
+	}
+	m.mu.Unlock()
+
+	for _, st := range stores {
+		st.SetAnnouncement(msg)
+	}
+	return msg
+}
+
+// LastAnnouncement returns the most recently formatted overlay announcement.
+func (m *OverlayManager) LastAnnouncement() string {
+	m.mu.RLock()
+	msg := m.lastAnnouncement
+	m.mu.RUnlock()
+	return msg
+}
+
+// NotifyTargetWindowMoved clears all active annotations, spotlight, badges, ghost cursor, and
+// click ripples immediately when the tracked target window shifts origin or size by > 6 DIPs
+// (also advancing targetRevision so in-flight pre-move batches fail revision fencing).
+func (m *OverlayManager) NotifyTargetWindowMoved(prev, next domain.Rect) bool {
+	if !prev.Valid() && !next.Valid() {
+		return false
+	}
+	if prev.Valid() && next.Valid() {
+		dx := math.Abs(next.X - prev.X)
+		dy := math.Abs(next.Y - prev.Y)
+		dw := math.Abs(next.Width - prev.Width)
+		dh := math.Abs(next.Height - prev.Height)
+		if dx <= targetMoveClearThresholdDIP &&
+			dy <= targetMoveClearThresholdDIP &&
+			dw <= targetMoveClearThresholdDIP &&
+			dh <= targetMoveClearThresholdDIP {
+			return false
+		}
+	}
+	m.mu.Lock()
+	m.targetRevision++
+	toNotify := m.clearAllStoresQuietLocked(m.epoch)
+	m.mu.Unlock()
+
+	for _, st := range toNotify {
+		st.notifySubscribers()
+	}
+	return true
+}
+
+// NotifySessionStopped clears all active overlay marks and visual effects when a session stops
+// and advances targetRevision so in-flight stale batches from the stopped session fail fencing.
+func (m *OverlayManager) NotifySessionStopped() {
+	m.mu.Lock()
+	m.targetRevision++
+	toNotify := m.clearAllStoresQuietLocked(m.epoch)
+	m.mu.Unlock()
+
+	for _, st := range toNotify {
+		st.notifySubscribers()
+	}
+}
+
+// NotifyNewTurnStarted clears the previous turn's annotations and visual effects atomically
+// and advances targetRevision so in-flight stale batches from the previous turn fail fencing.
+func (m *OverlayManager) NotifyNewTurnStarted() {
+	m.mu.Lock()
+	m.targetRevision++
+	toNotify := m.clearAllStoresQuietLocked(m.epoch)
+	m.mu.Unlock()
+
+	for _, st := range toNotify {
+		st.notifySubscribers()
+	}
 }
 
 // SetSharingActive toggles the active live screen sharing state across all bound display

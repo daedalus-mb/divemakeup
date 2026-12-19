@@ -66,22 +66,25 @@ type SessionPolicy struct {
 	idleSleepSeconds             int
 	idleTimeoutMinutes           int
 	protectTerminals             bool
+	allowLANPlaintextHTTP        bool
 	extraBlockedKeywords         []string
 	maxJPEGBytes                 int
 	maxSessionDuration           time.Duration
 	softCostWarningUSD           float64
 	hardCostLimitUSD             float64
+	responseLanguage             string
 	policyHash                   string
 }
 
 // SessionPolicyInput carries the validated Config plus session-start bindings (pinned display, mic grant).
 type SessionPolicyInput struct {
-	Config          Config
-	SessionID       string
-	Epoch           uint64
-	PinnedDisplayID string // Required when ShareMode == SharePinnedDisplay.
-	MicAllowed      bool
-	CreatedAt       time.Time
+	Config           Config
+	SessionID        string
+	Epoch            uint64
+	PinnedDisplayID  string // Required when ShareMode == SharePinnedDisplay.
+	MicAllowed       bool
+	ResponseLanguage string // Optional normalized BCP-47 UI/Tutor response language; empty keeps default behavior & hash.
+	CreatedAt        time.Time
 }
 
 // BuildSessionPolicy freezes a validated Config and runtime bindings into an immutable SessionPolicy.
@@ -96,7 +99,7 @@ func BuildSessionPolicy(in SessionPolicyInput) (SessionPolicy, error) {
 	if in.Epoch == 0 {
 		return SessionPolicy{}, fmt.Errorf("%w: epoch must be > 0", ErrInvalidSessionPolicy)
 	}
-	endpoint, err := ResolveVerifiedEndpoint(in.Config.Provider)
+	endpoint, err := ResolveVerifiedEndpointWithPolicy(in.Config.Provider, in.Config.Privacy.AllowLANPlaintextHTTP)
 	if err != nil {
 		return SessionPolicy{}, fmt.Errorf("%w: %v", ErrInvalidSessionPolicy, err)
 	}
@@ -137,6 +140,13 @@ func BuildSessionPolicy(in SessionPolicyInput) (SessionPolicy, error) {
 	createdAt := in.CreatedAt
 	if createdAt.IsZero() {
 		createdAt = time.Now()
+	}
+
+	var respLang string
+	if raw := strings.TrimSpace(in.ResponseLanguage); raw != "" {
+		if norm := NormalizeLanguageCode(raw); norm != "" && norm != "system" {
+			respLang = norm
+		}
 	}
 
 	micGranted := in.MicAllowed && in.Config.Audio.MicEnabled
@@ -184,11 +194,13 @@ func BuildSessionPolicy(in SessionPolicyInput) (SessionPolicy, error) {
 		idleSleepSeconds:             in.Config.Budget.EffectiveIdleSleepSeconds(),
 		idleTimeoutMinutes:           in.Config.Budget.EffectiveIdleTimeoutMinutes(),
 		protectTerminals:             in.Config.Privacy.ProtectTerminals,
+		allowLANPlaintextHTTP:        in.Config.Privacy.AllowLANPlaintextHTTP,
 		extraBlockedKeywords:         extraKW,
 		maxJPEGBytes:                 in.Config.Privacy.MaxJPEGBytes,
 		maxSessionDuration:           time.Duration(in.Config.Budget.MaxSessionMinutes) * time.Minute,
 		softCostWarningUSD:           in.Config.Budget.SoftCostWarningUSD,
 		hardCostLimitUSD:             in.Config.Budget.HardCostLimitUSD,
+		responseLanguage:             respLang,
 	}
 	p.policyHash = computePolicyHash(p)
 	return p, nil
@@ -209,7 +221,7 @@ func (p SessionPolicy) Grounding() GroundingConfig     { return p.grounding }
 func (p SessionPolicy) Speech() SpeechConfig           { return p.speech }
 func (p SessionPolicy) LocalLLM() LocalLLMConfig       { return p.localLLM }
 func (p SessionPolicy) CustomAPIKeyOptional() bool {
-	return p.provider == ProviderCustom && IsLoopbackEndpoint(p.endpoint)
+	return p.provider == ProviderCustom && IsKeylessLocalEndpoint(p.endpoint, p.allowLANPlaintextHTTP)
 }
 func (p SessionPolicy) WorkspaceID() string                  { return p.workspaceID }
 func (p SessionPolicy) SecretKey() SecretKey                 { return p.secretKey }
@@ -236,10 +248,12 @@ func (p SessionPolicy) TurnJudgeModel() string               { return p.turnJudg
 func (p SessionPolicy) IdleSleepSeconds() int                { return p.idleSleepSeconds }
 func (p SessionPolicy) IdleTimeoutMinutes() int              { return p.idleTimeoutMinutes }
 func (p SessionPolicy) ProtectTerminals() bool               { return p.protectTerminals }
+func (p SessionPolicy) AllowLANPlaintextHTTP() bool          { return p.allowLANPlaintextHTTP }
 func (p SessionPolicy) MaxJPEGBytes() int                    { return p.maxJPEGBytes }
 func (p SessionPolicy) MaxSessionDuration() time.Duration    { return p.maxSessionDuration }
 func (p SessionPolicy) SoftCostWarningUSD() float64          { return p.softCostWarningUSD }
 func (p SessionPolicy) HardCostLimitUSD() float64            { return p.hardCostLimitUSD }
+func (p SessionPolicy) ResponseLanguage() string             { return p.responseLanguage }
 func (p SessionPolicy) PolicyHash() string                   { return p.policyHash }
 func (p SessionPolicy) ScreenSharingAllowed() bool           { return p.shareMode != domain.ShareDisabled }
 
@@ -351,7 +365,7 @@ func (p SessionPolicy) RequiresReauthorization(next SessionPolicy) (bool, []stri
 		(next.enableFastTurnJudge && (p.turnJudgeEndpoint != next.turnJudgeEndpoint || p.turnJudgeModel != next.turnJudgeModel)) {
 		diffs = append(diffs, "turn_judge")
 	}
-	if p.protectTerminals != next.protectTerminals || !slices.Equal(p.extraBlockedKeywords, next.extraBlockedKeywords) {
+	if p.protectTerminals != next.protectTerminals || p.allowLANPlaintextHTTP != next.allowLANPlaintextHTTP || !slices.Equal(p.extraBlockedKeywords, next.extraBlockedKeywords) {
 		diffs = append(diffs, "privacy_rules")
 	}
 	return len(diffs) > 0, diffs
@@ -482,10 +496,14 @@ func computePolicyHash(p SessionPolicy) string {
 	writeStr("idle_sleep_s", fmt.Sprintf("%d", p.idleSleepSeconds))
 	writeStr("idle_timeout_m", fmt.Sprintf("%d", p.idleTimeoutMinutes))
 	writeStr("protect_terminals", fmt.Sprintf("%t", p.protectTerminals))
+	writeStr("allow_lan_plaintext_http", fmt.Sprintf("%t", p.allowLANPlaintextHTTP))
 	writeSlice("extra_kw", p.extraBlockedKeywords)
 	writeStr("max_jpeg", fmt.Sprintf("%d", p.maxJPEGBytes))
 	writeStr("max_session_dur", p.maxSessionDuration.String())
 	writeStr("soft_cost_usd", fmt.Sprintf("%.6f", p.softCostWarningUSD))
 	writeStr("hard_cost_usd", fmt.Sprintf("%.6f", p.hardCostLimitUSD))
+	if p.responseLanguage != "" {
+		writeStr("response_language", p.responseLanguage)
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }

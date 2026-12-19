@@ -24,7 +24,7 @@
 <p>
   <a href="#为什么选择-dive-makeup-作为-skydive-开源替代">Skydive 替代对比</a> ·
   <a href="#产品真实截图">产品截图</a> ·
-  <a href="#v060-核心升级">v0.6.0 升级亮点</a> ·
+  <a href="#v070-核心升级">v0.7.0 升级亮点</a> ·
   <a href="https://dive.makeup/zh/skills">技能商店</a> ·
   <a href="#下载与平台支持">下载安装</a> ·
   <a href="#快速上手">快速上手</a> ·
@@ -42,7 +42,7 @@
 
 如果您喜欢 **OpenAI Skydive** 的实时屏幕画圈指引与语音桌面协作体验，但希望在 **Windows 10/11**、**macOS 14+** 与 **Linux** 上开箱使用，或者需要 **完全开源可审计**、**自带 API Key（BYOK）自由选模型** 与 **$0 本地教学引导**，**Dive Makeup** 正是为此洁净室从零打造的 **Skydive 开源替代方案**：
 
-| 对比维度 | OpenAI Skydive（闭源商业版） | Dive Makeup v0.6.0（开源跨平台替代方案） |
+| 对比维度 | OpenAI Skydive（闭源商业版） | Dive Makeup v0.7.0（开源跨平台替代方案） |
 | :--- | :--- | :--- |
 | **系统支持** | 首发仅限 macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **开源与架构** | ChatGPT 内嵌闭源客户端 | **100% 洁净室 Apache-2.0** 纯 Go + MyGo `v1.0.0-beta.14` 原生 GPU（约 30 MB 内存，零 Electron / WebView） |
@@ -130,7 +130,20 @@
 
 ---
 
-## v0.6.0 核心升级
+## v0.7.0 核心升级
+
+`v0.7.0` 全面重构日常桌面陪伴体验，带来 **全新灵动岛悬浮条（`260×44` LiveBar + `368px` IslandSheet + 8 行快捷设置）**、**四步电影感首次引导与 1+3 AI 配置**、**10 平台统一密钥注册表与进程外只读 CLI 订阅桥接**、**实时音频 RMS 驱动角色与新一代叠加层动效**，以及 **8 语种默认回复与 macOS 多显示器授权修复（Issues #11 &amp; #12）**：
+
+| 能力支柱 | v0.7.0 已落地能力 |
+| :--- | :--- |
+| **全新灵动岛悬浮条与 8 行快捷设置** | 常驻 **`260×44` 无焦点悬浮 LiveBar**（可折叠为 `44×44` 迷你球，平滑贴边吸附；`IslandSheet` 展开时自动隐藏杜绝双条重叠），搭配可聚焦 **`368px` 磨砂玻璃 `IslandSheet`**、动态回复高度、**8 行即时生效快捷设置抽屉**（你的 AI、桌面技能、语音与音效、安全、权限、快捷键、显示位置 / 开机自启、更多含实时自定义指令与可说命令）、**13 条零延迟（`0ms`）M1 安全本地指令**（中/英），以及去重精简的原生系统托盘 / 菜单栏菜单。 |
+| **四步电影感引导与 1+3 AI 选择** | **`720×596` 深潜仪表盘**线性 4 阶段引导：`欢迎`（模拟预览 + 3s 离线沙盒入口）→ `权限`（访达定位与纯文本模式）→ `选择你的 AI` 1+3 选择器（按语言智能推荐主卡：中文阿里云百炼 / 英文及其他语言 Google Gemini 4 Live，后台本地模型下载、**10 平台 API Key 注册表** 与 **零密钥 CLI 订阅桥接**）→ `练习` 教练卡片与统一 `CmdOrCtrl+Shift+Space` 快捷键。 |
+| **10 平台密钥注册表与只读 CLI 桥接（`!mas && !msstore`）** | 统一事务化 **10 平台单密钥注册表**（`阿里云百炼/DashScope`、`Google Gemini`、`OpenAI`、`火山豆包` 双密钥坦诚隔离、`DeepSeek`、`智谱 BigModel`、`魔搭 ModelScope`、`OpenRouter`、`Vercel AI Gateway`、`自定义/局域网` 含显式 `AllowLANPlaintextHTTP` 且排除 IPv6 IMDS）。`cmd/dive-runtime` 内置进程外只读 **CLI 订阅桥接**（`Codex App-Server`、`OpenCode ACP`、`Claude Code`、`Pi RPC` 及 Tier-2 ACP 桥接），严格隔离在 `MsgCLIBridge`（仅 `RoleUI`）之后，并在 Mac App Store（`-tags=mygo_appstore,mas`）与 Microsoft Store（`-tags=msstore`）构建中完整编译剔除（Gate 7：商店二进制零 `os/exec`）。 |
+| **实时音频 RMS、防回声提示音与叠加动效** | 无锁原子音频 RMS 旁路驱动 **9 态表情吉祥物与实时波形**；经 `EchoGate` 门禁的防回声音频提示音（`PlayCueFloat32`）；通过 **WCAG AA（`>= 4.5:1`）** 对比度校验的主题令牌与原生圆角/毛玻璃质感；可穿透反色 **Spotlight 聚光遮罩**、双描边渐进标注、WCAG 自适应编号徽章（`1/2/3`）、**幽灵光标与点击涟漪**，以及两段式 `Esc` 急停控制。 |
+| **安全加固、8 语种与 macOS 显示修复（Issues #11 &amp; #12）** | 加固 `cmd/dive-approval`：单点有界 Unicode 控制符/双向字符/`U+2028`/`U+2029` 转义、fail-closed 截断、仅在 `OnShow` 后启动武装计时，并支持完整 **8 语种本地化**。**Issue #11**：默认 AI 教学回复现已完整跟随系统/界面语言（`en`、`zh`、`zh-TW`、`ja`、`de`、`ko`、`es`、`fr`），覆盖新手引导、快捷设置、托盘与 `dive-approval`。**Issue #12**：切换或保存显示配置时自动清理失效断连的 `CGDirectDisplayID` 幽灵条目（并弹出透明提示），修复桌面 `ShareFollowActive` 回退逻辑，将 ScreenCaptureKit 空显示器静默丢弃替换为可操作的录屏权限诊断，并升级 `--doctor` 精确报告已授权/缺失的显示器 ID。 |
+
+<details>
+<summary><strong>v0.6.0 里程碑回顾（桌面技能生态、Ed25519 签名与双商店就绪）</strong></summary>
 
 `v0.6.0` 正式发布 **桌面技能生态（Desktop Skills）** 与 **[`dive.makeup/zh/skills`](https://dive.makeup/zh/skills)** 在线目录 —— 提供 **13 套官方 Apache-2.0、只读（`guide_only` / `L0`）、零脚本视觉指引技能包**，配备离线 **Ed25519 密码学签名验证**、**`agentskills.io` `SKILL.md` 兼容** 与交互式 **录制技能（Record a Skill）**，并完成面向 Mac App Store 与 Microsoft Store 的 **双商店合规与通道隔离打包就绪**：
 
@@ -141,6 +154,8 @@
 | **`SKILL.md` 兼容、录制技能与双向步进** | 原生支持标准 **`agentskills.io` `SKILL.md` 兼容回退**、带哈希绑定审批的交互式 **录制技能（Record a Skill）** 草稿捕获，以及控制中心与 LiveBar 中的 **双向步骤导航（上一步 / 下一步 / 跳过）与 Dry-Run 演练预览**。 |
 | **双商店合规与云端 AI 同意门禁** | 新增显式 **第三方云端 AI 数据共享同意门禁**（支持一键撤销；本地推理与离线沙盒豁免），并发布零遥测 **[隐私政策](https://dive.makeup/privacy)** 与 **[支持中心](https://dive.makeup/support)**。 |
 | **通道隔离商店打包管线** | 严格隔离双商店构建标签：**`-tags=mygo_appstore,mas`**（Mac App Store，通过 **0-SPI 门禁**）与 **`-tags=msstore`**（Microsoft Store，内置 **PerMonitorV2 DPI 清单** 并通过 **WACK 24/24** 打包校验流水线）。 |
+
+</details>
 
 <details>
 <summary><strong>v0.5.0 – v0.5.3 里程碑回顾（5 后端本地引擎、2× 缩放定位与 OS 安全加固）</strong></summary>
@@ -253,9 +268,9 @@ go build -o bin/ ./cmd/...
 ./scripts/check_third_party_licenses.sh
 
 # 本地构建可复现桌面安装包
-VERSION=0.6.0 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.6.0 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.6.0 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.0 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.0 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.0 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -306,9 +321,9 @@ make visual-offline
 | 里程碑 | 状态 | 核心目标 |
 | :--- | :--- | :--- |
 | **`v0.2` – `v0.5`** | 已发布 | 多进程隔离（`ADR-0001`–`0006`）、M1 只读教学与 M1.5 `SafetyBroker`、四层模型中心、5 后端本地引擎、豆包/Responses、MCP 2.0、Linux M4 与 S01–S32 安全矩阵 |
-| **`v0.6.0`** | **已发布（当前版本）** | **桌面技能生态**（`dive.makeup/zh/skills`，13 套签名 Apache-2.0 视觉技能、`SKILL.md` 兼容、录制技能）与 **双商店合规打包**（云端 AI 同意门禁、MAS 0-SPI 与 Microsoft Store WACK 24/24） |
-| **`v0.7`** | 规划中 | 下一代视觉教学（`Ghost Cursor`、`Step Guide`、操作前后核验、`Region Follow`）、任务级加密上下文记忆与紧凑悬浮球 LiveBar |
-| **`v0.8` – `v0.9`** | 规划中 | **`Dive Runtime`** 无头 Go SDK（面向各类 AI Harness）与 **`Dive Benchmark`** 可复现公开评测基准 |
+| **`v0.6.0`** | 已发布 | **桌面技能生态**（`dive.makeup/zh/skills`，13 套签名 Apache-2.0 视觉技能、`SKILL.md` 兼容、录制技能）与 **双商店合规打包**（云端 AI 同意门禁、MAS 0-SPI 与 Microsoft Store WACK 24/24） |
+| **`v0.7.0`** | **已发布（当前版本）** | **灵动岛悬浮条（`260×44` + `368px` IslandSheet）与 8 行快捷设置**、四步引导与 1+3 AI 配置、10 平台密钥注册表、只读 CLI 桥接（`!mas && !msstore`）、音频 RMS 吉祥物与叠加动效、8 语种加固 `dive-approval`，以及 **Issues #11 &amp; #12** 修复 |
+| **`v0.8` – `v0.9`** | 规划中 | 任务级加密上下文记忆、**`Dive Runtime`** 无头 Go SDK（面向各类 AI Harness）与 **`Dive Benchmark`** 可复现公开评测基准 |
 | **`v1.0`** | 规划中 | 全平台稳定性认证、第三方安全审计与全渠道商店/包管理器分发 |
 
 ---
@@ -321,7 +336,7 @@ Dive Makeup 为 **100% 洁净室（Clean-Room）** Apache-2.0 开源实现，不
 - [隐私政策（`dive.makeup/privacy`）](https://dive.makeup/privacy)
 - [支持中心（`dive.makeup/support`）](https://dive.makeup/support)
 - [Glacier 陶瓷与液态玻璃界面设计规范](docs/DESIGN.md)
-- [产品演进路线图 Roadmap（`v0.6.0` – `v1.0`）](docs/ROADMAP.md)
+- [产品演进路线图 Roadmap（`v0.7.0` – `v1.0`）](docs/ROADMAP.md)
 - [ADR-0001：架构基线](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002：M1 只读隔离边界](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003：M1.5 受控执行与 SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

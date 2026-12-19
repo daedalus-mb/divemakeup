@@ -25,7 +25,7 @@ import (
 )
 
 // Version is stamped at release build time via -ldflags "-X github.com/web-casa/divemakeup/internal/launcher.Version=...".
-var Version = "0.6.0"
+var Version = "0.7.0"
 
 const (
 	defaultControlHeartbeat = 5 * time.Second
@@ -268,20 +268,21 @@ func (mp *managedProc) stopBounded(grace time.Duration) {
 //     dive-supervisor (NOT in Windows Job Object), and persistent cmd/dive-approval.
 //   - All Enable/Disable/Close lifecycle transitions are strictly serialized under opMu + generation (Codex P1-07).
 type Orchestrator struct {
-	cfg            Config
-	bins           SiblingBinaries
-	launcherBin    string
-	runtimeDir     string
-	ownRuntimeDir  bool
-	stateDir       string
-	controlSocket  string
-	brokerSocket   string
-	dbPath         string
-	logger         *slog.Logger
-	guard          *ChildGuard
-	controlAuth    *ipc.Authenticator
-	controlSrv     *ipc.Server
-	localLLM       *LocalLLMManager
+	cfg           Config
+	bins          SiblingBinaries
+	launcherBin   string
+	runtimeDir    string
+	ownRuntimeDir bool
+	stateDir      string
+	controlSocket string
+	brokerSocket  string
+	dbPath        string
+	logger        *slog.Logger
+	guard         *ChildGuard
+	controlAuth   *ipc.Authenticator
+	controlSrv    *ipc.Server
+	localLLM      *LocalLLMManager
+	cliBridgeHostState
 	ticketSeq      atomic.Uint64
 	uiPrincipalSeq atomic.Uint64
 
@@ -1238,9 +1239,15 @@ func (o *Orchestrator) handleControlIPC(ctx context.Context, vp ipc.VerifiedPrin
 			st := o.localLLM.Status()
 			return ipc.UserIntentResponse{Mode: o.currentMode(), LocalLLM: &st}, nil
 
+		case "reveal_app_in_finder":
+			return o.handleRevealAppInFinder(ctx)
+
 		default:
 			return nil, fmt.Errorf("launcher: unknown user intent action %q", req.Action)
 		}
+
+	case ipc.MsgCLIBridge:
+		return o.handleCLIBridge(ctx, payload)
 
 	default:
 		return nil, ipc.ErrForbiddenRole
@@ -1264,6 +1271,7 @@ func (o *Orchestrator) Close(ctx context.Context) error {
 	o.mu.Unlock()
 
 	errExec := o.disableExecutionLocked(ctx, "launcher shutdown")
+	o.closeCLIBridge()
 	var errLocal error
 	if o.localLLM != nil {
 		errLocal = o.localLLM.Close(ctx)
@@ -1289,6 +1297,53 @@ func (o *Orchestrator) currentMode() string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.mode
+}
+
+func resolveAppRevealPath(exePath string) string {
+	clean := filepath.Clean(strings.TrimSpace(exePath))
+	if clean == "" || clean == "." {
+		return ""
+	}
+	cur := clean
+	for {
+		if strings.HasSuffix(strings.ToLower(filepath.Base(cur)), ".app") {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		cur = parent
+	}
+}
+
+func (o *Orchestrator) handleRevealAppInFinder(ctx context.Context) (ipc.UserIntentResponse, error) {
+	if runtime.GOOS != "darwin" {
+		return ipc.UserIntentResponse{
+			Mode:   o.currentMode(),
+			Detail: "reveal_app_in_finder is only available on macOS",
+		}, nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return ipc.UserIntentResponse{}, fmt.Errorf("launcher: resolve executable for reveal: %w", err)
+	}
+	if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil && resolved != "" {
+		exe = resolved
+	}
+	target := resolveAppRevealPath(exe)
+	if target == "" {
+		return ipc.UserIntentResponse{}, errors.New("launcher: empty executable reveal path")
+	}
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := exec.CommandContext(rctx, "/usr/bin/open", "-R", target).Run(); err != nil {
+		return ipc.UserIntentResponse{}, fmt.Errorf("launcher: reveal app in Finder failed: %w", err)
+	}
+	return ipc.UserIntentResponse{
+		Mode:   o.currentMode(),
+		Detail: "revealed in Finder",
+	}, nil
 }
 
 // MCPConfigJSON returns a ready-to-paste Claude Desktop / Cursor / Codex MCP client config snippet

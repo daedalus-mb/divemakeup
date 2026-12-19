@@ -69,6 +69,7 @@ type Options struct {
 	Budget               *control.SessionBudget
 	Voice                string
 	Instructions         string
+	LanguageDirective    string
 	ReadLimitBytes       int64
 	DialTimeout          time.Duration
 	HandshakeTimeout     time.Duration
@@ -554,7 +555,7 @@ func (p *Provider) Connect(ctx context.Context, policy config.SessionPolicy) err
 	}
 
 	// Step 2: Send session.update (Manual turn_detection: null, pcm format, Tina voice, read-only annotate_screen).
-	updPayload, err := buildSessionUpdatePayload(p.nextEventID("su"), p.opts.Voice, p.opts.Instructions)
+	updPayload, err := buildSessionUpdatePayload(p.nextEventID("su"), p.opts.Voice, effectiveBaseInstructionsWithLang(p.opts.Instructions, p.opts.LanguageDirective))
 	if err != nil {
 		abortConnect()
 		return err
@@ -817,7 +818,7 @@ func (p *Provider) SubmitTurn(ctx context.Context, in realtime.TurnInput) error 
 	// Preserve full read-only base instructions whenever supplying observation metadata (Codex P2-04).
 	var respInstructions string
 	if hasObs {
-		base := effectiveBaseInstructions(p.opts.Instructions)
+		base := effectiveBaseInstructionsWithLang(p.opts.Instructions, p.opts.LanguageDirective)
 		if defaultTileID != "" {
 			respInstructions = fmt.Sprintf("%s\n\nActive screen frame: observation_id=%s, tile_id=%s, size=%dx%d. Cite this exact observation_id in annotate_screen.", base, obsID, defaultTileID, obsW, obsH)
 		} else {

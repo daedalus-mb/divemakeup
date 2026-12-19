@@ -1,3 +1,5 @@
+//go:build !mas && !msstore
+
 package main
 
 import (
@@ -68,28 +70,40 @@ func TestS18ClaudeCLIBridgeFailsClosedWithoutToolLockAndRunsReadOnlyWhenSupporte
 		t.Fatalf("S18 FAIL: expected ErrCLIToolLockUnsupported for CLI without --tools, got %v", err)
 	}
 
-	// 2. Safe CLI supporting --tools "" and --permission-mode plan MUST succeed with stripped env & 0500 cwd!
+	// 2. Safe CLI supporting all mandatory read-only lock flags MUST succeed with stripped env & 0500 cwd!
 	safeBin := filepath.Join(dir, "fake-claude-safe")
 	script := `#!/bin/sh
 if [ "$1" = "--help" ]; then
-  echo "usage: claude --print --tools <list> --permission-mode <mode> --output-format json"
+  echo "usage: claude --print --tools <list> --permission-mode <mode> --strict-mcp-config --mcp-config <file> --disable-slash-commands --output-format json"
   exit 0
 fi
 if [ -n "$OPENAI_API_KEY" ]; then
   echo "LEAKED_ENV" >&2
   exit 9
 fi
-# Ensure --tools "" was passed
+# Ensure --tools "", --strict-mcp-config, --mcp-config, and --disable-slash-commands were passed
 found_empty_tools=0
+found_strict=0
+found_noslash=0
+mcp_file=""
 prev=""
 for arg in "$@"; do
   if [ "$prev" = "--tools" ] && [ -z "$arg" ]; then
     found_empty_tools=1
   fi
+  if [ "$prev" = "--mcp-config" ]; then
+    mcp_file="$arg"
+  fi
+  if [ "$arg" = "--strict-mcp-config" ]; then
+    found_strict=1
+  fi
+  if [ "$arg" = "--disable-slash-commands" ]; then
+    found_noslash=1
+  fi
   prev="$arg"
 done
-if [ "$found_empty_tools" -ne 1 ]; then
-  echo "MISSING_EMPTY_TOOLS" >&2
+if [ "$found_empty_tools" -ne 1 ] || [ "$found_strict" -ne 1 ] || [ "$found_noslash" -ne 1 ] || [ -z "$mcp_file" ]; then
+  echo "MISSING_MANDATORY_FLAGS" >&2
   exit 8
 fi
 # Ensure prompt arrived strictly via stdin (never argv; Pi P1-4)

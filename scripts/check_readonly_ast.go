@@ -393,10 +393,19 @@ func inspectFile(fset *token.FileSet, f *ast.File, consts map[string]string) []s
 	spiProcVars := make(map[string]struct{})
 	const spiGetScreensaverRunningVal = int64(0x0072)
 
-	// Allow only the two internal wrapper definitions (registerLibFuncSafe, loadCFStringSymbol)
-	// to forward their parameter to purego.Dlsym, while strictly checking every callsite (including init)
-	// and forbidding any non-call alias/value reference to either helper or raw FFI lookup functions.
-	var inHelperFunc string
+	// Allow only direct calls inside the two internal wrapper definitions (registerLibFuncSafe,
+	// loadCFStringSymbol) to forward their parameter to purego.Dlsym, while strictly checking every
+	// callsite (including init), nested closures, and all declarations before/after them, and
+	// forbidding any non-call alias/value reference to either helper or raw FFI lookup functions.
+	var nodeStack []ast.Node
+	var funcScopeStack []string
+	inDirectHelperBody := func() bool {
+		if len(funcScopeStack) == 0 {
+			return false
+		}
+		name := funcScopeStack[len(funcScopeStack)-1]
+		return name == "registerLibFuncSafe" || name == "loadCFStringSymbol"
+	}
 
 	localHelpers := map[string]int{
 		"registerLibFuncSafe": 2,
@@ -479,9 +488,22 @@ func inspectFile(fset *token.FileSet, f *ast.File, consts map[string]string) []s
 	}
 
 	ast.Inspect(f, func(n ast.Node) bool {
+		if n == nil {
+			top := nodeStack[len(nodeStack)-1]
+			nodeStack = nodeStack[:len(nodeStack)-1]
+			switch top.(type) {
+			case *ast.FuncDecl, *ast.FuncLit:
+				funcScopeStack = funcScopeStack[:len(funcScopeStack)-1]
+			}
+			return false
+		}
+		nodeStack = append(nodeStack, n)
 		switch node := n.(type) {
 		case *ast.FuncDecl:
-			inHelperFunc = node.Name.Name
+			funcScopeStack = append(funcScopeStack, node.Name.Name)
+			return true
+		case *ast.FuncLit:
+			funcScopeStack = append(funcScopeStack, "")
 			return true
 
 		case *ast.SelectorExpr:
@@ -558,7 +580,7 @@ func inspectFile(fset *token.FileSet, f *ast.File, consts map[string]string) []s
 				return true
 			}
 			if argIdx, tracked := ffiLookupArgIdx[name]; tracked {
-				if inHelperFunc == "registerLibFuncSafe" || inHelperFunc == "loadCFStringSymbol" {
+				if inDirectHelperBody() {
 					return true
 				}
 				if argIdx >= len(node.Args) {
@@ -720,6 +742,7 @@ var allowedUIClientIPCMsgConsts = map[string]struct{}{
 	"MsgVFSRead":       {},
 	"MsgEmergencyStop": {},
 	"MsgDataClear":     {},
+	"MsgCLIBridge":     {},
 }
 
 var allowedUIClientIPCMsgWire = map[string]struct{}{
@@ -730,6 +753,7 @@ var allowedUIClientIPCMsgWire = map[string]struct{}{
 	"vfs.read":       {},
 	"emergency.stop": {},
 	"data.clear":     {},
+	"cli.bridge":     {},
 }
 
 var forbiddenUIClientFSFuncs = map[string]struct{}{
@@ -827,7 +851,7 @@ func inspectUIClientReadOnlyFile(fset *token.FileSet, f *ast.File, consts map[st
 			}
 		case *ast.CallExpr:
 			// Positive allowlist on EVERY .Call(ctx, msgType, ...) invocation in uiclient:
-			// msgType MUST statically resolve to one of the 6 allowlisted read-only/intent constants!
+			// msgType MUST statically resolve to one of the allowlisted read-only/intent constants!
 			if sel, ok := node.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Call" && len(node.Args) >= 2 {
 				if !isAllowlistedIPCMessageExpr(node.Args[1]) {
 					errs = append(errs, fmt.Sprintf("%s: uiclient .Call() msgType argument is not in positive read-only allowlist (dynamic/unallowlisted message rejected fail-closed)", fset.Position(node.Args[1].Pos())))
@@ -1070,9 +1094,27 @@ func runSelfTests() error {
 			wantFailure: false,
 		},
 		{
+			name:        "pkg_var_after_registerLibFuncSafe_rejected",
+			mode:        "readonly-ffi",
+			src:         `package p; func registerLibFuncSafe(a any, b uintptr, c string) error { return nil }; var dyn string; var bad = mod.NewProc(dyn)`,
+			wantFailure: true,
+		},
+		{
+			name:        "toplevel_closure_after_loadCFStringSymbol_rejected",
+			mode:        "readonly-ffi",
+			src:         `package p; type s struct{}; func (d *s) loadCFStringSymbol(lib uintptr, symbol string) uintptr { return 0 }; var dyn string; var f = func() { _ = mod.NewProc(dyn) }`,
+			wantFailure: true,
+		},
+		{
+			name:        "nested_closure_inside_registerLibFuncSafe_rejected",
+			mode:        "readonly-ffi",
+			src:         `package p; func registerLibFuncSafe(a any, b uintptr, c string) error { fn := func() { _ = mod.NewProc(c) }; fn(); return nil }`,
+			wantFailure: true,
+		},
+		{
 			name:        "uiclient_allows_readonly_messages",
 			mode:        "uiclient-readonly",
-			src:         `package p; import "github.com/web-casa/divemakeup/internal/ipc"; func f(c *ipc.Client) { _ = c.Call(nil, ipc.MsgUserIntent, nil, nil); _ = c.Call(nil, ipc.MsgTaskList, nil, nil); _ = c.Call(nil, ipc.MsgTaskSteps, nil, nil); _ = c.Call(nil, ipc.MsgVFSRead, nil, nil); _ = c.Call(nil, ipc.MsgEmergencyStop, nil, nil); _ = c.Call(nil, ipc.MsgBrokerStatus, nil, nil); _ = c.Call(nil, ipc.MsgDataClear, nil, nil) }`,
+			src:         `package p; import "github.com/web-casa/divemakeup/internal/ipc"; func f(c *ipc.Client) { _ = c.Call(nil, ipc.MsgUserIntent, nil, nil); _ = c.Call(nil, ipc.MsgTaskList, nil, nil); _ = c.Call(nil, ipc.MsgTaskSteps, nil, nil); _ = c.Call(nil, ipc.MsgVFSRead, nil, nil); _ = c.Call(nil, ipc.MsgEmergencyStop, nil, nil); _ = c.Call(nil, ipc.MsgBrokerStatus, nil, nil); _ = c.Call(nil, ipc.MsgDataClear, nil, nil); _ = c.Call(nil, ipc.MsgCLIBridge, nil, nil) }`,
 			wantFailure: false,
 		},
 	}

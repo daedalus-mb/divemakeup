@@ -419,9 +419,6 @@ func (b *darwinBackend) Displays(ctx context.Context) ([]domain.DisplayInfo, err
 		id := ids[i]
 		bounds := b.syms.cgDisplayBounds(id)
 		logW, logH := bounds.Size.Width, bounds.Size.Height
-		if logW <= 0 || logH <= 0 {
-			continue
-		}
 		physW, physH := logW, logH
 
 		if mode := b.syms.cgDisplayCopyDisplayMode(id); mode != 0 {
@@ -430,6 +427,13 @@ func (b *darwinBackend) Displays(ctx context.Context) ([]domain.DisplayInfo, err
 			b.syms.cgDisplayModeRelease(mode)
 			if pw > 0 && ph > 0 {
 				physW, physH = pw, ph
+			}
+		}
+		if logW <= 0 || logH <= 0 {
+			if physW > 0 && physH > 0 {
+				logW, logH = physW, physH
+			} else {
+				continue
 			}
 		}
 
@@ -467,7 +471,10 @@ func (b *darwinBackend) Displays(ctx context.Context) ([]domain.DisplayInfo, err
 // ActiveDisplayID resolves macOS window ownership strictly in Quartz logical desktop coordinates
 // so mixed Retina (2x) and external (1x) displays never collide in coordinate space.
 func (b *darwinBackend) ActiveDisplayID(_ context.Context, displays []domain.DisplayInfo, win domain.WindowIdentity) string {
-	return matchDisplayByLogicalBounds(displays, win)
+	if id := matchDisplayByLogicalBounds(displays, win); id != "" {
+		return id
+	}
+	return resolveDesktopActiveDisplayID(displays, win)
 }
 
 type darwinWindowEntry struct {
@@ -805,6 +812,9 @@ func (b *darwinBackend) CaptureDisplays(
 
 		scDisplays := content.Send(b.syms.selDisplays)
 		dispCount := objc.Send[uint64](scDisplays, b.syms.selCount)
+		if len(displays) > 0 && dispCount == 0 {
+			return errors.New("darwin: screen recording permission or ScreenCaptureKit returned 0 shareable displays — re-grant Screen Recording permission and restart")
+		}
 		scDispByID := make(map[string]objc.ID, dispCount)
 		for i := uint64(0); i < dispCount; i++ {
 			scDisp := objc.Send[objc.ID](scDisplays, b.syms.selObjectAtIndex, i)
@@ -848,6 +858,9 @@ func (b *darwinBackend) CaptureDisplays(
 				WindowBoundsInPhysical: false,
 				Exclusion:              dispExcl,
 			})
+		}
+		if len(displays) > 0 && len(out) == 0 {
+			return fmt.Errorf("darwin: ScreenCaptureKit display ID mismatch (requested=%d, shareable=%d)", len(displays), dispCount)
 		}
 		return nil
 	})

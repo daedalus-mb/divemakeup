@@ -61,42 +61,27 @@ func (st roleCredStatus) HasKey() bool {
 	return st.Kind == credDedicated || st.Kind == credReused
 }
 
-var hostBoundSecretSlotOrder = []config.SecretKey{
-	config.SecretKeyCustomAPIKey,
-	config.SecretKeyPlannerAPIKey,
-	config.SecretKeyDecisionCustomAPIKey,
-	config.SecretKeyDecisionOpenAIAPIKey,
-	config.SecretKeyDecisionJevAPIKey,
-	config.SecretKeyGroundingAPIKey,
-	config.SecretKeySTTAPIKey,
-	config.SecretKeyTTSAPIKey,
-	config.SecretKeyLocalOMLXAPIKey,
-}
+var hostBoundSecretSlotOrder = func() []config.SecretKey {
+	slots := []config.SecretKey{
+		config.SecretKeyCustomAPIKey,
+		config.SecretKeyPlannerAPIKey,
+		config.SecretKeyDecisionCustomAPIKey,
+		config.SecretKeyDecisionOpenAIAPIKey,
+		config.SecretKeyDecisionJevAPIKey,
+		config.SecretKeyGroundingAPIKey,
+		config.SecretKeySTTAPIKey,
+		config.SecretKeyTTSAPIKey,
+		config.SecretKeyLocalOMLXAPIKey,
+	}
+	for _, sk := range config.HostBoundSecretSlots() {
+		if !slices.Contains(slots, sk) {
+			slots = append(slots, sk)
+		}
+	}
+	return slots
+}()
 
-var allTrackedDraftSecretKeys = []config.SecretKey{
-	config.SecretKeyQwenAPIKey,
-	config.SecretKeyGeminiAPIKey,
-	config.SecretKeyOpenAIAPIKey,
-	config.SecretKeyDoubaoAPIKey,
-	config.SecretKeyVolcArkAPIKey,
-	config.SecretKeyDeepSeekAPIKey,
-	config.SecretKeyAnthropicAPIKey,
-	config.SecretKeyOpenRouterAPIKey,
-	config.SecretKeyGroqAPIKey,
-	config.SecretKeySiliconFlowAPIKey,
-	config.SecretKeyCustomAPIKey,
-	config.SecretKeyDecisionGeminiAPIKey,
-	config.SecretKeyDecisionClefAPIKey,
-	config.SecretKeyDecisionCustomAPIKey,
-	config.SecretKeyDecisionOpenAIAPIKey,
-	config.SecretKeyDecisionJevAPIKey,
-	config.SecretKeyGroundingAPIKey,
-	config.SecretKeyPlannerAPIKey,
-	config.SecretKeySTTAPIKey,
-	config.SecretKeyTTSAPIKey,
-	config.SecretKeyLocalLemonadeAPIKey,
-	config.SecretKeyLocalOMLXAPIKey,
-}
+var allTrackedDraftSecretKeys = config.AllTrackedSecretKeys()
 
 type vendorVaultEntry struct {
 	Key      config.SecretKey
@@ -277,18 +262,19 @@ func (st *SettingsState) SaveSlotKeyFromDraft(sk config.SecretKey) error {
 			return config.ErrInvalidConfig
 		}
 		if curURL != "" {
-			if _, err := config.VerifyCustomHTTPEndpoint(curURL); err != nil {
+			if _, err := config.VerifyCustomHTTPEndpointWithPolicy(curURL, st.baseCfg.Privacy.AllowLANPlaintextHTTP); err != nil {
 				st.setFeedback(localizedSettingsError(lang, err), true)
 				return err
 			}
 		}
 	}
-	if vendor := targetVendorForSecretKey(st, sk); vendor != "" {
+	if vendor := prefixCheckVendorForSecretKey(st, sk); vendor != "" {
 		if mismatch := config.CheckAPIKeyPrefix(vendor, raw); mismatch != nil {
 			st.setFeedback(v030Label(lang, "prefix_mismatch"), true)
 			return config.ErrInvalidConfig
 		}
 	}
+	advisory := config.CheckAPIKeyPrefixAdvisory(sk, raw)
 	if st.OnSaveKey != nil {
 		if err := st.OnSaveKey(sk, raw); err != nil {
 			st.setFeedback(localizedSettingsError(lang, err), true)
@@ -306,7 +292,11 @@ func (st *SettingsState) SaveSlotKeyFromDraft(sk config.SecretKey) error {
 	st.planCredRev.Add(1)
 	st.invalidateAllProbes()
 	st.refreshAllKeyStatuses()
-	st.setFeedback(c.SettingsKeySaved, false)
+	if advisory != "" {
+		st.setFeedback(c.SettingsKeySaved+" — "+advisory, false)
+	} else {
+		st.setFeedback(c.SettingsKeySaved, false)
+	}
 	return nil
 }
 
@@ -663,12 +653,13 @@ func (st *SettingsState) stageAllPendingKeyDrafts(cfg config.Config) ([]stagedKe
 	// NOTE (Pi S2 P1-1): Keep UI drafts intact until OnSaveConfig + OnSaveKey actually succeed
 	// so failed saves, locked keychains, or single-slot prefix mismatches NEVER silently lose typed keys!
 	entries := make([]stagedKeyEntry, 0, len(bySlot))
+	var advisoryMsg string
 	for _, sk := range allTrackedDraftSecretKeys {
 		raw, ok := bySlot[sk]
 		if !ok {
 			continue
 		}
-		if vendor := targetVendorForSecretKey(st, sk); vendor != "" {
+		if vendor := prefixCheckVendorForSecretKey(st, sk); vendor != "" {
 			if mismatch := config.CheckAPIKeyPrefix(vendor, raw); mismatch != nil {
 				zeroStagedKeys(entries)
 				for k, v := range bySlot {
@@ -678,6 +669,11 @@ func (st *SettingsState) stageAllPendingKeyDrafts(cfg config.Config) ([]stagedKe
 				return nil, v030Label(st.Lang.Get(), "prefix_mismatch"), config.ErrInvalidConfig
 			}
 		}
+		if advisoryMsg == "" {
+			if adv := config.CheckAPIKeyPrefixAdvisory(sk, raw); adv != "" {
+				advisoryMsg = adv
+			}
+		}
 		entries = append(entries, stagedKeyEntry{Key: sk, Raw: raw})
 		delete(bySlot, sk)
 	}
@@ -685,7 +681,7 @@ func (st *SettingsState) stageAllPendingKeyDrafts(cfg config.Config) ([]stagedKe
 		config.ZeroBytes(v)
 		delete(bySlot, k)
 	}
-	return entries, "", nil
+	return entries, advisoryMsg, nil
 }
 
 func (st *SettingsState) isCloudDecisionActive() bool {
@@ -3724,7 +3720,7 @@ func runRoleEndpointProbe(
 			errSig.Set(isErr)
 		}
 	}
-	cleanURL, err := config.VerifyCustomHTTPEndpoint(baseURL)
+	cleanURL, err := config.VerifyCustomHTTPEndpointWithPolicy(baseURL, state.baseCfg.Privacy.AllowLANPlaintextHTTP)
 	if err != nil {
 		setRes(localizedSettingsError(state.Lang.Get(), err), true)
 		return

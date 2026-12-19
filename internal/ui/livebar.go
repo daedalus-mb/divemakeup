@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -13,13 +14,16 @@ import (
 )
 
 const (
-	liveBarWindowWidth  = 520
-	liveBarCompactH     = 66 // 6px soft shadow breathing + 54px crisp single-row Liquid Glass capsule + 6px
-	liveBarBannerExtraH = 78
-	liveBarConsentH     = 160 // Fits Consent title + 2-line warning + 2 action buttons + card padding & shadow
-	liveBarAIConsentH   = 236 // Fits Third-Party AI Consent title + provider + data list + body + privacy link + Agree/Cancel
-	liveBarTranscriptH  = 54
-	liveBarSkillGuideH  = 52 // 44px compact active skill strip + 8px container gap
+	liveBarCompactWidth  = 260
+	liveBarCompactHeight = 44
+	liveBarMiniSize      = 44
+	liveBarWindowWidth   = 520
+	liveBarCompactH      = 66 // 6px soft shadow breathing + 54px crisp single-row Liquid Glass capsule + 6px
+	liveBarBannerExtraH  = 78
+	liveBarConsentH      = 160 // Fits Consent title + 2-line warning + 2 action buttons + card padding & shadow
+	liveBarAIConsentH    = 264 // Fits Third-Party AI Consent title + provider + data list + body + privacy link + Agree/Cancel at >=13px
+	liveBarTranscriptH   = 54
+	liveBarSkillGuideH   = 52 // 44px compact active skill strip + 8px container gap
 )
 
 // LiveBarState holds reactive Signals for Dive Makeup's single-row Liquid Glass floating capsule.
@@ -28,6 +32,13 @@ type LiveBarState struct {
 	Lang                *ui.Signal[Language]
 	Theme               *ui.Signal[ThemeMode]
 	ReduceMotion        *ui.Signal[bool]
+	CompactIsland       *ui.Signal[bool]
+	CollapsedMini       *ui.Signal[bool]
+	Busy                *ui.Signal[bool]
+	Speaking            *ui.Signal[bool]
+	OrbOverride         *ui.Signal[OrbState]
+	MicRMS              *ui.Signal[float32]
+	Hovered             *ui.Signal[bool]
 	Listening           *ui.Signal[bool]
 	SingleWin           *ui.Signal[bool]
 	MenuOpen            *ui.Signal[bool]
@@ -48,6 +59,7 @@ type LiveBarState struct {
 	OnTogglePTT         func(listening bool)
 	OnAbortPTT          func()
 	OnOpenInput         func()
+	OnOpenIslandSheet   func(initialMode IslandSheetMode)
 	OnStartLive         func()
 	OnOpenSetting       func()
 	OnOpenPermissions   func()
@@ -56,6 +68,7 @@ type LiveBarState struct {
 	OnHide              func()
 	OnQuit              func()
 	OnDesiredHeight     func(height int)
+	OnDesiredSize       func(w, h int)
 	OnConfirmEnableExec func()
 	OnDisableExec       func()
 	OnAgreeAIConsent    func(providerIDs []string)
@@ -69,6 +82,8 @@ type LiveBarState struct {
 }
 
 // NewLiveBarState constructs initial LiveBar state in conservative read-only Tutor mode.
+// CompactIsland defaults to false here to preserve backward compatibility with legacy layout callers;
+// use NewCompactLiveBarStateWithLang for the v0.7.0 260×44 compact floating island.
 func NewLiveBarState(lang Language, initialEpoch uint64) *LiveBarState {
 	return NewLiveBarStateWithLang(ui.NewSignal(lang), initialEpoch)
 }
@@ -83,6 +98,13 @@ func NewLiveBarStateWithLang(langSig *ui.Signal[Language], initialEpoch uint64) 
 		Lang:              langSig,
 		Theme:             ui.NewSignal(ThemeLight),
 		ReduceMotion:      ui.NewSignal(false),
+		CompactIsland:     ui.NewSignal(false),
+		CollapsedMini:     ui.NewSignal(false),
+		Busy:              ui.NewSignal(false),
+		Speaking:          ui.NewSignal(false),
+		OrbOverride:       ui.NewSignal(OrbIdle),
+		MicRMS:            ui.NewSignal(float32(0)),
+		Hovered:           ui.NewSignal(false),
 		Listening:         ui.NewSignal(false),
 		SingleWin:         ui.NewSignal(false),
 		MenuOpen:          ui.NewSignal(false),
@@ -99,6 +121,19 @@ func NewLiveBarStateWithLang(langSig *ui.Signal[Language], initialEpoch uint64) 
 		TranscriptText:    ui.NewSignal(""),
 		ActiveSkill:       ui.NewSignal[*SkillRunStatus](nil),
 	}
+}
+
+// NewCompactLiveBarState creates a v0.7.0 compact 260×44 floating island LiveBarState.
+func NewCompactLiveBarState(lang Language, initialEpoch uint64) *LiveBarState {
+	return NewCompactLiveBarStateWithLang(ui.NewSignal(lang), initialEpoch)
+}
+
+// NewCompactLiveBarStateWithLang creates a v0.7.0 compact 260×44 floating island LiveBarState
+// sharing an externally owned language Signal.
+func NewCompactLiveBarStateWithLang(langSig *ui.Signal[Language], initialEpoch uint64) *LiveBarState {
+	st := NewLiveBarStateWithLang(langSig, initialEpoch)
+	st.CompactIsland.Set(true)
+	return st
 }
 
 // PhaseStatusText computes the concise localized LiveBar status text for phase.
@@ -143,6 +178,17 @@ func (st *LiveBarState) currentOrbState() OrbState {
 		return OrbStopped
 	case control.SessionPhasePaused:
 		return OrbPaused
+	}
+	if st.OrbOverride != nil {
+		if ov := st.OrbOverride.Get(); ov == OrbThinking || ov == OrbSpeaking || ov == OrbDone {
+			return ov
+		}
+	}
+	if st.Speaking != nil && st.Speaking.Get() {
+		return OrbSpeaking
+	}
+	if st.Busy != nil && st.Busy.Get() {
+		return OrbThinking
 	}
 	if st.ExecMode != nil && st.ExecMode.Get() {
 		return OrbExec
@@ -201,10 +247,8 @@ func (st *LiveBarState) SetActiveSkill(run *SkillRunStatus) {
 	st.ActiveSkill.Set(&cp)
 }
 
-// DesiredHeight computes the exact tight window height for visible LiveBar layers so transparent
-// areas below the capsule NEVER create an invisible click-intercepting hole (Audit P0-10).
-func (st *LiveBarState) DesiredHeight() int {
-	h := liveBarCompactH
+func (st *LiveBarState) extraLayersHeight() int {
+	h := 0
 	if st.ActiveSkill != nil && st.ActiveSkill.Get() != nil {
 		h += liveBarSkillGuideH
 	}
@@ -244,6 +288,32 @@ func (st *LiveBarState) DesiredHeight() int {
 	return h
 }
 
+// DesiredSize returns the exact tight (width, height) for the LiveBar window across
+// compact 260×44 island, 44×44 mini-orb, legacy 520×66 bar, and expanded banner states.
+func (st *LiveBarState) DesiredSize() (int, int) {
+	if st == nil {
+		return liveBarWindowWidth, liveBarCompactH
+	}
+	extra := st.extraLayersHeight()
+	if st.CompactIsland != nil && st.CompactIsland.Get() {
+		if extra > 0 {
+			return liveBarWindowWidth, liveBarCompactHeight + extra + 8
+		}
+		if st.CollapsedMini != nil && st.CollapsedMini.Get() {
+			return liveBarMiniSize, liveBarMiniSize
+		}
+		return liveBarCompactWidth, liveBarCompactHeight
+	}
+	return liveBarWindowWidth, liveBarCompactH + extra
+}
+
+// DesiredHeight computes the exact tight window height for visible LiveBar layers so transparent
+// areas below the capsule NEVER create an invisible click-intercepting hole (Audit P0-10).
+func (st *LiveBarState) DesiredHeight() int {
+	_, h := st.DesiredSize()
+	return h
+}
+
 // issueCardDesiredHeight estimates the tight non-clipping height of a floating Issue Card
 // (title + optional wrapped summary + wrapping primary/secondary action pills + shadow breathing)
 // so action buttons NEVER clip at the bottom of the LiveBar window on macOS or Windows DPI.
@@ -255,8 +325,8 @@ func issueCardDesiredHeight(iss *control.Issue, lang Language) int {
 	// Base: outer gap (8) + card vertical padding (24) + title row (22) + inner gaps (16) + shadow breathing (16).
 	h := 86
 	if summary := strings.TrimSpace(iss.Summary(langStr)); summary != "" {
-		// Summary uses s.MaxLines(2) at 12px font; reserve 42px for 2 crisp lines.
-		h += 42
+		// Summary uses s.MaxLines(2) at 13px CaptionFontSize; reserve 48px for 2 crisp lines.
+		h += 48
 	}
 	const maxRowW = 472 // 520 window - 16 outer pad - 32 card pad
 	visActions := 0
@@ -270,13 +340,13 @@ func issueCardDesiredHeight(iss *control.Issue, lang Language) int {
 			continue
 		}
 		lbl := act.Label(langStr)
-		// Estimate pill width conservatively (CJK ~13px/rune, ASCII ~8px/rune + 34px horizontal padding).
-		pillW := 34
+		// Estimate pill width conservatively at 13px (CJK ~14px/rune, ASCII ~9px/rune + 36px horizontal padding).
+		pillW := 36
 		for _, r := range lbl {
 			if r > 0x7F {
-				pillW += 13
+				pillW += 14
 			} else {
-				pillW += 8
+				pillW += 9
 			}
 		}
 		if rows == 0 {
@@ -291,7 +361,7 @@ func issueCardDesiredHeight(iss *control.Issue, lang Language) int {
 		visActions++
 	}
 	if visActions > 0 {
-		h += rows*40 + (rows-1)*8
+		h += rows*42 + (rows-1)*8
 	}
 	return h
 }
@@ -330,16 +400,16 @@ func (st *LiveBarState) SetIssue(iss *control.Issue) {
 	st.ActiveIssue.Set(&cp)
 }
 
-// LiveBarWindowOptions returns upstream MyGo v1.0.0-beta.13 options for the single-row floating
+// LiveBarWindowOptions returns upstream MyGo v1.0.0-beta.14 options for the floating
 // Liquid Glass capsule sized tightly to its active content.
 func LiveBarWindowOptions(state *LiveBarState) mygo.WindowOptions {
-	initH := liveBarCompactH
+	initW, initH := liveBarWindowWidth, liveBarCompactH
 	if state != nil {
-		initH = state.DesiredHeight()
+		initW, initH = state.DesiredSize()
 	}
 	return mygo.WindowOptions{
 		Title:          "Dive Makeup LiveBar",
-		Width:          liveBarWindowWidth,
+		Width:          initW,
 		Height:         initH,
 		UseContentSize: true,
 		Frameless:      true,
@@ -350,6 +420,8 @@ func LiveBarWindowOptions(state *LiveBarState) mygo.WindowOptions {
 		DisableResize:  true,
 		DisableFocus:   true,
 		Panel:          true,
+		Vibrancy:       PlatformVibrancyForOS(runtime.GOOS, true),
+		CornerRadius:   int(PlatformBarRadius()),
 		Content:        ui.View(func() { RenderLiveBar(state) }),
 	}
 }
@@ -457,14 +529,26 @@ func RenderLiveBar(state *LiveBarState) {
 	}
 	bindReduceMotion(ctx, state.ReduceMotion)
 
-	ui.Watch(state.DesiredHeight, func(nextH, _ int) {
-		if state.OnDesiredHeight != nil {
-			state.OnDesiredHeight(nextH)
+	type liveBarSizePair struct{ w, h int }
+	ui.Watch(func() liveBarSizePair {
+		w, h := state.DesiredSize()
+		return liveBarSizePair{w: w, h: h}
+	}, func(next, _ liveBarSizePair) {
+		if state.OnDesiredSize != nil {
+			state.OnDesiredSize(next.w, next.h)
+		} else if state.OnDesiredHeight != nil {
+			state.OnDesiredHeight(next.h)
 		}
 	})
 
 	reduceFn := func() bool {
 		return state.ReduceMotion != nil && state.ReduceMotion.Get()
+	}
+	micRMSFn := func() float32 {
+		if state.MicRMS == nil {
+			return 0
+		}
+		return state.MicRMS.Get()
 	}
 	openURL := func(target string) {
 		if state.OnOpenURL != nil {
@@ -475,155 +559,429 @@ func RenderLiveBar(state *LiveBarState) {
 			ctx.OpenURL(target)
 		}
 	}
+	barRadius := PlatformBarRadius()
+	compactModeFn := func() bool {
+		return state.CompactIsland != nil && state.CompactIsland.Get()
+	}
+	openSheet := func(initialMode IslandSheetMode) {
+		if state.MenuOpen != nil {
+			state.MenuOpen.Set(false)
+		}
+		if state.OnOpenIslandSheet != nil {
+			state.OnOpenIslandSheet(initialMode)
+			return
+		}
+		if initialMode == IslandModeSettings {
+			if state.OnOpenSetting != nil {
+				state.OnOpenSetting()
+			}
+			return
+		}
+		if state.OnOpenInput != nil {
+			state.OnOpenInput()
+		}
+	}
+	compactBusyFn := func() bool {
+		if state.Listening != nil && state.Listening.Get() {
+			return true
+		}
+		if state.Busy != nil && state.Busy.Get() {
+			return true
+		}
+		if state.ExecMode != nil && state.ExecMode.Get() && state.Phase.Get() != control.SessionPhaseStopped {
+			return true
+		}
+		return false
+	}
 
-	ui.Column().Style(liveBarContainer).Children(func() {
-		// 1. Primary Single-Row Liquid Glass Capsule (54px tall, full pill).
-		ui.Row().Style(liveBarPillShell).Material(glacierGlassMaterial(true)).Children(func() {
-			// Draggable brand handle: Living Glacier Orb + optional voice wave + concise status.
-			ui.Row().DragWindow().Style(s.Of(s.Grow(1), s.Gap(10), s.Align(s.Center))).Children(func() {
-				RenderGlacierOrb(32, state.currentOrbState, reduceFn)
-				ui.Show(state.Listening, func() {
-					RenderVoiceWave(func() bool { return state.Listening.Get() }, reduceFn)
-				})
-				ui.Text(state.StatusText).Style(liveBarStatusLabel)
-				ui.Spacer()
-			})
+	rootStyle := liveBarContainer
+	if state.CompactIsland != nil && state.CompactIsland.Peek() {
+		rootStyle = s.Of(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Gap(6),
+			s.Background(s.Transparent),
+		)
+	}
 
-			// Primary CTA: Start Live when stopped; persistent Hold-to-Talk cobalt pill when active/paused
-			// (NEVER tear down pttEl when Listening changes so hold-to-talk pointer capture stays intact!).
-			ui.Dynamic(func() {
-				phase := state.Phase.Get()
-				isStopped := phase == control.SessionPhaseStopped || phase == control.SessionPhaseStoppedForSafety
-				if isStopped {
-					ui.Row().Style(stylePrimaryPillBtn).Label(func() string {
-						return copyFor(state.Lang.Get()).StartLive
-					}).OnClick(func() {
-						if state.MenuOpen != nil {
-							state.MenuOpen.Set(false)
+	ui.Column().Style(rootStyle).Children(func() {
+		// 1. Primary Floating Capsule (260×44 compact island / 44×44 mini-orb, or legacy 520×54 pill).
+		ui.Dynamic(func() {
+			if compactModeFn() {
+				mini := state.CollapsedMini != nil && state.CollapsedMini.Get()
+				if mini {
+					expandLbl := func() string {
+						if isChineseLang(state.Lang.Get()) {
+							return "展开 Dive Makeup"
 						}
-						if state.OnStartLive != nil {
-							state.OnStartLive()
+						return "Expand Dive Makeup"
+					}
+					ui.Box().Style(
+						s.Width(liveBarMiniSize),
+						s.Height(liveBarMiniSize),
+						s.Radius(999),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Background(tokGlassSurface),
+						s.BorderWidth(1),
+						s.BorderColor(tokGlassOuterRim),
+						s.Shadow(shadowFloating, shadowGlassRim),
+						s.Cursor(s.CursorPointer),
+					).Material(glacierIslandMaterial(true)).Label(expandLbl).OnClick(func() {
+						if state.CollapsedMini != nil {
+							state.CollapsedMini.Set(false)
 						}
 					}).Children(func() {
-						ui.Icon(iconPlay).Style(s.Width(14), s.Height(14), s.TextColor(s.Hex("#FFFFFF")))
-						ui.Text(func() string { return copyFor(state.Lang.Get()).StartLive }).Style(
-							s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true),
-						)
+						RenderGlacierOrb(32, state.currentOrbState, reduceFn)
 					})
 					return
 				}
 
-				pttLabelFn := func() string {
-					c := copyFor(state.Lang.Get())
-					if state.Listening.Get() {
-						return c.PTTListening
+				gearFocused := ui.NewSignal(false)
+				collapseLbl := func() string {
+					if isChineseLang(state.Lang.Get()) {
+						return "收起为悬浮球"
 					}
-					return c.PTTIdle
+					return "Collapse to mini orb"
 				}
-				pttFgFn := func() s.Color {
-					if state.Listening.Get() {
-						return s.Hex("#0F766E") // on the always-light listening fill: 5.05:1 in both themes
+				promptLbl := func() string {
+					if isChineseLang(state.Lang.Get()) {
+						return "问我..."
 					}
-					return s.Hex("#FFFFFF")
+					return "Ask Dive..."
 				}
-				var pttEl ui.Element
-				pttEl = ui.Row().Style(
-					s.Padding(s.Pad(8, 16)),
+				promptTextFn := func() string {
+					if state.Listening != nil && state.Listening.Get() {
+						return copyFor(state.Lang.Get()).PTTListening
+					}
+					phase := state.Phase.Get()
+					if phase == control.SessionPhasePaused || phase == control.SessionPhaseStopped || phase == control.SessionPhaseStoppedForSafety {
+						return state.StatusText.Get()
+					}
+					if state.ExecMode != nil && state.ExecMode.Get() {
+						return state.StatusText.Get()
+					}
+					return promptLbl()
+				}
+				gearLbl := func() string {
+					if isChineseLang(state.Lang.Get()) {
+						return "快捷设置"
+					}
+					return "Quick Settings"
+				}
+
+				ui.Row().Style(
+					s.Width(liveBarCompactWidth),
+					s.Height(liveBarCompactHeight),
+					s.Padding(s.Pad(0, 6, 0, 8)),
 					s.Gap(6),
 					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Radius(999),
-					s.NoShrink(true),
-					s.Shadow(shadowPrimaryBtn),
-					s.Cursor(s.CursorPointer),
-					s.Pressed(s.Scale(0.97)),
-				).Draw(func(p *ui.Painter, r ui.Rect) {
-					if p == nil || r.Empty() {
-						return
+					s.Radius(barRadius),
+					s.Background(tokGlassSurface),
+					s.BorderWidth(1),
+					s.BorderColor(tokGlassOuterRim),
+					s.Shadow(shadowFloating, shadowGlassRim),
+				).Material(glacierIslandMaterial(true)).OnHover(func(in bool) {
+					if state.Hovered != nil {
+						state.Hovered.Set(in)
 					}
-					rad := r.H * 0.5
-					if state.Listening.Get() {
-						p.Fill(r, s.Hex("#E6FAF7"), rad)
-						p.Border(r, s.Hex("#14B8A6"), 1.25, rad)
-						return
-					}
-					p.FillGradient(r, *gradPrimaryPill, rad)
-					p.Border(r, s.RGBA(255, 255, 255, 0.25), 1, rad)
-				}).Label(pttLabelFn).OnPointer(func(ev ui.PointerEvent) {
-					switch ev.Kind {
-					case ui.PointerPress:
-						if ev.Button == 0 {
-							if state.Listening.Get() {
-								state.SetListening(false)
-							} else {
-								state.SetListening(true)
-							}
+				}).Children(func() {
+					// Left Mascot Orb: toggles 260×44 <-> 44×44 mini-orb.
+					ui.Box().Style(
+						s.Width(30),
+						s.Height(30),
+						s.Radius(999),
+						s.NoShrink(true),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+					).Label(collapseLbl).OnClick(func() {
+						if state.CollapsedMini != nil {
+							state.CollapsedMini.Set(true)
 						}
-					case ui.PointerRelease:
-						if ev.Button == 0 && state.Listening.Get() {
-							b := pttEl.Bounds()
-							if b.W > 0 && b.H > 0 && (ev.X < -8 || ev.Y < -8 || ev.X > b.W+8 || ev.Y > b.H+8) {
+					}).Children(func() {
+						RenderGlacierOrb(26, state.currentOrbState, reduceFn)
+					})
+
+					// Center prompt trigger (opens pixel-flush IslandSheet prompt mode).
+					ui.Row().DragWindow().Style(
+						s.Grow(1),
+						s.MinWidth(0),
+						s.Height(32),
+						s.Gap(6),
+						s.Align(s.Center),
+						s.Cursor(s.CursorPointer),
+					).Label(promptLbl).OnClick(func() {
+						openSheet(IslandModePrompt)
+					}).Children(func() {
+						ui.Show(state.Listening, func() {
+							RenderVoiceWaveWithRMS(func() bool { return state.Listening.Get() }, micRMSFn, reduceFn)
+						})
+						ui.Text(promptTextFn).Style(
+							s.FontSize(CaptionFontSize),
+							s.FontWeight(s.Medium),
+							s.TextColor(tokInkSecondary),
+							s.NoWrap(true),
+							s.MaxLines(1),
+						)
+						ui.Spacer()
+					})
+
+					// Subtle gear button (visible on hover or keyboard Tab focus; always keyboard-accessible).
+					ui.Box().Style(
+						s.Width(24),
+						s.Height(24),
+						s.Radius(999),
+						s.NoShrink(true),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Opacity(func() float32 {
+							if (state.Hovered != nil && state.Hovered.Get()) || gearFocused.Get() {
+								return 1
+							}
+							return 0
+						}),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(tokSurfaceHover)),
+					).Label(gearLbl).OnFocus(func(focused bool) {
+						gearFocused.Set(focused)
+					}).OnClick(func() {
+						openSheet(IslandModeSettings)
+					}).Children(func() {
+						ui.Icon(qsGearIconSVG).Style(s.Width(14), s.Height(14), s.TextColor(tokInkSecondary))
+					})
+
+					// Fixed right-hand 32×32 circular action slot:
+					// Blue Mic (idle) <-> White Stop ■ (busy/listening/acting) at exact same coordinate.
+					stopPressed := false
+					actionLblFn := func() string {
+						c := copyFor(state.Lang.Get())
+						if compactBusyFn() {
+							return c.Stop
+						}
+						return c.PTTIdle
+					}
+					var actionEl ui.Element
+					actionEl = ui.Box().Style(
+						s.Width(32),
+						s.Height(32),
+						s.Radius(999),
+						s.NoShrink(true),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Shadow(shadowPrimaryBtn),
+						s.Cursor(s.CursorPointer),
+						s.Pressed(s.Scale(0.95)),
+					).Draw(func(p *ui.Painter, r ui.Rect) {
+						if p == nil || r.Empty() {
+							return
+						}
+						radC := r.H * 0.5
+						if compactBusyFn() {
+							p.Fill(r, s.Hex("#FFFFFF"), radC)
+							p.Border(r, s.RGBA(14, 26, 51, 0.14), 1, radC)
+							return
+						}
+						p.FillGradient(r, *gradPrimaryPill, radC)
+						p.Border(r, s.RGBA(255, 255, 255, 0.25), 1, radC)
+					}).Label(actionLblFn).OnPointer(func(ev ui.PointerEvent) {
+						switch ev.Kind {
+						case ui.PointerPress:
+							if ev.Button != 0 {
+								return
+							}
+							if compactBusyFn() {
+								stopPressed = true
+								if state.MenuOpen != nil {
+									state.MenuOpen.Set(false)
+								}
 								state.AbortListening()
-							} else {
-								state.SetListening(false)
+								if state.OnStop != nil {
+									state.OnStop()
+								}
+								return
 							}
+							stopPressed = false
+							state.SetListening(true)
+						case ui.PointerRelease:
+							if ev.Button != 0 {
+								return
+							}
+							if stopPressed {
+								stopPressed = false
+								return
+							}
+							if state.Listening.Get() {
+								b := actionEl.Bounds()
+								if b.W > 0 && b.H > 0 && (ev.X < -8 || ev.Y < -8 || ev.X > b.W+8 || ev.Y > b.H+8) {
+									state.AbortListening()
+								} else {
+									state.SetListening(false)
+								}
+							}
+						case ui.PointerCancel:
+							stopPressed = false
+							state.AbortListening()
 						}
-					case ui.PointerCancel:
+					}).Children(func() {
+						ui.Dynamic(func() {
+							if compactBusyFn() {
+								ui.Icon(iconStop).Style(s.Width(11), s.Height(11), s.TextColor(s.Hex("#0E1A33")))
+								return
+							}
+							ui.Icon(iconMic).Style(s.Width(14), s.Height(14), s.TextColor(s.Hex("#FFFFFF")))
+						})
+					})
+					ui.Watch(compactBusyFn, func(_, _ bool) {
+						actionEl.Repaint()
+					})
+				})
+				return
+			}
+
+			// Legacy 520×54 single-row Liquid Glass Capsule (keeps full 999 pill radius so floating shadow stays clear of corner pixel (1,1)).
+			ui.Row().Style(liveBarPillShell).Material(glacierIslandMaterial(true)).Children(func() {
+				// Draggable brand handle: Living Glacier Orb + optional voice wave + concise status.
+				ui.Row().DragWindow().Style(s.Of(s.Grow(1), s.Gap(10), s.Align(s.Center))).Children(func() {
+					RenderGlacierOrb(32, state.currentOrbState, reduceFn)
+					ui.Show(state.Listening, func() {
+						RenderVoiceWaveWithRMS(func() bool { return state.Listening.Get() }, micRMSFn, reduceFn)
+					})
+					ui.Text(state.StatusText).Style(liveBarStatusLabel)
+					ui.Spacer()
+				})
+
+				// Primary CTA: Start Live when stopped; persistent Hold-to-Talk cobalt pill when active/paused
+				// (NEVER tear down pttEl when Listening changes so hold-to-talk pointer capture stays intact!).
+				ui.Dynamic(func() {
+					phase := state.Phase.Get()
+					isStopped := phase == control.SessionPhaseStopped || phase == control.SessionPhaseStoppedForSafety
+					if isStopped {
+						ui.Row().Style(stylePrimaryPillBtn).Label(func() string {
+							return copyFor(state.Lang.Get()).StartLive
+						}).OnClick(func() {
+							if state.MenuOpen != nil {
+								state.MenuOpen.Set(false)
+							}
+							if state.OnStartLive != nil {
+								state.OnStartLive()
+							}
+						}).Children(func() {
+							ui.Icon(iconPlay).Style(s.Width(14), s.Height(14), s.TextColor(s.Hex("#FFFFFF")))
+							ui.Text(func() string { return copyFor(state.Lang.Get()).StartLive }).Style(
+								s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true),
+							)
+						})
+						return
+					}
+
+					pttLabelFn := func() string {
+						c := copyFor(state.Lang.Get())
+						if state.Listening.Get() {
+							return c.PTTListening
+						}
+						return c.PTTIdle
+					}
+					pttFgFn := func() s.Color {
+						if state.Listening.Get() {
+							return s.Hex("#0F766E") // on the always-light listening fill: 5.05:1 in both themes
+						}
+						return s.Hex("#FFFFFF")
+					}
+					var pttEl ui.Element
+					pttEl = ui.Row().Style(
+						s.Padding(s.Pad(8, 16)),
+						s.Gap(6),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Radius(999),
+						s.NoShrink(true),
+						s.Shadow(shadowPrimaryBtn),
+						s.Cursor(s.CursorPointer),
+						s.Pressed(s.Scale(0.97)),
+					).Draw(func(p *ui.Painter, r ui.Rect) {
+						if p == nil || r.Empty() {
+							return
+						}
+						rad := r.H * 0.5
+						if state.Listening.Get() {
+							p.Fill(r, s.Hex("#E6FAF7"), rad)
+							p.Border(r, s.Hex("#14B8A6"), 1.25, rad)
+							return
+						}
+						p.FillGradient(r, *gradPrimaryPill, rad)
+						p.Border(r, s.RGBA(255, 255, 255, 0.25), 1, rad)
+					}).Label(pttLabelFn).OnPointer(func(ev ui.PointerEvent) {
+						switch ev.Kind {
+						case ui.PointerPress:
+							if ev.Button == 0 {
+								if state.Listening.Get() {
+									state.SetListening(false)
+								} else {
+									state.SetListening(true)
+								}
+							}
+						case ui.PointerRelease:
+							if ev.Button == 0 && state.Listening.Get() {
+								b := pttEl.Bounds()
+								if b.W > 0 && b.H > 0 && (ev.X < -8 || ev.Y < -8 || ev.X > b.W+8 || ev.Y > b.H+8) {
+									state.AbortListening()
+								} else {
+									state.SetListening(false)
+								}
+							}
+						case ui.PointerCancel:
+							state.AbortListening()
+						}
+					}).Children(func() {
+						ui.Icon(iconMic).Style(s.Width(14), s.Height(14), s.TextColor(pttFgFn))
+						ui.Text(pttLabelFn).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(pttFgFn), s.NoWrap(true))
+					})
+					ui.Watch(state.Listening.Get, func(_, _ bool) {
+						pttEl.Repaint()
+					})
+				})
+
+				// Direct 1-click Stop button (always accessible while active/listening — shortest safety stop path).
+				ui.Dynamic(func() {
+					phase := state.Phase.Get()
+					if phase == control.SessionPhaseStopped && !state.Listening.Get() {
+						return
+					}
+					c := copyFor(state.Lang.Get())
+					ui.Row().Style(styleDangerPillBtn).Label(c.Stop).OnClick(func() {
+						if state.MenuOpen != nil {
+							state.MenuOpen.Set(false)
+						}
 						state.AbortListening()
-					}
-				}).Children(func() {
-					ui.Icon(iconMic).Style(s.Width(14), s.Height(14), s.TextColor(pttFgFn))
-					ui.Text(pttLabelFn).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(pttFgFn), s.NoWrap(true))
+						if state.OnStop != nil {
+							state.OnStop()
+						}
+					}).Children(func() {
+						ui.Icon(iconStop).Style(s.Width(11), s.Height(11), s.TextColor(tokStatusDangerFg))
+						ui.Text(c.Stop).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(tokStatusDangerFg), s.NoWrap(true))
+					})
 				})
-				ui.Watch(state.Listening.Get, func(_, _ bool) {
-					pttEl.Repaint()
-				})
-			})
 
-			// Direct 1-click Stop button (always accessible while active/listening — shortest safety stop path).
-			ui.Dynamic(func() {
-				phase := state.Phase.Get()
-				if phase == control.SessionPhaseStopped && !state.Listening.Get() {
-					return
-				}
-				c := copyFor(state.Lang.Get())
-				ui.Row().Style(styleDangerPillBtn).Label(c.Stop).OnClick(func() {
+				// Circular Quick Ask icon button.
+				ui.Box().Style(styleIconCircleBtn).Label(func() string {
+					return copyFor(state.Lang.Get()).OpenInput
+				}).OnClick(func() {
+					openSheet(IslandModePrompt)
+				}).Children(func() {
+					ui.Icon(iconMessage).Style(s.Width(16), s.Height(16), s.TextColor(tokInkSecondary))
+				})
+
+				// Circular ••• More menu toggle button.
+				ui.Box().Style(styleIconCircleBtn).Label(func() string {
+					return copyFor(state.Lang.Get()).MoreMenu
+				}).OnClick(func() {
 					if state.MenuOpen != nil {
-						state.MenuOpen.Set(false)
-					}
-					state.AbortListening()
-					if state.OnStop != nil {
-						state.OnStop()
+						state.MenuOpen.Set(!state.MenuOpen.Get())
 					}
 				}).Children(func() {
-					ui.Icon(iconStop).Style(s.Width(11), s.Height(11), s.TextColor(tokStatusDangerFg))
-					ui.Text(c.Stop).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(tokStatusDangerFg), s.NoWrap(true))
+					ui.Icon(iconMore).Style(s.Width(16), s.Height(16), s.TextColor(tokInkSecondary))
 				})
-			})
-
-			// Circular Quick Ask icon button.
-			ui.Box().Style(styleIconCircleBtn).Label(func() string {
-				return copyFor(state.Lang.Get()).OpenInput
-			}).OnClick(func() {
-				if state.MenuOpen != nil {
-					state.MenuOpen.Set(false)
-				}
-				if state.OnOpenInput != nil {
-					state.OnOpenInput()
-				}
-			}).Children(func() {
-				ui.Icon(iconMessage).Style(s.Width(16), s.Height(16), s.TextColor(tokInkSecondary))
-			})
-
-			// Circular ••• More menu toggle button.
-			ui.Box().Style(styleIconCircleBtn).Label(func() string {
-				return copyFor(state.Lang.Get()).MoreMenu
-			}).OnClick(func() {
-				if state.MenuOpen != nil {
-					state.MenuOpen.Set(!state.MenuOpen.Get())
-				}
-			}).Children(func() {
-				ui.Icon(iconMore).Style(s.Width(16), s.Height(16), s.TextColor(tokInkSecondary))
 			})
 		})
 
@@ -652,7 +1010,7 @@ func RenderLiveBar(state *LiveBarState) {
 			ui.Row().Style(liveBarSkillStrip).Material(glacierGlassMaterial(false)).Children(func() {
 				ui.Icon(iconLayers).Style(s.Width(14), s.Height(14), s.TextColor(tokAccent), s.NoShrink(true))
 				ui.Text(stepLine).Style(
-					s.FontSize(12.5),
+					s.FontSize(CaptionFontSize),
 					s.FontWeight(s.Medium),
 					s.TextColor(tokInkPrimary),
 					s.Grow(1),
@@ -664,7 +1022,7 @@ func RenderLiveBar(state *LiveBarState) {
 						state.OnSkillNextStep()
 					}
 				}).Children(func() {
-					ui.Text(nextLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+					ui.Text(nextLbl).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
 				})
 				ui.Row().Style(styleDangerPillBtn, s.Padding(s.Pad(5, 10)), s.NoShrink(true)).Label(stopAriaLbl).OnClick(func() {
 					if state.OnSkillStop != nil {
@@ -673,7 +1031,7 @@ func RenderLiveBar(state *LiveBarState) {
 					}
 					state.SetActiveSkill(nil)
 				}).Children(func() {
-					ui.Text(stopLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokStatusDangerFg), s.NoWrap(true))
+					ui.Text(stopLbl).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(tokStatusDangerFg), s.NoWrap(true))
 				})
 			})
 		})
@@ -694,7 +1052,7 @@ func RenderLiveBar(state *LiveBarState) {
 					s.Radius(6),
 					s.Background(tokAccentSoft),
 				).Children(func() {
-					ui.Text(c.TranscriptPrefix).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokAccentInk))
+					ui.Text(c.TranscriptPrefix).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(tokAccentInk))
 				})
 				ui.Text(txt).Style(s.FontSize(13), s.TextColor(tokInkPrimary), s.Grow(1), s.MaxLines(2))
 				ui.Box().Style(s.Width(22), s.Height(22), s.Radius(11), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Hover(s.Background(tokSurfaceHover))).Label(c.Cancel).OnClick(func() {
@@ -723,15 +1081,15 @@ func RenderLiveBar(state *LiveBarState) {
 					ui.Icon(iconShield).Style(s.Width(15), s.Height(15), s.TextColor(tokAccent))
 					ui.Text(storeLabel(lang, "ai_consent_title")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.Grow(1))
 				})
-				ui.Text(provLine).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokAccentInk))
-				ui.Text(dataLine).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary))
-				ui.Text(storeLabel(lang, "ai_consent_body")).Style(s.FontSize(11.5), s.TextColor(tokInkSecondary))
+				ui.Text(provLine).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(tokAccentInk))
+				ui.Text(dataLine).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary))
+				ui.Text(storeLabel(lang, "ai_consent_body")).Style(s.FontSize(CaptionFontSize), s.TextColor(tokInkSecondary))
 				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 					ui.Row().Style(styleTextLinkBtn).Label(storeLabel(lang, "about_privacy_btn")).OnClick(func() {
 						openURL(PrivacyPolicyURL)
 					}).Children(func() {
 						ui.Icon(iconExternalLink).Style(s.Width(12), s.Height(12), s.TextColor(tokAccentInk))
-						ui.Text(storeLabel(lang, "about_privacy_btn")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokAccentInk))
+						ui.Text(storeLabel(lang, "about_privacy_btn")).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Medium), s.TextColor(tokAccentInk))
 					})
 					ui.Spacer()
 					ui.Row().Style(styleGhostPillBtn).Label(storeLabel(lang, "ai_consent_cancel")).OnClick(func() {
@@ -740,7 +1098,7 @@ func RenderLiveBar(state *LiveBarState) {
 							state.OnCancelAIConsent()
 						}
 					}).Children(func() {
-						ui.Text(storeLabel(lang, "ai_consent_cancel")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary))
+						ui.Text(storeLabel(lang, "ai_consent_cancel")).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary))
 					})
 					ui.Row().Style(stylePrimaryPillBtn).Label(storeLabel(lang, "ai_consent_agree")).OnClick(func() {
 						tokens := RequiredConsentTokensForProviders(pending)
@@ -749,7 +1107,7 @@ func RenderLiveBar(state *LiveBarState) {
 							state.OnAgreeAIConsent(tokens)
 						}
 					}).Children(func() {
-						ui.Text(storeLabel(lang, "ai_consent_agree")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
+						ui.Text(storeLabel(lang, "ai_consent_agree")).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
 					})
 				})
 			})
@@ -769,7 +1127,7 @@ func RenderLiveBar(state *LiveBarState) {
 						ui.Row().Style(styleGhostPillBtn).Label(c.ExecConsentCancel).OnClick(func() {
 							state.ConsentPending.Set(false)
 						}).Children(func() {
-							ui.Text(c.ExecConsentCancel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary))
+							ui.Text(c.ExecConsentCancel).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary))
 						})
 						if state.ExecStarting == nil || !state.ExecStarting.Get() {
 							ui.Row().Style(stylePrimaryPillBtn).Label(c.ExecConsentConfirm).OnClick(func() {
@@ -781,7 +1139,7 @@ func RenderLiveBar(state *LiveBarState) {
 									state.OnConfirmEnableExec()
 								}
 							}).Children(func() {
-								ui.Text(c.ExecConsentConfirm).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
+								ui.Text(c.ExecConsentConfirm).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
 							})
 						}
 					})
@@ -790,7 +1148,7 @@ func RenderLiveBar(state *LiveBarState) {
 			}
 			if hint := strings.TrimSpace(state.ExecStatusHint.Get()); hint != "" {
 				ui.Row().Style(liveBarSubtitlePill).Material(glacierGlassMaterial(false)).Children(func() {
-					ui.Text(hint).Style(s.FontSize(12), s.TextColor(tokStatusWarnFg), s.Grow(1), s.MaxLines(2))
+					ui.Text(hint).Style(s.FontSize(CaptionFontSize), s.TextColor(tokStatusWarnFg), s.Grow(1), s.MaxLines(2))
 					ui.Box().Style(s.Width(22), s.Height(22), s.Radius(11), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).Label(c.Cancel).OnClick(func() {
 						state.ExecStatusHint.Set("")
 					}).Children(func() {
@@ -821,7 +1179,7 @@ func RenderLiveBar(state *LiveBarState) {
 					})
 				})
 				if summary := strings.TrimSpace(iss.Summary(langStr)); summary != "" {
-					ui.Text(summary).Style(s.FontSize(12), s.TextColor(tokInkSecondary), s.MaxLines(2))
+					ui.Text(summary).Style(s.FontSize(CaptionFontSize), s.TextColor(tokInkSecondary), s.MaxLines(2))
 				}
 				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 					for i, act := range iss.Actions {
@@ -842,7 +1200,7 @@ func RenderLiveBar(state *LiveBarState) {
 									state.OnIssueAction(a.Kind)
 								}
 							}).Children(func() {
-								ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
+								ui.Text(lbl).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
 							})
 						} else {
 							ui.Row().Style(styleGhostPillBtn).Label(lbl).OnClick(func() {
@@ -850,7 +1208,7 @@ func RenderLiveBar(state *LiveBarState) {
 									state.OnIssueAction(a.Kind)
 								}
 							}).Children(func() {
-								ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary))
+								ui.Text(lbl).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary))
 							})
 						}
 					}

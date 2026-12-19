@@ -63,6 +63,7 @@ const (
 	MsgVFSPatch          = "vfs.patch"
 	MsgDataClear         = "data.clear"
 	MsgUserIntent        = "user.intent"
+	MsgCLIBridge         = "cli.bridge"
 	MsgSupervisorPing    = "supervisor.ping"
 )
 
@@ -545,6 +546,9 @@ func roleAllowsMessage(role domain.PrincipalRole, msgType string) bool {
 		return role == domain.RoleUI
 	case MsgDataClear:
 		// User-confirmed scoped data cleanup (ADR-0004 v0.3.2): exclusively RoleUI, never automated proposers.
+		return role == domain.RoleUI
+	case MsgCLIBridge:
+		// Read-only official CLI subscription bridge discovery/probe/turn/cancel (v0.7.0): exclusively RoleUI.
 		return role == domain.RoleUI
 	case MsgSupervisorPing:
 		return role == domain.RoleSupervisor

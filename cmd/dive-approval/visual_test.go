@@ -159,6 +159,7 @@ func writeApprovalCase(t *testing.T, rec approvalVisualCase) {
 }
 
 func TestVisualDomainH_ApprovalWindowAndTimingMatrix(t *testing.T) {
+	useEnglishLocale(t)
 	mygoui.TakeTurn(t)
 	now := time.Now()
 	m, decisions := newTestApproval(&now, now.Add(30*time.Second))

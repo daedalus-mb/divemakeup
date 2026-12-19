@@ -1147,7 +1147,26 @@ func (st *SettingsState) ApplyPlannerPreset(p CustomModelPreset) {
 	st.refreshAllKeyStatuses()
 }
 
+// targetVendorForSecretKey returns the canonical vendor label delegated to config.PlatformRegistry
+// so BigModel, ModelScope, VercelGateway, and all 10 platforms stay in sync with zero hardcoded drift.
 func targetVendorForSecretKey(st *SettingsState, sk config.SecretKey) string {
+	switch sk {
+	case config.SecretKeyCustomAPIKey:
+		if st != nil && st.CustomProtocol != nil && config.CustomProtocol(st.CustomProtocol.Get()) == config.CustomProtocolAnthropic {
+			return config.TargetVendorLabelForSecretKey(config.SecretKeyAnthropicAPIKey)
+		}
+	case config.SecretKeyPlannerAPIKey:
+		if st != nil && st.PlannerProtocol != nil && config.CustomProtocol(st.PlannerProtocol.Get()) == config.CustomProtocolAnthropic {
+			return config.TargetVendorLabelForSecretKey(config.SecretKeyAnthropicAPIKey)
+		}
+	}
+	return config.TargetVendorLabelForSecretKey(sk)
+}
+
+// prefixCheckVendorForSecretKey returns the normalized lowercase vendor ID strictly checked by
+// config.CheckAPIKeyPrefix (blocking unambiguous foreign vendor prefixes). Newer platforms such as
+// BigModel, ModelScope, VercelGateway, Doubao, and VolcArk use soft config.CheckAPIKeyPrefixAdvisory.
+func prefixCheckVendorForSecretKey(st *SettingsState, sk config.SecretKey) string {
 	switch sk {
 	case config.SecretKeyOpenAIAPIKey, config.SecretKeyDecisionOpenAIAPIKey:
 		return "openai"
@@ -1190,12 +1209,13 @@ func (st *SettingsState) saveDraftSecret(sk config.SecretKey, draftSig *ui.Signa
 		st.setFeedback(c.SettingsKeyEmpty, true)
 		return nil
 	}
-	if vendor := targetVendorForSecretKey(st, sk); vendor != "" {
+	if vendor := prefixCheckVendorForSecretKey(st, sk); vendor != "" {
 		if mismatch := config.CheckAPIKeyPrefix(vendor, raw); mismatch != nil {
 			st.setFeedback(v030Label(st.Lang.Get(), "prefix_mismatch"), true)
 			return config.ErrInvalidConfig
 		}
 	}
+	advisory := config.CheckAPIKeyPrefixAdvisory(sk, raw)
 	if st.OnSaveKey != nil {
 		if err := st.OnSaveKey(sk, raw); err != nil {
 			st.setFeedback(localizedSettingsError(st.Lang.Get(), err), true)
@@ -1212,18 +1232,60 @@ func (st *SettingsState) saveDraftSecret(sk config.SecretKey, draftSig *ui.Signa
 		st.planCredRev.Add(1)
 		st.invalidatePlannerProbe()
 	}
-	st.setFeedback(c.SettingsKeySaved, false)
+	if advisory != "" {
+		st.setFeedback(c.SettingsKeySaved+" — "+advisory, false)
+	} else {
+		st.setFeedback(c.SettingsKeySaved, false)
+	}
 	return nil
+}
+
+func displayChoiceIDs(choices []DisplayChoice) []string {
+	ids := make([]string, 0, len(choices))
+	for _, ch := range choices {
+		ids = append(ids, ch.ID)
+	}
+	return ids
+}
+
+func needsStaleDisplaySync(share config.ShareConfig) bool {
+	return share.DefaultShareMode == domain.SharePinnedDisplay ||
+		share.DefaultShareMode == domain.ShareExplicitDisplays ||
+		(share.DefaultShareMode == domain.ShareFollowActive && share.AuthorizedDisplayIDs != nil)
+}
+
+func staleDisplaysNoticeText(lang Language, count int) string {
+	switch lang {
+	case LangZH:
+		return fmt.Sprintf("检测到 %d 个已断开的旧显示器授权记录；点击“保存更改”将自动同步为当前可见且已选中的显示器。", count)
+	case LangZHTW:
+		return fmt.Sprintf("偵測到 %d 個已中斷連線的舊顯示器授權記錄；點擊「儲存變更」將自動同步為目前可見且已選取的顯示器。", count)
+	case LangJA:
+		return fmt.Sprintf("切断済みの古いディスプレイ許可 ID が %d 件見つかりました。「変更を保存」をクリックすると、現在表示中で選択済みのディスプレイに同期されます。", count)
+	case LangKO:
+		return fmt.Sprintf("연결이 해제된 이전 디스플레이 승인 ID %d개가 감지되었습니다. '변경 사항 저장'을 클릭하면 현재 표시되고 선택된 디스플레이로 동기화됩니다.", count)
+	case LangDE:
+		return fmt.Sprintf("%d zuvor autorisierte, getrennte Display-ID(s) erkannt. Klicken Sie auf „Änderungen speichern“, um mit den aktuell sichtbaren ausgewählten Displays zu synchronisieren.", count)
+	case LangFR:
+		return fmt.Sprintf("%d identifiant(s) d'écran déconnecté(s) précédemment autorisé(s) détecté(s). Cliquez sur « Enregistrer les modifications » pour synchroniser avec les écrans visibles sélectionnés.", count)
+	case LangES:
+		return fmt.Sprintf("Se detectaron %d ID(s) de pantalla desconectada autorizada(s) previamente. Haga clic en «Guardar cambios» para sincronizar con las pantallas visibles seleccionadas.", count)
+	default:
+		return fmt.Sprintf("Detected %d previously authorized disconnected display ID(s). Click Save Changes to sync to the currently selected visible display(s).", count)
+	}
+}
+
+func sameShareConfig(a, b config.ShareConfig) bool {
+	return a.DefaultShareMode == b.DefaultShareMode &&
+		a.IncludeSecondaryTile == b.IncludeSecondaryTile &&
+		(a.AuthorizedDisplayIDs == nil) == (b.AuthorizedDisplayIDs == nil) &&
+		slices.Equal(a.AuthorizedDisplayIDs, b.AuthorizedDisplayIDs)
 }
 
 // ToggleDisplay updates ShareConfig strictly through config.ApplyDisplaySelection so nil
 // ShareFollowActive privilege escalation and SharePinnedDisplay silent ignores are impossible.
 func (st *SettingsState) ToggleDisplay(displayID string, selected bool) config.ShareConfig {
-	choices := st.currentDisplays()
-	visibleIDs := make([]string, 0, len(choices))
-	for _, ch := range choices {
-		visibleIDs = append(visibleIDs, ch.ID)
-	}
+	visibleIDs := displayChoiceIDs(st.currentDisplays())
 	st.displaysEdited = true
 	next, _ := config.ApplyDisplaySelection(st.currentShareConfig(), visibleIDs, displayID, selected)
 	st.ShareConfig.Set(&next)
@@ -1249,12 +1311,13 @@ func (st *SettingsState) SaveAPIKeyFromDraft() error {
 		st.setFeedback(c.SettingsKeyEmpty, true)
 		return nil
 	}
-	if vendor := targetVendorForSecretKey(st, sk); vendor != "" {
+	if vendor := prefixCheckVendorForSecretKey(st, sk); vendor != "" {
 		if mismatch := config.CheckAPIKeyPrefix(vendor, raw); mismatch != nil {
 			st.setFeedback(v030Label(st.Lang.Get(), "prefix_mismatch"), true)
 			return config.ErrInvalidConfig
 		}
 	}
+	advisory := config.CheckAPIKeyPrefixAdvisory(sk, raw)
 	if st.OnSaveKey != nil {
 		if err := st.OnSaveKey(sk, raw); err != nil {
 			st.setFeedback(localizedSettingsError(st.Lang.Get(), err), true)
@@ -1272,7 +1335,11 @@ func (st *SettingsState) SaveAPIKeyFromDraft() error {
 	st.planCredRev.Add(1)
 	st.invalidateAllProbes()
 	st.refreshAllKeyStatuses()
-	st.setFeedback(c.SettingsKeySaved, false)
+	if advisory != "" {
+		st.setFeedback(c.SettingsKeySaved+" — "+advisory, false)
+	} else {
+		st.setFeedback(c.SettingsKeySaved, false)
+	}
 	return nil
 }
 
@@ -1355,6 +1422,11 @@ func (st *SettingsState) BuildConfig() (config.Config, error) {
 	share := st.currentShareConfig()
 	if share.AuthorizedDisplayIDs == nil && (st.displaysEdited || share.DefaultShareMode != domain.ShareFollowActive) {
 		share.AuthorizedDisplayIDs = []string{}
+	}
+	if choices := st.currentDisplays(); len(choices) > 0 && needsStaleDisplaySync(share) {
+		if validIDs, missingIDs, _ := config.ValidateAuthorizedDisplaysAgainstTopology(share, displayChoiceIDs(choices)); len(missingIDs) > 0 {
+			share = config.NormalizeShareSelection(validIDs)
+		}
 	}
 	cfg.Share = share
 
@@ -2058,6 +2130,8 @@ func RenderSettings(state *SettingsState) {
 						state.setFeedback(localizedSettingsError(state.Lang.Get(), err), true)
 						return
 					}
+					preSaveShare := state.currentShareConfig()
+					preSaveShare.AuthorizedDisplayIDs = slices.Clone(preSaveShare.AuthorizedDisplayIDs)
 					staged, stageMsg, stageErr := state.stageAllPendingKeyDrafts(cfg)
 					if stageErr != nil {
 						zeroStagedKeys(staged)
@@ -2071,7 +2145,7 @@ func RenderSettings(state *SettingsState) {
 						}
 						mySaveGen := state.saveGen.Add(1)
 						mySyncGen := state.syncGen.Load()
-						go func(nextCfg config.Config, stale map[config.SecretKey]string, keys []stagedKeyEntry, sGen, yGen uint64) {
+						go func(nextCfg config.Config, stale map[config.SecretKey]string, keys []stagedKeyEntry, advMsg string, sGen, yGen uint64) {
 							defer zeroStagedKeys(keys)
 							clearedHosts := make(map[config.SecretKey]string, len(stale))
 							var saveErr error
@@ -2140,6 +2214,11 @@ func RenderSettings(state *SettingsState) {
 								}
 								if cfgCommitted {
 									state.baseCfg = nextCfg.Clone()
+									if sameShareConfig(state.currentShareConfig(), preSaveShare) && !sameShareConfig(preSaveShare, nextCfg.Share) {
+										reconciledShare := nextCfg.Share
+										reconciledShare.AuthorizedDisplayIDs = slices.Clone(nextCfg.Share.AuthorizedDisplayIDs)
+										state.ShareConfig.Set(&reconciledShare)
+									}
 								}
 								if saveErr != nil {
 									state.setFeedback(localizedSettingsError(state.Lang.Get(), saveErr), true)
@@ -2148,11 +2227,13 @@ func RenderSettings(state *SettingsState) {
 								c := copyFor(state.Lang.Get())
 								if nextCfg.Provider.Active != config.ProviderMock && len(nextCfg.Share.AuthorizedDisplayIDs) == 0 && nextCfg.Share.DefaultShareMode != domain.ShareFollowActive {
 									state.setFeedback(c.SettingsNoDisplayWarn, false)
+								} else if advMsg != "" {
+									state.setFeedback(c.SettingsSavedOK+" — "+advMsg, false)
 								} else {
 									state.setFeedback(c.SettingsSavedOK, false)
 								}
 							})
-						}(cfg, staleHosts, staged, mySaveGen, mySyncGen)
+						}(cfg, staleHosts, staged, stageMsg, mySaveGen, mySyncGen)
 						return
 					}
 					// Synchronous save path (used when OnSaveConfig is nil in lightweight tests).
@@ -2192,7 +2273,16 @@ func RenderSettings(state *SettingsState) {
 					}
 					state.refreshAllKeyStatuses()
 					state.baseCfg = cfg.Clone()
-					state.setFeedback(copyFor(state.Lang.Get()).SettingsSavedOK, false)
+					if sameShareConfig(state.currentShareConfig(), preSaveShare) && !sameShareConfig(preSaveShare, cfg.Share) {
+						reconciledShare := cfg.Share
+						reconciledShare.AuthorizedDisplayIDs = slices.Clone(cfg.Share.AuthorizedDisplayIDs)
+						state.ShareConfig.Set(&reconciledShare)
+					}
+					if stageMsg != "" {
+						state.setFeedback(copyFor(state.Lang.Get()).SettingsSavedOK+" — "+stageMsg, false)
+					} else {
+						state.setFeedback(copyFor(state.Lang.Get()).SettingsSavedOK, false)
+					}
 				}).Children(func() {
 					ui.Text(func() string { return copyFor(state.Lang.Get()).SettingsSaveBtn }).Style(
 						s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true),
@@ -2663,6 +2753,19 @@ func renderScreenPermsTab(state *SettingsState, lang Language, c Copy) {
 			ui.Text(c.SettingsNoDisplays).Style(styleBodySub)
 		})
 		return
+	}
+	if needsStaleDisplaySync(share) {
+		if _, missingIDs, _ := config.ValidateAuthorizedDisplaysAgainstTopology(share, displayChoiceIDs(choices)); len(missingIDs) > 0 {
+			ui.Row().Style(
+				s.Width(s.Fill), s.Padding(s.Pad(8, 12)), s.Radius(10),
+				s.Background(tokStatusWarnBg), s.BorderWidth(1),
+				s.BorderColor(s.LightDark(s.Hex("#FCD34D"), s.RGBA(251, 191, 36, 0.35))),
+				s.Gap(8), s.Align(s.Center),
+			).Children(func() {
+				ui.Icon(iconInfo).Style(s.Width(14), s.Height(14), s.TextColor(tokStatusWarnFg), s.NoShrink(true))
+				ui.Text(staleDisplaysNoticeText(lang, len(missingIDs))).Style(s.FontSize(12.5), s.TextColor(tokStatusWarnFg), s.Grow(1), s.MinWidth(0))
+			})
+		}
 	}
 
 	ui.Row().Style(s.Width(s.Fill), s.Gap(14), s.Wrap(true)).Children(func() {

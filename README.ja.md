@@ -24,7 +24,7 @@
 <p>
   <a href="#オープンソースの-skydive-代替をお探しですか">Skydive 比較</a> ·
   <a href="#スクリーンショット">スクリーンショット</a> ·
-  <a href="#v060-の主な新機能">v0.6.0 新機能</a> ·
+  <a href="#v070-の主な新機能">v0.7.0 新機能</a> ·
   <a href="https://dive.makeup/ja/skills">スキルカタログ</a> ·
   <a href="#ダウンロードと対応プラットフォーム">ダウンロード</a> ·
   <a href="#クイックスタート">クイックスタート</a> ·
@@ -42,7 +42,7 @@
 
 **OpenAI Skydive** が切り開いたリアルタイム画面注釈と音声デスクトップ案内ワークフローが気に入っているものの、**Windows 10/11 や Linux 対応**、**macOS 14+ 互換性**、**完全なオープンソース監査性**、あるいは **BYOK（自分の API キー持ち込み）や内蔵ローカルモデルによる $0 指導** を求める方のために、**Dive Makeup** はゼロからクリーンルーム設計で開発されました。
 
-| 比較項目 | OpenAI Skydive（プロプライエタリ） | Dive Makeup v0.6.0（オープンソース代替） |
+| 比較項目 | OpenAI Skydive（プロプライエタリ） | Dive Makeup v0.7.0（オープンソース代替） |
 | :--- | :--- | :--- |
 | **対応 OS** | ローンチ時は macOS 26+ 限定 | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **ライセンス・基盤** | ChatGPT 付属のクローズドクライアント | **100% クリーンルーム Apache-2.0** 純 Go + MyGo `v1.0.0-beta.14` ネイティブ GPU（約 30 MB RSS、Electron/WebView 不使用） |
@@ -130,7 +130,20 @@
 
 ---
 
-## v0.6.0 の主な新機能
+## v0.7.0 の主な新機能
+
+`v0.7.0` では日常のデスクトップ体験を刷新し、**再設計されたフローティングアイランド（`260×44` LiveBar + `368px` IslandSheet + 8 行クイック設定）**、**4 ステップのオンボーディングと 1+3 AI セットアップ**、**10 プラットフォーム統一キーレジストリ＆読み取り専用 CLI サブスクリプションブリッジ**、**リアルタイム音声 RMS マスコット＆次世代オーバーレイモーション**、さらに **8 言語対応と macOS ディスプレイ認証修正（Issues #11 &amp; #12）** を提供します：
+
+| 柱 | v0.7.0 の実装内容 |
+| :--- | :--- |
+| **フローティングアイランド &amp; 8 行クイック設定** | 常時アクセスできる **`260×44` 非フォーカス LiveBar**（`44×44` ミニオーブへ折りたたみ・画面端スナップ吸着・`IslandSheet` 展開時の自動非表示で二重バー重複ゼロ）と、フォーカス可能な **`368px` すりガラス `IslandSheet`**（動的返信高さ）。**8 行の即時反映クイック設定ドロワー**（AI、デスクトップスキル、音声とサウンド、安全性、アクセス、ショートカット、表示位置／ログイン時起動、詳細のライブ `Custom Instructions` &amp; `What you can say`）、**13 種のゼロ遅延（`0ms`）M1 安全ローカルコマンド**（英/中）、重複整理済みのネイティブトレイ／メニューバーを搭載。 |
+| **4 ステップオンボーディング &amp; 1+3 AI セットアップ** | **`720×596` Deep-Dive Gauge** リニア 4 段階ガイド：`ようこそ`（シミュレーション＆3 秒オフラインサンドボックス）→ `権限`（Finder 表示＆テキストのみモード）→ `AI を選択` 1+3 ピッカー（言語連動ヒーローカード：中国語は Alibaba Cloud Bailian / 英語等は Google Gemini 4 Live、バックグラウンドローカルモデルダウンロード、**10 プラットフォーム API キーレジストリ**、**キー不要 CLI サブスクリプションブリッジ**）→ `練習` コーチカード＆統一 `CmdOrCtrl+Shift+Space` ショートカット。 |
+| **10 プラットフォームキーレジストリ &amp; CLI ブリッジ（`!mas && !msstore`）** | 統一トランザクション型 **10 プラットフォームキーレジストリ**（`Bailian/DashScope`、`Google Gemini`、`OpenAI`、デュアルキー明確分離の `Volcengine Doubao`、`DeepSeek`、`Zhipu BigModel`、`ModelScope`、`OpenRouter`、`Vercel AI Gateway`、IPv6 IMDS を除外したオプトイン `AllowLANPlaintextHTTP` 対応 `Custom/LAN`）。`cmd/dive-runtime` 内のプロセス外読み取り専用 **CLI サブスクリプションブリッジ**（`Codex App-Server`、`OpenCode ACP`、`Claude Code`、`Pi RPC`、Tier-2 ACP）を `MsgCLIBridge`（`RoleUI` 専用）背後に隔離し、Mac App Store（`-tags=mygo_appstore,mas`）と Microsoft Store（`-tags=msstore`）ビルドからは完全除外（Gate 7：ストアバイナリ内 `os/exec` ゼロ）。 |
+| **リアルタイム音声 RMS・エコー対策効果音・オーバーレイ演出** | ロックフリー原子的音声 RMS サイドタップで **9 状態マスコット＆ライブ波形**を駆動；`EchoGate` 制御のエコー安全効果音（`PlayCueFloat32`）；**WCAG AA（`>= 4.5:1`）** コントラスト検証済みテーマトークンと OS ネイティブ角丸／半透明表現；クリック透過の反転 **Spotlight スクリム**、二重ストローク描画、WCAG 適応番号バッジ（`1/2/3`）、**ゴーストカーソル＋クリックリップル**、2 段階 `Esc` 制御を実装。 |
+| **セキュリティ・8 言語化・macOS ディスプレイ修正（Issues #11 &amp; #12）** | `cmd/dive-approval` を強化（単一箇所での有界 Unicode 制御文字／双方向文字／`U+2028`/`U+2029` エスケープ、fail-closed 切り詰め、`OnShow` 専用アーム開始、**8 言語完全対応**）。**Issue #11**：既定の AI チューター応答がシステム／UI 言語（`en`, `zh`, `zh-TW`, `ja`, `de`, `ko`, `es`, `fr`）に自動追従し、オンボーディング・クイック設定・トレイ・`dive-approval` を 8 言語化。**Issue #12**：切断済み `CGDirectDisplayID` ゴースト項目を切替／保存時に自動削除（透明警告表示付き）、`ShareFollowActive` フォールバック修正、ScreenCaptureKit 空ディスプレイ時の明確な診断案内、`--doctor` での許可済み／不足ディスプレイ ID 表示に対応。 |
+
+<details>
+<summary><strong>v0.6.0 の主な機能（デスクトップスキルエコシステム・Ed25519 署名・デュアルストア対応）</strong></summary>
 
 `v0.6.0` では **デスクトップスキルエコシステム** を **[`dive.makeup/ja/skills`](https://dive.makeup/ja/skills)** で公開 —— **13 種の公式 Apache-2.0・読み取り専用（`guide_only` / `L0`）・スクリプトゼロの視覚ガイドパック** にオフライン **Ed25519 暗号署名検証**、**`agentskills.io` `SKILL.md` 互換**、対話型 **Record a Skill** を備え、さらに Mac App Store / Microsoft Store 向けの **デュアルストア準拠とチャネル分離パッケージング** を完了しました：
 
@@ -141,6 +154,8 @@
 | **`SKILL.md` 互換・Record a Skill・双方向ナビ** | 標準 **`agentskills.io` `SKILL.md` 互換フォールバック**、ハッシュ紐付け承認付きの対話型 **Record a Skill** ドラフト記録、およびコントロールセンターと LiveBar での **双方向ステップ移動（前へ / 次へ / スキップ）＋ Dry-Run プレビュー** を実装。 |
 | **デュアルストア準拠と同意ゲート** | 明示的な **サードパーティ製クラウド AI データ共有同意ゲート**（ワンクリック撤回対応；ローカル・サンドボックスは対象外）を追加し、ゼロテレメトリの **[プライバシーポリシー](https://dive.makeup/privacy)** と **[サポートセンター](https://dive.makeup/support)** を公開。 |
 | **チャネル分離ストアパッケージング** | ビルドタグを厳密分離：**`-tags=mygo_appstore,mas`**（Mac App Store・**0-SPI ゲート**）および **`-tags=msstore`**（Microsoft Store・**PerMonitorV2 DPI マニフェスト**＋ **WACK 24/24** 検証済みパイプライン）。 |
+
+</details>
 
 <details>
 <summary><strong>v0.5.0 – v0.5.3 の主な機能（5 バックエンドローカルエンジン・2× ズーム位置特定・OS 安全強化）</strong></summary>
@@ -225,9 +240,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.6.0 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.6.0 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.6.0 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.0 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.0 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.0 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -271,9 +286,9 @@ make visual-offline
 | マイルストーン | ステータス | 内容 |
 | :--- | :--- | :--- |
 | **`v0.2` – `v0.5`** | 提供済み | マルチプロセス隔離（`ADR-0001`–`0006`）、M1 読み取り専用＆M1.5 `SafetyBroker`、4 層モデルスタジオ、5 バックエンドローカルエンジン、Doubao/Responses、MCP 2.0、Linux M4、S01–S32 防御 |
-| **`v0.6.0`** | **提供済み（最新）** | **デスクトップスキルエコシステム**（`dive.makeup/ja/skills`、13 種の署名済み視覚パック、`SKILL.md` 互換、Record a Skill）＆ **デュアルストア準拠／パッケージング**（同意ゲート・MAS 0-SPI・MS Store WACK 24/24） |
-| **`v0.7`** | 計画中 | 次世代視覚チューター（`Ghost Cursor`・`Step Guide`・前後検証・`Region Follow`）、タスク単位暗号化メモリ＆コンパクト Orb LiveBar |
-| **`v0.8` – `v0.9`** | 計画中 | **`Dive Runtime`** ヘッドレス Go SDK＆ **`Dive Benchmark`** 再現可能な公開評価ベンチマーク |
+| **`v0.6.0`** | 提供済み | **デスクトップスキルエコシステム**（`dive.makeup/ja/skills`、13 種の署名済み視覚パック、`SKILL.md` 互換、Record a Skill）＆ **デュアルストア準拠／パッケージング**（同意ゲート・MAS 0-SPI・MS Store WACK 24/24） |
+| **`v0.7.0`** | **提供済み（最新）** | **フローティングアイランド（`260×44` + `368px` IslandSheet）＆ 8 行クイック設定**、4 ステップオンボーディング＆ 1+3 AI 設定、10 プラットフォームキーレジストリ、読み取り専用 CLI ブリッジ（`!mas && !msstore`）、音声 RMS マスコット＆オーバーレイ演出、8 言語化 `dive-approval`、**Issues #11 &amp; #12** 修正 |
+| **`v0.8` – `v0.9`** | 計画中 | タスク単位暗号化コンテキストメモリ、**`Dive Runtime`** ヘッドレス Go SDK ＆ **`Dive Benchmark`** 再現可能な公開評価ベンチマーク |
 | **`v1.0`** | 計画中 | クロスプラットフォーム安定版認定、第三者セキュリティ監査＆各ストア・パッケージマネージャー配信 |
 
 ---
@@ -286,7 +301,7 @@ Dive Makeup は AGPL・GPL・未許諾・プロプライエタリコードを一
 - [プライバシーポリシー（`dive.makeup/privacy`）](https://dive.makeup/privacy)
 - [サポートセンター（`dive.makeup/support`）](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass デザイン仕様](docs/DESIGN.md)
-- [プロダクトロードマップ（`v0.6.0` – `v1.0`）](docs/ROADMAP.md)
+- [プロダクトロードマップ（`v0.7.0` – `v1.0`）](docs/ROADMAP.md)
 - [ADR-0001: アーキテクチャベースライン](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 読み取り専用境界](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 制御実行と SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

@@ -623,6 +623,21 @@ func (o *Observer) updateTargetRevision(win domain.WindowIdentity, modal *domain
 	return rev
 }
 
+// resolveDesktopActiveDisplayID resolves a fallback display when the OS reports only the desktop
+// (no foreground non-excluded application window) and input is neither secure nor sensitive.
+// Caller authorization checks in privacy.SelectAuthorizedDisplays still enforce AuthorizedDisplayIDs strictly.
+func resolveDesktopActiveDisplayID(displays []domain.DisplayInfo, win domain.WindowIdentity) string {
+	if win.WindowID != "desktop" || win.IsSecureInput || win.SensitiveApp || len(displays) == 0 {
+		return ""
+	}
+	for _, d := range displays {
+		if d.IsPrimary {
+			return d.ID
+		}
+	}
+	return displays[0].ID
+}
+
 // matchDisplayByLogicalBounds resolves display ownership strictly in logical coordinate space
 // without mixing logical and physical rectangles (preventing Retina + external display overlap bugs).
 func matchDisplayByLogicalBounds(displays []domain.DisplayInfo, win domain.WindowIdentity) string {

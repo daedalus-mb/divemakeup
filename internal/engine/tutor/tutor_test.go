@@ -570,7 +570,7 @@ func TestTutorEngineCloseInsideCallbacksNeverDeadlocks(t *testing.T) {
 	if err := eng.Start(context.Background()); err != nil {
 		t.Fatalf("Start failed: %v", err)
 	}
-	if _, err := eng.SubmitTurn(context.Background(), TurnRequest{Text: "close me"}); err != nil {
+	if _, err := eng.SubmitTurn(context.Background(), TurnRequest{Text: "close me"}); err != nil && !errors.Is(err, ErrStaleTurnEpoch) {
 		t.Fatalf("SubmitTurn failed: %v", err)
 	}
 

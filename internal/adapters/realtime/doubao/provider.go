@@ -23,14 +23,15 @@ var _ realtime.Provider = (*Provider)(nil)
 
 // Options configures a single-use Doubao-Seed-Realtime-1.0 WebSocket Tutor provider.
 type Options struct {
-	Secrets          config.SecretReader
-	Budget           *control.SessionBudget
-	Voice            string
-	Instructions     string
-	ReadLimitBytes   int64
-	DialTimeout      time.Duration
-	HandshakeTimeout time.Duration
-	WriteTimeout     time.Duration
+	Secrets           config.SecretReader
+	Budget            *control.SessionBudget
+	Voice             string
+	Instructions      string
+	LanguageDirective string
+	ReadLimitBytes    int64
+	DialTimeout       time.Duration
+	HandshakeTimeout  time.Duration
+	WriteTimeout      time.Duration
 
 	// Unexported test-only seams for deterministic mock WS contract tests.
 	testDialURL    string
@@ -270,7 +271,7 @@ func (p *Provider) Connect(ctx context.Context, policy config.SessionPolicy) err
 	if voice == "" {
 		voice = DefaultVoice
 	}
-	createPayload, err := buildSessionCreatePayload(p.nextEventID("sc"), policy.Model(), voice, p.opts.Instructions)
+	createPayload, err := buildSessionCreatePayload(p.nextEventID("sc"), policy.Model(), voice, effectiveBaseInstructionsWithLang(p.opts.Instructions, p.opts.LanguageDirective))
 	if err != nil {
 		_ = p.Close()
 		return err

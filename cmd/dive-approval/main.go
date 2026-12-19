@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -23,16 +24,353 @@ import (
 //go:embed app-icon.png
 var approvalAppIconPNG []byte
 
-func approvalHeaderTitle() string {
-	for _, env := range []string{"DIVE_LANG", "LC_ALL", "LC_MESSAGES", "LANG"} {
-		if v := strings.ToLower(strings.TrimSpace(os.Getenv(env))); v != "" {
-			if strings.HasPrefix(v, "zh") {
-				return "高危操作安全确认"
+// Self-contained 8-locale resolution for isolated cmd/dive-approval (AGENTS.md §2.3: never imports internal/ui).
+func normalizeApprovalLocaleTag(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(raw, "_", "-")))
+	if idx := strings.IndexAny(s, ".@"); idx >= 0 {
+		s = s[:idx]
+	}
+	switch {
+	case s == "zh-tw" || s == "zh-hk" || s == "zh-mo" || strings.HasPrefix(s, "zh-hant"):
+		return "zh-TW"
+	case s == "zh" || s == "zh-cn" || s == "zh-sg" || strings.HasPrefix(s, "zh-hans") || strings.HasPrefix(s, "zh-"):
+		return "zh"
+	case s == "ja" || strings.HasPrefix(s, "ja-"):
+		return "ja"
+	case s == "de" || strings.HasPrefix(s, "de-"):
+		return "de"
+	case s == "ko" || strings.HasPrefix(s, "ko-"):
+		return "ko"
+	case s == "es" || strings.HasPrefix(s, "es-"):
+		return "es"
+	case s == "fr" || strings.HasPrefix(s, "fr-"):
+		return "fr"
+	case s == "en" || strings.HasPrefix(s, "en-"):
+		return "en"
+	default:
+		return ""
+	}
+}
+
+func isCLocale(raw string) bool {
+	u := strings.ToUpper(strings.TrimSpace(raw))
+	return u == "C" || u == "POSIX" || strings.HasPrefix(u, "C.") || strings.HasPrefix(u, "POSIX.")
+}
+
+func matchApprovalLang(locales ...string) string {
+	for _, raw := range locales {
+		for _, part := range strings.Split(raw, ":") {
+			if code := normalizeApprovalLocaleTag(part); code != "" {
+				return code
 			}
-			break
 		}
 	}
-	return "Security Approval Required"
+	return ""
+}
+
+func resolveApprovalLang(locales ...string) string {
+	if code := matchApprovalLang(locales...); code != "" {
+		return code
+	}
+	return "en"
+}
+
+func resolveApprovalLangFromEnv(osLocales ...string) string {
+	// Explicit app override env var takes highest priority.
+	if v := strings.TrimSpace(os.Getenv("DIVE_LANG")); v != "" {
+		if code := matchApprovalLang(v); code != "" {
+			return code
+		}
+	}
+	// POSIX/gettext semantics: explicit LC_ALL=C/POSIX forces English without consulting LANGUAGE or OS locales.
+	if lcAll := strings.TrimSpace(os.Getenv("LC_ALL")); lcAll != "" {
+		if isCLocale(lcAll) {
+			return "en"
+		}
+		if code := matchApprovalLang(lcAll); code != "" {
+			return code
+		}
+	}
+	for _, env := range []string{"LANGUAGE", "LC_MESSAGES", "LANG"} {
+		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
+			if code := matchApprovalLang(v); code != "" {
+				return code
+			}
+		}
+	}
+	return resolveApprovalLang(osLocales...)
+}
+
+func currentApprovalLang() string {
+	osLocales := append([]string(nil), mygo.App.PreferredLanguages()...)
+	if loc := strings.TrimSpace(mygo.App.Locale()); loc != "" {
+		osLocales = append(osLocales, loc)
+	}
+	return resolveApprovalLangFromEnv(osLocales...)
+}
+
+type approvalCopy struct {
+	title                string
+	sourceLabel          string
+	targetLabel          string
+	riskLabel            string
+	epochLabel           string
+	echoLabel            string
+	confirmScroll        string
+	rejectBtn            string
+	approveBtn           string
+	truncatedWarning     string
+	deliverApproveFailed string
+	deliverRejectFailed  string
+}
+
+var approvalCopyTable = map[string]approvalCopy{
+	"en": {
+		title:                "Security Approval Required",
+		sourceLabel:          "Source",
+		targetLabel:          "Target App",
+		riskLabel:            "Risk Tier",
+		epochLabel:           "Epoch",
+		echoLabel:            "Typed Text",
+		confirmScroll:        "Confirm Full Payload Read",
+		rejectBtn:            "Reject",
+		approveBtn:           "Approve Action",
+		truncatedWarning:     payloadTruncatedWarning,
+		deliverApproveFailed: "Failed to deliver approval decision. Please retry or reject.",
+		deliverRejectFailed:  "Failed to deliver rejection decision. Please retry.",
+	},
+	"zh": {
+		title:                "高危操作安全确认",
+		sourceLabel:          "来源",
+		targetLabel:          "目标应用",
+		riskLabel:            "风险等级",
+		epochLabel:           "代次",
+		echoLabel:            "输入文本",
+		confirmScroll:        "确认已完整阅读",
+		rejectBtn:            "拒绝",
+		approveBtn:           "允许此操作",
+		truncatedWarning:     "内容已截断；已安全拦截，禁止批准。",
+		deliverApproveFailed: "审批结果发送失败，请重试或拒绝此操作。",
+		deliverRejectFailed:  "拒绝结果发送失败，请重试。",
+	},
+	"zh-TW": {
+		title:                "高風險操作安全確認",
+		sourceLabel:          "來源",
+		targetLabel:          "目標應用",
+		riskLabel:            "風險等級",
+		epochLabel:           "代次",
+		echoLabel:            "輸入文字",
+		confirmScroll:        "確認已完整閱讀",
+		rejectBtn:            "拒絕",
+		approveBtn:           "允許此操作",
+		truncatedWarning:     "內容已截斷；已安全攔截，禁止核准。",
+		deliverApproveFailed: "核准結果傳送失敗，請重試或拒絕此操作。",
+		deliverRejectFailed:  "拒絕結果傳送失敗，請重試。",
+	},
+	"ja": {
+		title:                "セキュリティ承認が必要です",
+		sourceLabel:          "送信元",
+		targetLabel:          "対象アプリ",
+		riskLabel:            "リスク区分",
+		epochLabel:           "エポック",
+		echoLabel:            "入力テキスト",
+		confirmScroll:        "全文を確認済み",
+		rejectBtn:            "拒否",
+		approveBtn:           "操作を許可",
+		truncatedWarning:     "内容が切り詰められたため、承認は安全のためブロックされました。",
+		deliverApproveFailed: "承認結果の送信に失敗しました。再試行または拒否してください。",
+		deliverRejectFailed:  "拒否結果の送信に失敗しました。再試行してください。",
+	},
+	"de": {
+		title:                "Sicherheitsfreigabe erforderlich",
+		sourceLabel:          "Quelle",
+		targetLabel:          "Ziel-App",
+		riskLabel:            "Risikostufe",
+		epochLabel:           "Epoche",
+		echoLabel:            "Eingabetext",
+		confirmScroll:        "Alles gelesen",
+		rejectBtn:            "Ablehnen",
+		approveBtn:           "Aktion erlauben",
+		truncatedWarning:     "Inhalt abgeschnitten; Freigabe sicherheitshalber blockiert.",
+		deliverApproveFailed: "Freigabe konnte nicht übermittelt werden. Bitte erneut versuchen oder ablehnen.",
+		deliverRejectFailed:  "Ablehnung konnte nicht übermittelt werden. Bitte erneut versuchen.",
+	},
+	"ko": {
+		title:                "보안 승인이 필요합니다",
+		sourceLabel:          "출처",
+		targetLabel:          "대상 앱",
+		riskLabel:            "위험 등급",
+		epochLabel:           "에포크",
+		echoLabel:            "입력 텍스트",
+		confirmScroll:        "전체 내용 확인 완료",
+		rejectBtn:            "거부",
+		approveBtn:           "작업 허용",
+		truncatedWarning:     "내용이 잘렸습니다. 안전을 위해 승인이 차단되었습니다.",
+		deliverApproveFailed: "승인 결과를 전송하지 못했습니다. 다시 시도하거나 거부하세요.",
+		deliverRejectFailed:  "거부 결과를 전송하지 못했습니다. 다시 시도하세요.",
+	},
+	"es": {
+		title:                "Se requiere aprobación de seguridad",
+		sourceLabel:          "Origen",
+		targetLabel:          "App destino",
+		riskLabel:            "Nivel de riesgo",
+		epochLabel:           "Época",
+		echoLabel:            "Texto escrito",
+		confirmScroll:        "Leído completo",
+		rejectBtn:            "Rechazar",
+		approveBtn:           "Aprobar acción",
+		truncatedWarning:     "Contenido truncado; aprobación bloqueada por seguridad.",
+		deliverApproveFailed: "No se pudo enviar la aprobación. Reintenta o rechaza la acción.",
+		deliverRejectFailed:  "No se pudo enviar el rechazo. Inténtalo de nuevo.",
+	},
+	"fr": {
+		title:                "Approbation de sécurité requise",
+		sourceLabel:          "Source",
+		targetLabel:          "App cible",
+		riskLabel:            "Niveau de risque",
+		epochLabel:           "Époque",
+		echoLabel:            "Texte saisi",
+		confirmScroll:        "J'ai tout lu",
+		rejectBtn:            "Refuser",
+		approveBtn:           "Approuver l'action",
+		truncatedWarning:     "Contenu tronqué ; approbation bloquée par sécurité.",
+		deliverApproveFailed: "Échec de l'envoi de l'approbation. Veuillez réessayer ou refuser.",
+		deliverRejectFailed:  "Échec de l'envoi du refus. Veuillez réessayer.",
+	},
+}
+
+func approvalCopyFor(lang string) approvalCopy {
+	if c, ok := approvalCopyTable[lang]; ok {
+		return c
+	}
+	return approvalCopyTable["en"]
+}
+
+func currentApprovalCopy() approvalCopy {
+	return approvalCopyFor(currentApprovalLang())
+}
+
+func approvalHeaderTitle() string {
+	return currentApprovalCopy().title
+}
+
+const (
+	maxApprovalMetaFieldRunes = 160
+	// Covers 240B+ approval summaries even under worst-case escape expansion; anything larger blocks fail-closed.
+	maxApprovalSummaryRunes = 4096
+	// Broker enforces maxActionTextBytes = 4096 (internal/broker/broker.go). Worst-case escape
+	// expansion for valid UTF-8 control/format runes is 6 runes/byte (4096 * 6 = 24576), so normal
+	// broker payloads display in full; anything larger is blocked fail-closed.
+	maxApprovalEchoRunes    = 24576
+	payloadTruncatedWarning = "Payload truncated; approval blocked fail-closed"
+)
+
+// EscapeApprovalText deterministically escapes all Unicode control (C0/C1, NUL, CR, LF, TAB),
+// format/bidi (unicode.Cf: ALM U+061C, ZWSP/ZWNJ/ZWJ/LRM/RLM U+200B..U+200F,
+// LRE/RLE/PDF/LRO/RLO U+202A..U+202E, WJ/LRI/RLI/FSI/PDI U+2060..U+2069, BOM U+FEFF),
+// and line/paragraph separator (unicode.Zl U+2028, unicode.Zp U+2029) runes,
+// and bounds the escaped output to at most maxRunes with a "..." suffix when truncated.
+func EscapeApprovalText(raw string, maxRunes int) string {
+	escaped, _ := EscapeApprovalTextWithTruncated(raw, maxRunes)
+	return escaped
+}
+
+// EscapeApprovalTextWithTruncated escapes control/bidi runes like EscapeApprovalText and also
+// reports whether any input rune had to be omitted due to maxRunes.
+func EscapeApprovalTextWithTruncated(raw string, maxRunes int) (string, bool) {
+	if raw == "" {
+		return "", false
+	}
+	if maxRunes <= 0 {
+		return "", true
+	}
+	var b strings.Builder
+	b.Grow(min(len(raw), maxRunes))
+	outRunes := 0
+	cutByteIdx := 0
+	truncated := false
+
+	for _, r := range raw {
+		var tok string
+		var tokRunes int
+		if r == '\n' {
+			tok = `\n`
+			tokRunes = 2
+		} else if r == '\r' {
+			tok = `\r`
+			tokRunes = 2
+		} else if r == '\t' {
+			tok = `\t`
+			tokRunes = 2
+		} else if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
+			if r <= 0xFFFF {
+				tok = fmt.Sprintf(`\u%04x`, r)
+				tokRunes = 6
+			} else {
+				tok = fmt.Sprintf(`\U%08x`, r)
+				tokRunes = 10
+			}
+		} else {
+			tokRunes = 1
+		}
+
+		if outRunes+tokRunes > maxRunes {
+			truncated = true
+			break
+		}
+		if tok != "" {
+			b.WriteString(tok)
+		} else {
+			b.WriteRune(r)
+		}
+		outRunes += tokRunes
+		if maxRunes > 3 && outRunes <= maxRunes-3 {
+			cutByteIdx = b.Len()
+		}
+	}
+
+	if !truncated {
+		return b.String(), false
+	}
+	if maxRunes <= 3 {
+		return strings.Repeat(".", maxRunes), true
+	}
+	// Avoid splitting an already-written escape token; cutByteIdx always sits on a rune/token boundary.
+	return b.String()[:cutByteIdx] + "...", true
+}
+
+func sanitizeApprovalPrompt(prompt ApprovalPrompt) (ApprovalPrompt, bool) {
+	if prompt.ArmDelay <= 0 {
+		prompt.ArmDelay = 350 * time.Millisecond
+	}
+	prompt.Source = EscapeApprovalText(prompt.Source, maxApprovalMetaFieldRunes)
+	prompt.TargetApp = EscapeApprovalText(prompt.TargetApp, maxApprovalMetaFieldRunes)
+	summary, summaryTruncated := EscapeApprovalTextWithTruncated(prompt.ActionSummary, maxApprovalSummaryRunes)
+	prompt.ActionSummary = summary
+	prompt.RiskLabel = EscapeApprovalText(prompt.RiskLabel, maxApprovalMetaFieldRunes)
+	echo, echoTruncated := EscapeApprovalTextWithTruncated(FormatTypedEcho(prompt.TypedEcho, prompt.SensitiveRedacted), maxApprovalEchoRunes)
+	prompt.TypedEcho = echo
+	return prompt, summaryTruncated || echoTruncated
+}
+
+// approvalPromptFromChallenge converts a raw IPC challenge payload into an unescaped ApprovalPrompt.
+// Single-point escaping happens strictly once inside LoadPrompt / NewApprovalModel.
+func approvalPromptFromChallenge(ch ipc.ApprovalChallengePayload, expiresAt time.Time) ApprovalPrompt {
+	return ApprovalPrompt{
+		ChallengeID:           ch.ChallengeID,
+		ChallengeNonce:        ch.ChallengeNonce,
+		Epoch:                 ch.Epoch,
+		Source:                ch.PrincipalID,
+		TargetApp:             ch.TargetAppID,
+		ActionSummary:         ch.Summary,
+		TypedEcho:             ch.TypedEcho,
+		SensitiveRedacted:     ch.SensitiveRedacted,
+		RequireScrollConfirm:  ch.RequireScrollConfirm,
+		RequirePaintedBarrier: true,
+		RiskLabel:             ch.EffectiveRisk.String(),
+		ArmDelay:              350 * time.Millisecond,
+		ExpiresAt:             expiresAt,
+	}
 }
 
 // ApprovalPrompt is the minimal structured payload rendered by the isolated dive-approval process.
@@ -64,8 +402,12 @@ func FormatTypedEcho(raw string, sensitive bool) string {
 }
 
 func formatApprovalMeta(p ApprovalPrompt) string {
-	return fmt.Sprintf("Source: %s | Target: %s | Risk: %s | Epoch: %d",
-		p.Source, p.TargetApp, p.RiskLabel, p.Epoch)
+	c := currentApprovalCopy()
+	return fmt.Sprintf("%s: %s | %s: %s | %s: %s | %s: %d",
+		c.sourceLabel, p.Source,
+		c.targetLabel, p.TargetApp,
+		c.riskLabel, p.RiskLabel,
+		c.epochLabel, p.Epoch)
 }
 
 // ApprovalModel guards against clickjacking, focused keyboard Enter/Space activation,
@@ -78,12 +420,19 @@ type ApprovalModel struct {
 	MetaText         *ui.Signal[string]
 	SummaryText      *ui.Signal[string]
 	EchoText         *ui.Signal[string]
+	ErrorText        *ui.Signal[string]
 	NeedScrollUnlock *ui.Signal[bool]
 	ScrollConfirmed  *ui.Signal[bool]
 	Decided          *ui.Signal[string]
 	// Scroll tracks the bounded content region so long-payload confirmation requires the CURRENT
 	// challenge to actually be scrolled to its end (reset on every LoadPrompt).
 	Scroll *ui.ScrollState
+	// measuredOverflow mirrors Scroll.MaxY() > 0.5 via a reactive signal updated outside layout/draw
+	// so the Confirm Full Payload Read button mounts immediately when overflow is measured.
+	measuredOverflow *ui.Signal[bool]
+	// PayloadTruncated is set fail-closed when ActionSummary or TypedEcho exceeded its display
+	// rune budget; unseen bytes may never be approved.
+	PayloadTruncated bool
 	// ChallengeSeq changes on every LoadPrompt so the content region repaints and records which
 	// challenge its latest laid-out scroll metrics belong to.
 	ChallengeSeq *ui.Signal[uint64]
@@ -107,20 +456,24 @@ func NewApprovalModel(prompt ApprovalPrompt, nowFn func() time.Time) *ApprovalMo
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	if prompt.ArmDelay <= 0 {
-		prompt.ArmDelay = 350 * time.Millisecond
+	prompt, echoTruncated := sanitizeApprovalPrompt(prompt)
+	initialErr := ""
+	if echoTruncated {
+		initialErr = currentApprovalCopy().truncatedWarning
 	}
-	prompt.TypedEcho = FormatTypedEcho(prompt.TypedEcho, prompt.SensitiveRedacted)
 	return &ApprovalModel{
 		Prompt:            prompt,
 		NowFn:             nowFn,
 		MetaText:          ui.NewSignal(formatApprovalMeta(prompt)),
 		SummaryText:       ui.NewSignal(prompt.ActionSummary),
 		EchoText:          ui.NewSignal(prompt.TypedEcho),
+		ErrorText:         ui.NewSignal(initialErr),
 		NeedScrollUnlock:  ui.NewSignal(prompt.RequireScrollConfirm),
 		ScrollConfirmed:   ui.NewSignal(false),
 		Decided:           ui.NewSignal("pending"),
 		Scroll:            ui.NewScrollState(),
+		measuredOverflow:  ui.NewSignal(false),
+		PayloadTruncated:  echoTruncated,
 		ChallengeSeq:      ui.NewSignal(uint64(0)),
 		layoutGen:         ^uint64(0), // no frame laid out yet
 		scrolledToBottom:  !prompt.RequireScrollConfirm,
@@ -132,13 +485,11 @@ func NewApprovalModel(prompt ApprovalPrompt, nowFn func() time.Time) *ApprovalMo
 // LoadPrompt resets the model to a fresh UNARMED pending state for the next broker challenge.
 // MUST be called on the approval window's UI thread (via w.Update or UI event handler).
 func (m *ApprovalModel) LoadPrompt(prompt ApprovalPrompt) {
-	if prompt.ArmDelay <= 0 {
-		prompt.ArmDelay = 350 * time.Millisecond
-	}
-	prompt.TypedEcho = FormatTypedEcho(prompt.TypedEcho, prompt.SensitiveRedacted)
+	prompt, echoTruncated := sanitizeApprovalPrompt(prompt)
 	m.challengeGen++
 	m.layoutGen = ^uint64(0)
 	m.Prompt = prompt
+	m.PayloadTruncated = echoTruncated
 	m.ShownAt = time.Time{}
 	m.scrolledToBottom = !prompt.RequireScrollConfirm
 	m.paintedFrameReady = !prompt.RequirePaintedBarrier
@@ -147,9 +498,19 @@ func (m *ApprovalModel) LoadPrompt(prompt ApprovalPrompt) {
 	m.MetaText.Set(formatApprovalMeta(prompt))
 	m.SummaryText.Set(prompt.ActionSummary)
 	m.EchoText.Set(prompt.TypedEcho)
+	if m.ErrorText != nil {
+		if echoTruncated {
+			m.ErrorText.Set(currentApprovalCopy().truncatedWarning)
+		} else {
+			m.ErrorText.Set("")
+		}
+	}
 	m.NeedScrollUnlock.Set(prompt.RequireScrollConfirm)
 	if m.ScrollConfirmed != nil {
 		m.ScrollConfirmed.Set(false)
+	}
+	if m.measuredOverflow != nil {
+		m.measuredOverflow.Set(false)
 	}
 	m.Decided.Set("pending")
 	if m.Scroll != nil {
@@ -160,10 +521,57 @@ func (m *ApprovalModel) LoadPrompt(prompt ApprovalPrompt) {
 	}
 }
 
+// SetError updates the sanitized non-secret delivery error banner on the UI thread (AGENTS §3.4).
+func (m *ApprovalModel) SetError(msg string) {
+	if m.ErrorText != nil {
+		m.ErrorText.Set(EscapeApprovalText(msg, maxApprovalMetaFieldRunes))
+	}
+}
+
+// ReopenForRetry restores pending state after a transient decision delivery failure so the user
+// can retry with a fresh armed gesture or reject immediately (Pi P2-7). Restarts the ArmDelay
+// settle window so layout shifts from the error banner cannot trigger instantaneous re-approval.
+func (m *ApprovalModel) ReopenForRetry(errMsg string) {
+	m.ShownAt = time.Time{}
+	m.ResetGesture()
+	if m.PayloadTruncated {
+		m.SetError(currentApprovalCopy().truncatedWarning)
+	} else {
+		m.SetError(errMsg)
+	}
+	if m.Decided.Get() != "expired" {
+		m.Decided.Set("pending")
+		m.MarkShown()
+	}
+}
+
 // markContentLaidOut records that a frame for the current challenge has been laid out and painted, so
 // Scroll.Y()/MaxY() now describe THIS challenge (ScrollTo and new content apply on the next layout).
-func (m *ApprovalModel) markContentLaidOut() {
+// Returns true on the first laid-out frame for the current challenge generation.
+func (m *ApprovalModel) markContentLaidOut() bool {
+	if m.layoutGen == m.challengeGen {
+		return false
+	}
 	m.layoutGen = m.challengeGen
+	return true
+}
+
+// syncMeasuredOverflow mirrors measured scroll overflow into measuredOverflow via ctx.Post when
+// available so UI reactivity updates cleanly without owned-write warnings during layout or draw.
+func (m *ApprovalModel) syncMeasuredOverflow(ctx *ui.Context, overflow bool) {
+	if m.measuredOverflow == nil || m.measuredOverflow.Peek() == overflow {
+		return
+	}
+	gen := m.challengeGen
+	if ctx != nil {
+		ctx.Post(func() {
+			if m.challengeGen == gen && m.measuredOverflow != nil && m.measuredOverflow.Peek() != overflow {
+				m.measuredOverflow.Set(overflow)
+			}
+		})
+		return
+	}
+	m.measuredOverflow.Set(overflow)
 }
 
 // contentFullyRead reports whether the current challenge's content region is scrolled to its end
@@ -189,6 +597,9 @@ func (m *ApprovalModel) showScrollConfirmButton() bool {
 	if m.NeedScrollUnlock != nil && m.NeedScrollUnlock.Get() {
 		return true
 	}
+	if m.measuredOverflow != nil && m.measuredOverflow.Get() {
+		return true
+	}
 	if m.Prompt.RequireScrollConfirm {
 		return true
 	}
@@ -209,7 +620,7 @@ func (m *ApprovalModel) requiresScrollUnlockForApprove() bool {
 		if m.layoutGen != m.challengeGen {
 			return true // fail-closed until current challenge layout has been measured & painted
 		}
-		return m.Scroll != nil && m.Scroll.MaxY() > 0.5
+		return (m.measuredOverflow != nil && m.measuredOverflow.Peek()) || (m.Scroll != nil && m.Scroll.MaxY() > 0.5)
 	}
 	return false
 }
@@ -227,6 +638,11 @@ func (m *ApprovalModel) MarkScrolledToBottom() {
 	if m.NeedScrollUnlock != nil {
 		m.NeedScrollUnlock.Set(false)
 	}
+}
+
+// NeedsPaintedFrame reports whether the active prompt is still waiting for a painted frame barrier.
+func (m *ApprovalModel) NeedsPaintedFrame() bool {
+	return m.Prompt.RequirePaintedBarrier && !m.paintedFrameReady
 }
 
 // MarkPaintedFrame satisfies the first-frame painted barrier before approval can arm.
@@ -259,6 +675,9 @@ func (m *ApprovalModel) MarkHiddenOrBlurred() {
 	if m.NeedScrollUnlock != nil {
 		m.NeedScrollUnlock.Set(m.Prompt.RequireScrollConfirm)
 	}
+	if m.measuredOverflow != nil {
+		m.measuredOverflow.Set(false)
+	}
 	if m.Scroll != nil {
 		m.Scroll.ScrollTo(0, 0)
 	}
@@ -268,6 +687,20 @@ func (m *ApprovalModel) MarkHiddenOrBlurred() {
 		m.ChallengeSeq.Set(m.challengeGen)
 	}
 	m.ResetGesture()
+}
+
+// NeedsRearmOnFocus reports whether a visible pending challenge lost its arming timestamp
+// (e.g., after window blur) and requires a fresh ArmDelay cycle when focus returns.
+func (m *ApprovalModel) NeedsRearmOnFocus() bool {
+	return m.ShownAt.IsZero() && m.Decided.Peek() == "pending" && !m.Expired()
+}
+
+// OnWindowFocus restarts a fresh ArmDelay timer when an active, visible, pending challenge
+// regains focus after being disarmed by blur. It never resets an already-running timer.
+func (m *ApprovalModel) OnWindowFocus(hasActive bool) {
+	if hasActive && m.NeedsRearmOnFocus() {
+		m.MarkShown()
+	}
 }
 
 // MarkShown records the monotonic timestamp when the approval window becomes visible to the user
@@ -295,6 +728,9 @@ func (m *ApprovalModel) Expired() bool {
 // ApproveArmed returns true only AFTER the window has been shown, painted, verified exposed,
 // scrolled to bottom (if long payload), the monotonic settle window has elapsed, and not expired.
 func (m *ApprovalModel) ApproveArmed() bool {
+	if m.PayloadTruncated {
+		return false
+	}
 	if m.Decided.Get() != "pending" || m.ShownAt.IsZero() || m.Expired() {
 		return false
 	}
@@ -404,8 +840,8 @@ var (
 	approvalCard = s.Of(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
-		s.Padding(s.Pad(18, 20)),
-		s.Gap(12),
+		s.Padding(s.Pad(16, 12)),
+		s.Gap(10),
 		s.Background(s.Hex("#0F1626")),
 		s.BorderWidth(2),
 		s.BorderColor(s.Hex("#F59E0B")),
@@ -421,6 +857,12 @@ var (
 		s.LineHeight(1.45),
 		s.TextColor(s.Hex("#B8C4D6")),
 	)
+	approvalError = s.Of(
+		s.FontSize(13),
+		s.FontWeight(s.Medium),
+		s.LineHeight(1.4),
+		s.TextColor(s.Hex("#FCA5A5")),
+	)
 	approvalBody = s.Of(
 		s.FontSize(16),
 		s.FontWeight(s.Medium),
@@ -429,7 +871,7 @@ var (
 	)
 	approvalRow = s.Of(
 		s.Width(s.Fill),
-		s.Gap(10),
+		s.Gap(6),
 		s.Align(s.Center),
 	)
 )
@@ -439,7 +881,9 @@ var (
 // approval requires a fresh armed primary-pointer press-and-release inside the button.
 func RenderApproval(m *ApprovalModel) {
 	m.viewMounted = true
-	ui.Current().SetTheme(ui.DarkTheme())
+	c := currentApprovalCopy()
+	ctx := ui.Current()
+	ctx.SetTheme(ui.DarkTheme())
 	ui.Column().Style(approvalCard).Children(func() {
 		// Variable-length content scrolls inside a bounded region so the Reject / Approve row below is
 		// always fully visible and clickable, whatever the metadata or payload length.
@@ -447,15 +891,40 @@ func RenderApproval(m *ApprovalModel) {
 			// Zero-gap outer wrapper so the 0×0 layout probe never adds a ghost vertical gap above the title.
 			ui.Column().Style(s.Width(s.Fill)).Children(func() {
 				probe := ui.Box().Style(s.Width(0), s.Height(0)).Draw(func(_ *ui.Painter, _ ui.Rect) {
-					m.markContentLaidOut()
+					firstLayout := m.markContentLaidOut()
+					needsPaint := m.NeedsPaintedFrame()
+					if (firstLayout || needsPaint) && ctx != nil {
+						gen := m.challengeGen
+						ctx.Post(func() {
+							if m.challengeGen != gen {
+								return
+							}
+							if firstLayout && m.layoutGen == gen {
+								m.syncMeasuredOverflow(nil, m.Scroll != nil && m.Scroll.MaxY() > 0.5)
+							}
+							if m.NeedsPaintedFrame() {
+								m.MarkPaintedFrame()
+							}
+						})
+					}
 				})
 				ui.Watch(m.ChallengeSeq.Get, func(_, _ uint64) { probe.Repaint() })
+				ui.Watch(func() bool {
+					return m.Scroll != nil && m.Scroll.MaxY() > 0.5
+				}, func(overflow, _ bool) {
+					if m.layoutGen == m.challengeGen {
+						m.syncMeasuredOverflow(ctx, overflow)
+					}
+				})
 				ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-					ui.Text(approvalHeaderTitle()).Style(approvalTitle)
+					ui.Text(c.title).Style(approvalTitle)
 					ui.Text(m.MetaText).Style(approvalMeta)
 					ui.Text(m.SummaryText).Style(approvalBody)
 					ui.Show(func() bool { return m.EchoText != nil && m.EchoText.Get() != "" }, func() {
-						ui.Text(func() string { return "Payload: " + m.EchoText.Get() }).Style(approvalMeta)
+						ui.Text(func() string { return c.echoLabel + ": " + m.EchoText.Get() }).Style(approvalMeta)
+					})
+					ui.Show(func() bool { return m.ErrorText != nil && m.ErrorText.Get() != "" }, func() {
+						ui.Text(m.ErrorText).Style(approvalError)
 					})
 				})
 			})
@@ -464,13 +933,16 @@ func RenderApproval(m *ApprovalModel) {
 			// Rendered in the fixed-height action row (never inside ScrollView) so the confirmation
 			// button cannot inflate or perpetuate the ScrollView's measured MaxY() across challenges.
 			ui.Show(func() bool { return m.showScrollConfirmButton() }, func() {
-				ui.Button("Confirm Full Payload Read").
-					Style(s.FontSize(12), s.Padding(s.Pad(6, 10))).
+				ui.Button(c.confirmScroll).
+					Style(s.FontSize(13), s.Padding(s.Pad(5, 7))).
 					OnClick(func() { m.MarkScrolledToBottom() })
 			})
 			ui.Spacer()
-			ui.Button("Reject").OnClick(func() { m.Reject() })
-			ui.PrimaryButton("Approve Action").
+			ui.Button(c.rejectBtn).
+				Style(s.FontSize(13), s.Padding(s.Pad(5, 8))).
+				OnClick(func() { m.Reject() })
+			ui.PrimaryButton(c.approveBtn).
+				Style(s.FontSize(13), s.Padding(s.Pad(5, 10))).
 				OnKey(func(k ui.KeyEvent) bool {
 					if k.Key == ui.KeyEnter || k.Key == ui.KeySpace {
 						m.ResetGesture()
@@ -565,6 +1037,238 @@ func main() {
 	runSingleApprovalUI(model, logger)
 }
 
+const (
+	decisionCallTimeout = 5 * time.Second
+	decisionRetryDelay  = 150 * time.Millisecond
+	expiryCallTimeout   = 3 * time.Second
+)
+
+type decisionSendFn func(ctx context.Context, payload ipc.ApprovalDecisionPayload) error
+
+func isTerminalApprovalError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "approval challenge invalid") ||
+		strings.Contains(msg, "approval challenge expired") ||
+		strings.Contains(msg, "approval challenge already consumed") ||
+		strings.Contains(msg, "unknown approval challenge") ||
+		strings.Contains(msg, "challenge expired") ||
+		strings.Contains(msg, "already consumed") ||
+		strings.Contains(msg, "invalid or expired")
+}
+
+func sanitizedDecisionErrorText(approved bool) string {
+	c := currentApprovalCopy()
+	if approved {
+		return c.deliverApproveFailed
+	}
+	return c.deliverRejectFailed
+}
+
+func sendDecisionWithRetry(parentCtx context.Context, timeout, retryDelay time.Duration, send decisionSendFn, payload ipc.ApprovalDecisionPayload) error {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	if timeout <= 0 {
+		timeout = decisionCallTimeout
+	}
+	if retryDelay <= 0 {
+		retryDelay = decisionRetryDelay
+	}
+	attempt := func() error {
+		callCtx, cancel := context.WithTimeout(parentCtx, timeout)
+		defer cancel()
+		return send(callCtx, payload)
+	}
+	err := attempt()
+	if err == nil || isTerminalApprovalError(err) {
+		return err
+	}
+	timer := time.NewTimer(retryDelay)
+	defer timer.Stop()
+	select {
+	case <-parentCtx.Done():
+		return err
+	case <-timer.C:
+	}
+	return attempt()
+}
+
+type persistentApprovalCoordinator struct {
+	mu                 sync.Mutex
+	activeChallenge    *ipc.ApprovalChallengePayload
+	sendingChallengeID string
+	model              *ApprovalModel
+	logger             *slog.Logger
+	send               decisionSendFn
+	runOnUI            func(func())
+	showWindow         func()
+	hideWindow         func()
+	callTimeout        time.Duration
+	retryDelay         time.Duration
+	expiryTimeout      time.Duration
+}
+
+func (c *persistentApprovalCoordinator) setActive(ch ipc.ApprovalChallengePayload) {
+	chCopy := ch
+	c.mu.Lock()
+	c.activeChallenge = &chCopy
+	c.sendingChallengeID = ""
+	c.mu.Unlock()
+}
+
+func (c *persistentApprovalCoordinator) clearIfMatches(cid string, epoch uint64) {
+	c.mu.Lock()
+	if c.activeChallenge != nil && c.activeChallenge.ChallengeID == cid && c.activeChallenge.Epoch == epoch {
+		c.activeChallenge = nil
+		if c.sendingChallengeID == cid {
+			c.sendingChallengeID = ""
+		}
+	}
+	c.mu.Unlock()
+}
+
+func (c *persistentApprovalCoordinator) hasActive() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.activeChallenge != nil
+}
+
+func (c *persistentApprovalCoordinator) matches(cid string, epoch uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.activeChallenge != nil && c.activeChallenge.ChallengeID == cid && c.activeChallenge.Epoch == epoch
+}
+
+func (c *persistentApprovalCoordinator) isSending() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.activeChallenge != nil && c.sendingChallengeID == c.activeChallenge.ChallengeID
+}
+
+func (c *persistentApprovalCoordinator) deliverDecision(parentCtx context.Context, ch ipc.ApprovalChallengePayload, approved bool) {
+	payload := ipc.ApprovalDecisionPayload{
+		ChallengeID:     ch.ChallengeID,
+		ChallengeNonce:  ch.ChallengeNonce,
+		Epoch:           ch.Epoch,
+		Approved:        approved,
+		SubmittedAtUnix: time.Now().UTC().UnixMilli(),
+	}
+	err := sendDecisionWithRetry(parentCtx, c.callTimeout, c.retryDelay, c.send, payload)
+	if err == nil || isTerminalApprovalError(err) {
+		if err != nil && c.logger != nil {
+			c.logger.Warn("approval challenge closed by broker", "challenge_id", ch.ChallengeID, "epoch", ch.Epoch, "err", err)
+		}
+		c.runOnUI(func() {
+			if c.matches(ch.ChallengeID, ch.Epoch) {
+				c.clearIfMatches(ch.ChallengeID, ch.Epoch)
+				if err != nil {
+					c.model.ResetGesture()
+					c.model.Decided.Set("expired")
+				} else {
+					c.model.SetError("")
+				}
+				c.hideWindow()
+			}
+		})
+		return
+	}
+	if c.logger != nil {
+		c.logger.Error("failed to submit approval decision", "challenge_id", ch.ChallengeID, "epoch", ch.Epoch, "approved", approved, "err", err)
+	}
+	c.runOnUI(func() {
+		c.mu.Lock()
+		match := c.activeChallenge != nil && c.activeChallenge.ChallengeID == ch.ChallengeID && c.activeChallenge.Epoch == ch.Epoch
+		if match && c.sendingChallengeID == ch.ChallengeID {
+			c.sendingChallengeID = ""
+		}
+		c.mu.Unlock()
+		if !match {
+			return
+		}
+		expired := c.model.Expired() || (ch.ExpiresAtUnix > 0 && !c.model.NowFn().Before(time.UnixMilli(ch.ExpiresAtUnix)))
+		if expired {
+			c.model.ResetGesture()
+			c.model.Decided.Set("expired")
+			go c.expireChallenge(parentCtx, ch.ChallengeID, ch.Epoch)
+			return
+		}
+		c.model.ReopenForRetry(sanitizedDecisionErrorText(approved))
+		if c.showWindow != nil {
+			c.showWindow()
+		}
+	})
+}
+
+func (c *persistentApprovalCoordinator) submitDecision(parentCtx context.Context, approved bool, async bool) {
+	c.mu.Lock()
+	if c.activeChallenge == nil || c.sendingChallengeID == c.activeChallenge.ChallengeID {
+		c.mu.Unlock()
+		return
+	}
+	ch := *c.activeChallenge
+	c.sendingChallengeID = ch.ChallengeID
+	c.mu.Unlock()
+
+	if c.logger != nil {
+		c.logger.Info("approval decision recorded", "approved", approved, "epoch", ch.Epoch)
+	}
+	if async {
+		go c.deliverDecision(parentCtx, ch, approved)
+	} else {
+		c.deliverDecision(parentCtx, ch, approved)
+	}
+}
+
+func (c *persistentApprovalCoordinator) expireChallenge(parentCtx context.Context, cid string, epoch uint64) {
+	c.mu.Lock()
+	if c.activeChallenge == nil || c.activeChallenge.ChallengeID != cid || c.activeChallenge.Epoch != epoch || c.sendingChallengeID == cid {
+		c.mu.Unlock()
+		return
+	}
+	expiredCh := *c.activeChallenge
+	c.sendingChallengeID = cid
+	c.mu.Unlock()
+
+	// Lock out approval immediately on UI thread while retaining activeChallenge until broker notification completes.
+	c.runOnUI(func() {
+		if c.matches(cid, epoch) {
+			c.model.Invalidate()
+		}
+	})
+
+	timeout := c.expiryTimeout
+	if timeout <= 0 {
+		timeout = expiryCallTimeout
+	}
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	callCtx, cancel := context.WithTimeout(parentCtx, timeout)
+	err := c.send(callCtx, ipc.ApprovalDecisionPayload{
+		ChallengeID:     expiredCh.ChallengeID,
+		ChallengeNonce:  expiredCh.ChallengeNonce,
+		Epoch:           expiredCh.Epoch,
+		Approved:        false,
+		SubmittedAtUnix: time.Now().UTC().UnixMilli(),
+	})
+	cancel()
+	if err != nil && !isTerminalApprovalError(err) && c.logger != nil {
+		c.logger.Error("failed to submit expired approval rejection", "challenge_id", expiredCh.ChallengeID, "epoch", expiredCh.Epoch, "reason", "expired", "err", err)
+	}
+
+	c.runOnUI(func() {
+		if c.matches(cid, epoch) {
+			c.clearIfMatches(cid, epoch)
+			c.model.ResetGesture()
+			c.model.Decided.Set("expired")
+			c.hideWindow()
+		}
+	})
+}
+
 func runPersistentApprovalUI(client *ipc.Client, logger *slog.Logger) {
 	// Keep the persistent hidden approval helper out of the macOS Dock and prevent
 	// startup activateIgnoringOtherApps focus stealing while idle (Audit P1-1).
@@ -578,14 +1282,13 @@ func runPersistentApprovalUI(client *ipc.Client, logger *slog.Logger) {
 	model.Invalidate()
 
 	var quitting atomic.Bool
-	var activeMu sync.Mutex
-	var activeChallenge *ipc.ApprovalChallengePayload
 
 	offBeforeQuit := mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
 		quitting.Store(true)
 	})
 	defer offBeforeQuit()
 
+	mygo.App.SetLanguages("en", "zh-Hans", "zh-Hant", "ja", "de", "ko", "es", "fr")
 	mygo.App.WhenReady(func() {
 		opts := ApprovalWindowOptions(model)
 		opts.Hidden = true
@@ -594,8 +1297,27 @@ func runPersistentApprovalUI(client *ipc.Client, logger *slog.Logger) {
 		if len(approvalAppIconPNG) > 0 {
 			_ = w.SetIcon(approvalAppIconPNG)
 		}
+		coord := &persistentApprovalCoordinator{
+			model:  model,
+			logger: logger,
+			send: func(ctx context.Context, payload ipc.ApprovalDecisionPayload) error {
+				return client.Call(ctx, ipc.MsgApprovalDecision, payload, nil)
+			},
+			runOnUI: w.Update,
+			showWindow: func() {
+				w.Show()
+				w.Focus()
+			},
+			hideWindow:    w.Hide,
+			callTimeout:   decisionCallTimeout,
+			retryDelay:    decisionRetryDelay,
+			expiryTimeout: expiryCallTimeout,
+		}
 		w.OnShow(func() {
 			model.MarkShown()
+		})
+		w.OnFocus(func() {
+			model.OnWindowFocus(coord.hasActive() && w.IsVisible())
 		})
 		w.OnBlur(func() {
 			model.MarkHiddenOrBlurred()
@@ -608,32 +1330,17 @@ func runPersistentApprovalUI(client *ipc.Client, logger *slog.Logger) {
 				return
 			}
 			e.PreventDefault()
-			model.Reject()
-			w.Hide()
-		})
-		model.OnDecision = func(approved bool) {
-			activeMu.Lock()
-			ch := activeChallenge
-			activeChallenge = nil
-			activeMu.Unlock()
-			w.Hide()
-			if ch == nil {
+			if coord.isSending() {
 				return
 			}
-			logger.Info("approval decision recorded", "approved", approved, "epoch", ch.Epoch)
-			go func(c ipc.ApprovalChallengePayload, ok bool) {
-				callCtx, callCancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer callCancel()
-				if err := client.Call(callCtx, ipc.MsgApprovalDecision, ipc.ApprovalDecisionPayload{
-					ChallengeID:     c.ChallengeID,
-					ChallengeNonce:  c.ChallengeNonce,
-					Epoch:           c.Epoch,
-					Approved:        ok,
-					SubmittedAtUnix: time.Now().UTC().UnixMilli(),
-				}, nil); err != nil {
-					logger.Error("failed to submit approval decision", "err", err)
-				}
-			}(*ch, approved)
+			if coord.hasActive() && model.Decided.Get() == "pending" {
+				model.Reject()
+			} else {
+				w.Hide()
+			}
+		})
+		model.OnDecision = func(approved bool) {
+			coord.submitDecision(context.Background(), approved, true)
 		}
 
 		go func() {
@@ -654,36 +1361,23 @@ func runPersistentApprovalUI(client *ipc.Client, logger *slog.Logger) {
 					// Codex P1-20: Never display an already-expired challenge; immediately reject fail-closed.
 					if !expiresAt.IsZero() && !time.Now().Before(expiresAt) {
 						go func(c ipc.ApprovalChallengePayload) {
-							callCtx, callCancel := context.WithTimeout(context.Background(), 3*time.Second)
+							callCtx, callCancel := context.WithTimeout(context.Background(), expiryCallTimeout)
 							defer callCancel()
-							_ = client.Call(callCtx, ipc.MsgApprovalDecision, ipc.ApprovalDecisionPayload{
+							if err := client.Call(callCtx, ipc.MsgApprovalDecision, ipc.ApprovalDecisionPayload{
 								ChallengeID:     c.ChallengeID,
 								ChallengeNonce:  c.ChallengeNonce,
 								Epoch:           c.Epoch,
 								Approved:        false,
 								SubmittedAtUnix: time.Now().UTC().UnixMilli(),
-							}, nil)
+							}, nil); err != nil && !isTerminalApprovalError(err) {
+								logger.Error("failed to reject already-expired challenge", "challenge_id", c.ChallengeID, "epoch", c.Epoch, "reason", "expired", "err", err)
+							}
 						}(chCopy)
 						continue
 					}
 					w.Update(func() {
-						activeMu.Lock()
-						activeChallenge = &chCopy
-						activeMu.Unlock()
-						model.LoadPrompt(ApprovalPrompt{
-							ChallengeID:          chCopy.ChallengeID,
-							ChallengeNonce:       chCopy.ChallengeNonce,
-							Epoch:                chCopy.Epoch,
-							Source:               chCopy.PrincipalID,
-							TargetApp:            chCopy.TargetAppID,
-							ActionSummary:        chCopy.Summary,
-							TypedEcho:            FormatTypedEcho(chCopy.TypedEcho, chCopy.SensitiveRedacted),
-							SensitiveRedacted:    chCopy.SensitiveRedacted,
-							RequireScrollConfirm: chCopy.RequireScrollConfirm,
-							RiskLabel:            chCopy.EffectiveRisk.String(),
-							ArmDelay:             350 * time.Millisecond,
-							ExpiresAt:            expiresAt,
-						})
+						coord.setActive(chCopy)
+						model.LoadPrompt(approvalPromptFromChallenge(chCopy, expiresAt))
 						// Force a real hidden -> shown transition so OnShow starts the arming timer
 						// strictly after the new prompt has been committed to the window (Codex P1-19).
 						if w.IsVisible() {
@@ -692,29 +1386,18 @@ func runPersistentApprovalUI(client *ipc.Client, logger *slog.Logger) {
 						w.Show()
 						w.Focus()
 					})
-					// Automatically hide expired challenge without granting approval.
+					// Automatically expire challenge and notify broker fail-closed before clearing.
 					if ttl := time.Until(expiresAt); ttl > 0 {
-						go func(cid string, wait time.Duration) {
+						go func(cid string, epoch uint64, wait time.Duration) {
 							timer := time.NewTimer(wait)
 							defer timer.Stop()
 							select {
 							case <-client.Done():
 								return
 							case <-timer.C:
-								w.Update(func() {
-									activeMu.Lock()
-									match := activeChallenge != nil && activeChallenge.ChallengeID == cid
-									if match {
-										activeChallenge = nil
-									}
-									activeMu.Unlock()
-									if match {
-										model.Invalidate()
-										w.Hide()
-									}
-								})
+								coord.expireChallenge(context.Background(), cid, epoch)
 							}
-						}(chCopy.ChallengeID, ttl+25*time.Millisecond)
+						}(chCopy.ChallengeID, chCopy.Epoch, ttl+25*time.Millisecond)
 					}
 				case <-client.Done():
 					quitting.Store(true)
@@ -736,6 +1419,7 @@ func runPersistentApprovalUI(client *ipc.Client, logger *slog.Logger) {
 }
 
 func runSingleApprovalUI(model *ApprovalModel, logger *slog.Logger) {
+	mygo.App.SetLanguages("en", "zh-Hans", "zh-Hant", "ja", "de", "ko", "es", "fr")
 	mygo.App.WhenReady(func() {
 		w := mygo.NewWindow(ApprovalWindowOptions(model))
 		w.SetContentProtection(true)
@@ -744,6 +1428,9 @@ func runSingleApprovalUI(model *ApprovalModel, logger *slog.Logger) {
 		}
 		w.OnShow(func() {
 			model.MarkShown()
+		})
+		w.OnFocus(func() {
+			model.OnWindowFocus(w.IsVisible())
 		})
 		w.OnBlur(func() {
 			model.MarkHiddenOrBlurred()
@@ -758,7 +1445,7 @@ func runSingleApprovalUI(model *ApprovalModel, logger *slog.Logger) {
 			logger.Info("approval decision recorded", "approved", approved)
 			w.Close()
 		}
-		model.MarkShown()
+		// MarkShown MUST fire strictly inside w.OnShow (AGENTS.md §3.5 / Codex P1 #6).
 	})
 	if err := mygo.App.Run(); err != nil {
 		logger.Error("dive-approval exited", "err", err)

@@ -238,3 +238,62 @@ func TestAuthenticatorBoundedReplayCacheExpiryAndConcurrency(t *testing.T) {
 		t.Fatalf("expected exactly 1 verification to pass under concurrent replay, got %d", okCount.Load())
 	}
 }
+
+func TestAuthenticatorCLIBridgeRoleUIDenyMatrix(t *testing.T) {
+	if MaxCLIBridgeImageBytes != 512*1024 {
+		t.Fatalf("expected MaxCLIBridgeImageBytes=524288, got %d", MaxCLIBridgeImageBytes)
+	}
+	auth := NewAuthenticator(30 * time.Second)
+	now := time.Now().UTC()
+
+	type roleCase struct {
+		id      string
+		role    domain.PrincipalRole
+		allowed bool
+	}
+	cases := []roleCase{
+		{id: "ui-cli", role: domain.RoleUI, allowed: true},
+		{id: "rt-cli", role: domain.RoleRuntime, allowed: false},
+		{id: "mcp-cli", role: domain.RoleMCP, allowed: false},
+		{id: "app-cli", role: domain.RoleApproval, allowed: false},
+		{id: "sup-cli", role: domain.RoleSupervisor, allowed: false},
+		{id: "lnch-cli", role: domain.RoleLauncher, allowed: false},
+	}
+
+	for i, tc := range cases {
+		peer := PeerIdentity{BinaryPath: "/bin/" + tc.id, PID: 1000 + i}
+		secret, err := auth.RegisterPrincipal(tc.id, tc.role, peer)
+		if err != nil {
+			t.Fatalf("register %s (%s): %v", tc.id, tc.role, err)
+		}
+		env, err := Sign(tc.id, secret, MsgCLIBridge, []byte(`{"action":"discover"}`), now)
+		if err != nil {
+			t.Fatalf("sign %s: %v", tc.id, err)
+		}
+		vp, err := auth.VerifyWithPeer(env, peer)
+		if tc.allowed {
+			if err != nil || vp.Role != domain.RoleUI {
+				t.Fatalf("expected RoleUI allowed for MsgCLIBridge, got vp=%+v err=%v", vp, err)
+			}
+		} else {
+			if !errors.Is(err, ErrForbiddenRole) {
+				t.Fatalf("role %s MUST be denied MsgCLIBridge with ErrForbiddenRole, got %v", tc.role, err)
+			}
+			// Denied role check must not mutate replay cache.
+			auth.mu.Lock()
+			rec := auth.principals[tc.id]
+			nonces := len(rec.nonces)
+			auth.mu.Unlock()
+			if nonces != 0 {
+				t.Fatalf("role %s denial polluted replay cache with %d nonces", tc.role, nonces)
+			}
+		}
+	}
+
+	// Unknown roles cannot even pass roleAllowsMessage directly.
+	for _, unknown := range []domain.PrincipalRole{"", "broker", "admin", "unknown"} {
+		if roleAllowsMessage(unknown, MsgCLIBridge) {
+			t.Fatalf("unknown role %q MUST NOT be allowed MsgCLIBridge", unknown)
+		}
+	}
+}

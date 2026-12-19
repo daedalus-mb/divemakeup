@@ -202,10 +202,12 @@ type SessionCore struct {
 	activeEngine    *tutor.TutorEngine
 	activePolicy    *config.SessionPolicy
 	activeSandboxID string
+	prevTargetRect  domain.Rect
 	liveDisplays    []tutor.OverlayGeometry
 	sessionSeq      atomic.Uint64
 	consentRev      atomic.Uint64
 	replayVisible   atomic.Bool
+	effectiveLang   atomic.Value // Stores concrete Language for AI Tutor response language (Issue #11).
 	closed          bool
 	closeWg         sync.WaitGroup
 
@@ -254,6 +256,7 @@ func (c *SessionCore) ReadLocalToken(slot config.SecretKey) ([]byte, error) {
 
 // DefaultProviderBuilder constructs the verified read-only provider (mock, qwen, gemini, openai, or custom).
 func DefaultProviderBuilder(policy config.SessionPolicy, secrets config.SecretReader, budget *control.SessionBudget) (realtime.Provider, error) {
+	langDirective := TutorLanguageDirective(policy.ResponseLanguage())
 	switch policy.Provider() {
 	case config.ProviderMock:
 		return mockprov.NewProvider(mockprov.Options{}), nil
@@ -262,36 +265,40 @@ func DefaultProviderBuilder(policy config.SessionPolicy, secrets config.SecretRe
 			return nil, config.ErrSecretStoreUnsupported
 		}
 		return qwen.NewProvider(qwen.Options{
-			Secrets: secrets,
-			Budget:  budget,
+			Secrets:           secrets,
+			Budget:            budget,
+			LanguageDirective: langDirective,
 		})
 	case config.ProviderGemini:
 		if secrets == nil {
 			return nil, config.ErrSecretStoreUnsupported
 		}
 		return gemini.NewProvider(gemini.Options{
-			Secrets: secrets,
-			Budget:  budget,
+			Secrets:           secrets,
+			Budget:            budget,
+			LanguageDirective: langDirective,
 		})
 	case config.ProviderOpenAI:
 		if secrets == nil {
 			return nil, config.ErrSecretStoreUnsupported
 		}
 		return openaiprov.NewProvider(openaiprov.Options{
-			Secrets: secrets,
-			Budget:  budget,
+			Secrets:           secrets,
+			Budget:            budget,
+			LanguageDirective: langDirective,
 		})
 	case config.ProviderDoubao:
 		if secrets == nil {
 			return nil, config.ErrSecretStoreUnsupported
 		}
 		return doubaoprov.NewProvider(doubaoprov.Options{
-			Secrets: secrets,
-			Budget:  budget,
+			Secrets:           secrets,
+			Budget:            budget,
+			LanguageDirective: langDirective,
 		})
 	case config.ProviderCustom:
 		if secrets == nil {
-			if policy.CustomAPIKeyOptional() {
+			if policy.CustomAPIKeyOptional() || config.IsKeylessLocalEndpoint(policy.Endpoint(), policy.AllowLANPlaintextHTTP()) {
 				secrets = config.NewMemorySecretStore()
 			} else {
 				return nil, config.ErrSecretStoreUnsupported
@@ -304,8 +311,9 @@ func DefaultProviderBuilder(policy config.SessionPolicy, secrets config.SecretRe
 		if spCfg.CanTranscribeAudio() {
 			sttHost := normalizedHostFromURL(spCfg.STTBaseURL)
 			if c, err := speech.NewSTTClient(speech.STTConfig{
-				BaseURL: spCfg.STTBaseURL,
-				Model:   spCfg.STTModel,
+				BaseURL:               spCfg.STTBaseURL,
+				AllowLANPlaintextHTTP: policy.AllowLANPlaintextHTTP(),
+				Model:                 spCfg.STTModel,
 				APIKeyFunc: func() ([]byte, error) {
 					if config.IsLoopbackEndpoint(spCfg.STTBaseURL) {
 						return resolveLoopbackToken(localCfg, spCfg.STTBaseURL, secrets)
@@ -329,10 +337,11 @@ func DefaultProviderBuilder(policy config.SessionPolicy, secrets config.SecretRe
 		if spCfg.TTSEnabled && spCfg.EffectiveTTSProvider() != config.SpeechTTSNone && strings.TrimSpace(spCfg.TTSBaseURL) != "" {
 			ttsHost := normalizedHostFromURL(spCfg.TTSBaseURL)
 			if c, err := speech.NewTTSClient(speech.TTSConfig{
-				BaseURL: spCfg.TTSBaseURL,
-				Model:   spCfg.TTSModel,
-				Voice:   spCfg.TTSVoice,
-				Speed:   spCfg.TTSSpeed,
+				BaseURL:               spCfg.TTSBaseURL,
+				AllowLANPlaintextHTTP: policy.AllowLANPlaintextHTTP(),
+				Model:                 spCfg.TTSModel,
+				Voice:                 spCfg.TTSVoice,
+				Speed:                 spCfg.TTSSpeed,
 				APIKeyFunc: func() ([]byte, error) {
 					if config.IsLoopbackEndpoint(spCfg.TTSBaseURL) {
 						return resolveLoopbackToken(localCfg, spCfg.TTSBaseURL, secrets)
@@ -358,6 +367,7 @@ func DefaultProviderBuilder(policy config.SessionPolicy, secrets config.SecretRe
 		return customprov.NewProvider(customprov.Options{
 			Secrets:               secrets,
 			Budget:                budget,
+			LanguageDirective:     langDirective,
 			DisableThinking:       policy.DisableThinking(),
 			ReasoningEffort:       policy.ReasoningEffort(),
 			LocalLLM:              localCfg,
@@ -542,7 +552,7 @@ func (c *SessionCore) ActiveDecisionRouter() *decision.Router {
 }
 
 func (c *SessionCore) rebuildDecisionRouterLocked() {
-	router, err := BuildDecisionRouterWithLocal(c.cfg.Decision, c.cfg.LocalLLM, c.secrets)
+	router, err := BuildDecisionRouterWithPolicy(c.cfg.Decision, c.cfg.LocalLLM, c.secrets, c.cfg.Privacy.AllowLANPlaintextHTTP)
 	if err != nil {
 		c.logger.Warn("decision router fell back to L0 local heuristics", "err", err)
 		c.decisionRouter = decision.NewRouter(decision.RouterOptions{
@@ -563,6 +573,12 @@ func BuildDecisionRouter(cfg config.DecisionConfig, secrets config.SecretReader)
 // user's configured LocalLLMConfig so custom loopback ports (e.g. custom oMLX ports; Issue #9)
 // resolve their isolated Keychain local token slot accurately.
 func BuildDecisionRouterWithLocal(cfg config.DecisionConfig, localCfg config.LocalLLMConfig, secrets config.SecretReader) (*decision.Router, error) {
+	return BuildDecisionRouterWithPolicy(cfg, localCfg, secrets, false)
+}
+
+// BuildDecisionRouterWithPolicy constructs a live L0/L1 tiered decision.Router while threading
+// local loopback settings and the explicit Privacy.AllowLANPlaintextHTTP policy.
+func BuildDecisionRouterWithPolicy(cfg config.DecisionConfig, localCfg config.LocalLLMConfig, secrets config.SecretReader, allowLANPlaintext bool) (*decision.Router, error) {
 	strat := decision.StrategyLocalFirst
 	switch cfg.EffectiveStrategy() {
 	case config.DecisionStrategyHybrid:
@@ -625,7 +641,7 @@ func BuildDecisionRouterWithLocal(cfg config.DecisionConfig, localCfg config.Loc
 		return decision.NewRouter(opts), nil
 
 	case config.DecisionBackendStructured:
-		ep, err := config.VerifyCustomHTTPEndpoint(cfg.StructuredURL)
+		ep, err := config.VerifyCustomHTTPEndpointWithPolicy(cfg.StructuredURL, allowLANPlaintext)
 		if err != nil {
 			return nil, err
 		}
@@ -655,7 +671,7 @@ func BuildDecisionRouterWithLocal(cfg config.DecisionConfig, localCfg config.Loc
 		return decision.NewRouter(opts), nil
 
 	case config.DecisionBackendOpenAI:
-		ep, err := config.VerifyCustomHTTPEndpoint(cfg.OpenAIURL)
+		ep, err := config.VerifyCustomHTTPEndpointWithPolicy(cfg.OpenAIURL, allowLANPlaintext)
 		if err != nil {
 			return nil, err
 		}
@@ -683,7 +699,7 @@ func BuildDecisionRouterWithLocal(cfg config.DecisionConfig, localCfg config.Loc
 		return decision.NewRouter(opts), nil
 
 	case config.DecisionBackendJev:
-		ep, err := config.VerifyCustomHTTPEndpoint(cfg.JevURL)
+		ep, err := config.VerifyCustomHTTPEndpointWithPolicy(cfg.JevURL, allowLANPlaintext)
 		if err != nil {
 			return nil, err
 		}
@@ -760,11 +776,38 @@ func (c *SessionCore) ApplyEphemeralConfig(cfg config.Config) error {
 	return nil
 }
 
+// SetEffectiveLanguage records the resolved concrete UI language so new live sessions
+// default their AI Tutor response language to match the user's interface (Issue #11).
+func (c *SessionCore) SetEffectiveLanguage(lang Language) {
+	if c == nil {
+		return
+	}
+	norm := config.NormalizeLanguageCode(string(lang))
+	if norm == "" || norm == "system" {
+		return
+	}
+	c.effectiveLang.Store(Language(norm))
+}
+
+// EffectiveLanguage returns the currently tracked concrete UI language (or "" if unset).
+func (c *SessionCore) EffectiveLanguage() Language {
+	if c == nil {
+		return ""
+	}
+	if v, ok := c.effectiveLang.Load().(Language); ok {
+		return v
+	}
+	return ""
+}
+
 // SaveLanguage persists only UI.Language cleanly without disrupting or reauthorizing active sessions (Audit P1-10).
 func (c *SessionCore) SaveLanguage(lang string) error {
 	cleanLang := config.NormalizeLanguageCode(lang)
 	if cleanLang == "" {
 		cleanLang = "system"
+	}
+	if cleanLang != "system" {
+		c.effectiveLang.Store(Language(cleanLang))
 	}
 	c.opMu.Lock()
 	if c.closed {
@@ -811,6 +854,301 @@ func (c *SessionCore) SaveTheme(theme string) error {
 	c.cfg = next
 	c.opMu.Unlock()
 	return nil
+}
+
+// SaveUIPatch validates and persists non-sensitive UI preferences (LiveBar collapse/anchor,
+// EarconsEnabled, CustomInstructions, ShowInMode) cleanly under opMu without disrupting or
+// reauthorizing active sessions.
+func (c *SessionCore) SaveUIPatch(mutate func(ui *config.UIConfig)) error {
+	if mutate == nil {
+		return nil
+	}
+	c.opMu.Lock()
+	if c.closed {
+		c.opMu.Unlock()
+		return errors.New("session: core closed")
+	}
+	next := c.cfg.Clone()
+	mutate(&next.UI)
+	if err := next.Validate(); err != nil {
+		c.opMu.Unlock()
+		return err
+	}
+	if c.cfgStore != nil {
+		if err := c.cfgStore.Save(next); err != nil {
+			c.opMu.Unlock()
+			return err
+		}
+	}
+	c.cfg = next
+	c.opMu.Unlock()
+	return nil
+}
+
+// applySecretsAtomic validates and commits multi-slot secret updates/deletes with pre-commit
+// snapshot rollback when SessionCore has no config.Store (in-memory/test configuration).
+func applySecretsAtomic(
+	secrets config.SecretStore,
+	secretUpdates map[config.SecretKey][]byte,
+	secretDeletes []config.SecretKey,
+) error {
+	if len(secretUpdates) == 0 && len(secretDeletes) == 0 {
+		return nil
+	}
+	if secrets == nil {
+		return fmt.Errorf("%w: secret store is required for credential changes", config.ErrInvalidConfig)
+	}
+	updateKeys := make([]config.SecretKey, 0, len(secretUpdates))
+	updateSet := make(map[config.SecretKey]struct{}, len(secretUpdates))
+	for k, v := range secretUpdates {
+		if err := config.ValidateSecretKey(k); err != nil {
+			return fmt.Errorf("config: invalid secret update slot: %w", err)
+		}
+		if len(v) > config.MaxSecretSize {
+			return fmt.Errorf("config: secret update slot %s: %w", k, config.ErrSecretTooLarge)
+		}
+		updateKeys = append(updateKeys, k)
+		updateSet[k] = struct{}{}
+	}
+	slices.Sort(updateKeys)
+
+	deleteSet := make(map[config.SecretKey]struct{}, len(secretDeletes))
+	deleteKeys := make([]config.SecretKey, 0, len(secretDeletes))
+	for _, k := range secretDeletes {
+		if err := config.ValidateSecretKey(k); err != nil {
+			return fmt.Errorf("config: invalid secret delete slot: %w", err)
+		}
+		if _, conflict := updateSet[k]; conflict {
+			return fmt.Errorf("%w: secret slot %s appears in both updates and deletes", config.ErrInvalidConfig, k)
+		}
+		if _, dup := deleteSet[k]; dup {
+			continue
+		}
+		deleteSet[k] = struct{}{}
+		deleteKeys = append(deleteKeys, k)
+	}
+	slices.Sort(deleteKeys)
+
+	type secretSnap struct {
+		key     config.SecretKey
+		existed bool
+		value   []byte
+	}
+	allKeys := make([]config.SecretKey, 0, len(updateKeys)+len(deleteKeys))
+	allKeys = append(allKeys, updateKeys...)
+	allKeys = append(allKeys, deleteKeys...)
+	slices.Sort(allKeys)
+
+	snapshots := make(map[config.SecretKey]secretSnap, len(allKeys))
+	defer func() {
+		for k, snap := range snapshots {
+			config.ZeroBytes(snap.value)
+			snap.value = nil
+			snapshots[k] = snap
+		}
+	}()
+	for _, k := range allKeys {
+		raw, err := secrets.Get(k)
+		if err == nil {
+			cp := bytes.Clone(raw)
+			config.ZeroBytes(raw)
+			snapshots[k] = secretSnap{key: k, existed: true, value: cp}
+			continue
+		}
+		if config.IsSecretMissing(err) {
+			snapshots[k] = secretSnap{key: k, existed: false}
+			continue
+		}
+		return fmt.Errorf("config: snapshot secret slot %s failed: %w", k, err)
+	}
+
+	mutated := make([]secretSnap, 0, len(allKeys))
+	rollback := func() {
+		for i := len(mutated) - 1; i >= 0; i-- {
+			snap := mutated[i]
+			if snap.existed {
+				_ = secrets.Set(snap.key, bytes.Clone(snap.value))
+			} else {
+				_ = secrets.Delete(snap.key)
+			}
+		}
+	}
+	for _, k := range updateKeys {
+		if err := secrets.Set(k, bytes.Clone(secretUpdates[k])); err != nil {
+			rollback()
+			return err
+		}
+		mutated = append(mutated, snapshots[k])
+	}
+	for _, k := range deleteKeys {
+		if err := secrets.Delete(k); err != nil && !config.IsSecretMissing(err) {
+			rollback()
+			return err
+		}
+		mutated = append(mutated, snapshots[k])
+	}
+	return nil
+}
+
+// CommitPlatformBundle atomically validates and commits a platform config patch together with
+// multi-slot secret updates/deletes via config.TransactionalApplyPlatformBundle under the
+// serialized lifecycle gate. On any failure, existing config and credentials remain intact.
+func (c *SessionCore) CommitPlatformBundle(
+	nextCfg config.Config,
+	secretUpdates map[config.SecretKey][]byte,
+	secretDeletes []config.SecretKey,
+) (bool, []string, error) {
+	return c.commitPlatformBundleInternal(nil, nextCfg, false, secretUpdates, secretDeletes)
+}
+
+// CommitPlatformBundleFromLatest acquires the serialized lifecycle gate, clones the latest
+// SessionCore config (preserving concurrent updates such as AI consent revocations), applies
+// mutate, validates, persists atomically together with secretUpdates/secretDeletes, and
+// reconciles runtime preferences, audio route, and any active session.
+// mutate must be a pure config transform and must not call back into SessionCore.
+func (c *SessionCore) CommitPlatformBundleFromLatest(
+	mutate func(latest config.Config) (config.Config, error),
+	secretUpdates map[config.SecretKey][]byte,
+	secretDeletes []config.SecretKey,
+) (needReauth bool, err error) {
+	reauth, _, err := c.commitPlatformBundleInternal(mutate, config.Config{}, true, secretUpdates, secretDeletes)
+	return reauth, err
+}
+
+func (c *SessionCore) commitPlatformBundleInternal(
+	mutate func(latest config.Config) (config.Config, error),
+	providedCfg config.Config,
+	useMutate bool,
+	secretUpdates map[config.SecretKey][]byte,
+	secretDeletes []config.SecretKey,
+) (bool, []string, error) {
+	var clean config.Config
+	if !useMutate {
+		clean = providedCfg.Clone()
+		if err := clean.Validate(); err != nil {
+			return false, nil, err
+		}
+	}
+
+	c.opMu.Lock()
+	if c.closed {
+		c.opMu.Unlock()
+		return false, nil, errors.New("session: core closed")
+	}
+	if c.transitioning {
+		c.opMu.Unlock()
+		return false, nil, ErrReauthInProgress
+	}
+	c.transitioning = true
+	locked := true
+	defer func() {
+		if locked {
+			c.transitioning = false
+			c.opMu.Unlock()
+			return
+		}
+		c.opMu.Lock()
+		c.transitioning = false
+		c.opMu.Unlock()
+	}()
+
+	if useMutate {
+		latest := c.cfg.Clone()
+		var err error
+		nextCfg := latest
+		if mutate != nil {
+			nextCfg, err = mutate(latest)
+			if err != nil {
+				return false, nil, err
+			}
+		}
+		clean = nextCfg.Clone()
+		if err := clean.Validate(); err != nil {
+			return false, nil, err
+		}
+	}
+	if c.cfg.UI.OnboardingCompleted {
+		clean.UI.OnboardingCompleted = true
+	}
+
+	// Keep opMu held through persistence so concurrent RevokeAllThirdPartyAIConsents / SaveUIPatch
+	// / Close cannot interleave and have their disk updates clobbered by a stale snapshot.
+	if c.cfgStore != nil {
+		if err := config.TransactionalApplyPlatformBundle(c.cfgStore, c.secrets, clean, secretUpdates, secretDeletes); err != nil {
+			return false, nil, err
+		}
+	} else if err := applySecretsAtomic(c.secrets, secretUpdates, secretDeletes); err != nil {
+		return false, nil, err
+	}
+	c.InvalidateSecretCache()
+
+	if c.closed {
+		return false, nil, errors.New("session: core closed")
+	}
+
+	oldRoute := c.cfg.Audio.OutputRoute
+	c.cfg = clean
+	c.rebuildDecisionRouterLocked()
+	var oldEngine *tutor.TutorEngine
+	var staleSandboxEngine *tutor.TutorEngine
+	var reauthTriggered bool
+	var diffs []string
+	if c.activePolicy != nil && c.activeSandboxID == "" {
+		pinned := ""
+		if len(clean.Share.AuthorizedDisplayIDs) == 1 {
+			pinned = clean.Share.AuthorizedDisplayIDs[0]
+		} else if len(c.activePolicy.AuthorizedDisplayIDs()) > 0 {
+			pinned = c.activePolicy.AuthorizedDisplayIDs()[0]
+		}
+		candPol, polErr := config.BuildSessionPolicy(config.SessionPolicyInput{
+			Config:          clean,
+			SessionID:       c.activePolicy.SessionID(),
+			Epoch:           c.activePolicy.Epoch(),
+			PinnedDisplayID: pinned,
+			MicAllowed:      c.activePolicy.MicAllowed(),
+		})
+		if polErr != nil {
+			reauthTriggered = true
+			diffs = []string{"policy_invalidated"}
+		} else {
+			reauthTriggered, diffs = c.activePolicy.RequiresReauthorization(candPol)
+		}
+		if reauthTriggered {
+			oldEngine = c.activeEngine
+			c.activeEngine = nil
+			c.activePolicy = nil
+			c.prevTargetRect = domain.Rect{}
+		}
+	} else if c.activePolicy != nil && c.activeSandboxID != "" && clean.Provider.Active != config.ProviderMock {
+		staleSandboxEngine = c.activeEngine
+		c.activeEngine = nil
+		c.activePolicy = nil
+		c.activeSandboxID = ""
+		c.prevTargetRect = domain.Rect{}
+	}
+	gate := c.echoGate
+	c.opMu.Unlock()
+	locked = false
+
+	c.applyRuntimePreferences(clean)
+	if oldRoute != clean.Audio.OutputRoute && gate != nil {
+		gate.SetRoute(toMediaRoute(clean.Audio.OutputRoute), c.epochs.Current())
+	}
+	if staleSandboxEngine != nil {
+		c.overlays.SetSharingActive(false)
+		c.overlays.NotifySessionStopped()
+		c.closeEngineAsync(staleSandboxEngine)
+		c.notifyPhase(control.SessionPhaseStopped, c.epochs.Current())
+	}
+	if reauthTriggered {
+		c.teardownEngineForReauth(oldEngine, "platform bundle updated: "+strings.Join(diffs, ","))
+		if clean.Share.DefaultShareMode == domain.ShareDisabled {
+			c.emitIssue(control.NewIssue(control.IssueNoAuthorizedDisplay))
+		} else {
+			c.emitIssue(control.NewIssue(control.IssueReauthorizationRequired))
+		}
+	}
+	return reauthTriggered, diffs, nil
 }
 
 // GrantThirdPartyAIConsents records explicit user data-sharing consent for the specified remote
@@ -1203,12 +1541,12 @@ func (c *SessionCore) testProviderConnection(ctx context.Context, cfg config.Con
 				config.FallbackSecretKeyForCustomPrimary(clean.Provider),
 			); err == nil {
 				keyBytes = k
-			} else if !config.IsSecretMissing(err) {
+			} else if !config.IsSecretMissing(err) && !config.IsKeylessLocalEndpoint(clean.Provider.CustomBaseURL, clean.Privacy.AllowLANPlaintextHTTP) {
 				return 0, err
 			}
 		}
 		defer config.ZeroBytes(keyBytes)
-		return customprov.ProbeConnection(probeCtx, clean.Provider.EffectiveCustomProtocol(), clean.Provider.CustomBaseURL, clean.Provider.CustomModel, keyBytes)
+		return customprov.ProbeConnectionWithPolicy(probeCtx, clean.Provider.EffectiveCustomProtocol(), clean.Provider.CustomBaseURL, clean.Provider.CustomModel, keyBytes, clean.Privacy.AllowLANPlaintextHTTP)
 	}
 
 	if c.secrets == nil && len(pr.overlay) == 0 {
@@ -1279,7 +1617,7 @@ func (c *SessionCore) testDecisionConnection(ctx context.Context, cfg config.Con
 	probeCfg := clean.Decision
 	// Force Hybrid during explicit connectivity probe so L1/L2 backend is actually exercised!
 	probeCfg.Strategy = config.DecisionStrategyHybrid
-	router, err := BuildDecisionRouterWithLocal(probeCfg, clean.LocalLLM, reader)
+	router, err := BuildDecisionRouterWithPolicy(probeCfg, clean.LocalLLM, reader, clean.Privacy.AllowLANPlaintextHTTP)
 	if err != nil {
 		return 0, err
 	}
@@ -1328,7 +1666,9 @@ func (c *SessionCore) TestRoleEndpointConnection(
 	excludeDedicated bool,
 ) (time.Duration, error) {
 	defer config.ZeroBytes(draftKey)
-	cleanURL, err := config.VerifyCustomHTTPEndpoint(baseURL)
+	curCfg := c.Config()
+	allowLAN := curCfg.Privacy.AllowLANPlaintextHTTP
+	cleanURL, err := config.VerifyCustomHTTPEndpointWithPolicy(baseURL, allowLAN)
 	if err != nil {
 		return 0, err
 	}
@@ -1346,7 +1686,7 @@ func (c *SessionCore) TestRoleEndpointConnection(
 	var rawKey []byte
 	if config.IsLoopbackEndpoint(cleanURL) {
 		// Strict loopback isolation: NEVER send cloud drafts or cloud keychain secrets to loopback.
-		localCfg := c.Config().LocalLLM
+		localCfg := curCfg.LocalLLM
 		if localTok, lErr := resolveLoopbackToken(localCfg, cleanURL, pr); lErr == nil {
 			rawKey = localTok
 		} else {
@@ -1369,7 +1709,7 @@ func (c *SessionCore) TestRoleEndpointConnection(
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return customprov.ProbeConnection(probeCtx, protocol, cleanURL, "", rawKey)
+	return customprov.ProbeConnectionWithPolicy(probeCtx, protocol, cleanURL, "", rawKey, allowLAN)
 }
 
 func (c *SessionCore) testPlannerConnection(ctx context.Context, cfg config.Config, draftSlot config.SecretKey, draftKey []byte, excludeDedicated bool) (time.Duration, error) {
@@ -1412,7 +1752,7 @@ func (c *SessionCore) testPlannerConnection(ctx context.Context, cfg config.Conf
 	}
 	defer config.ZeroBytes(keyBytes)
 
-	return customprov.ProbeConnection(ctx, clean.Planner.EffectiveProtocol(), clean.Planner.BaseURL, clean.Planner.Model, keyBytes)
+	return customprov.ProbeConnectionWithPolicy(ctx, clean.Planner.EffectiveProtocol(), clean.Planner.BaseURL, clean.Planner.Model, keyBytes, clean.Privacy.AllowLANPlaintextHTTP)
 }
 
 func loopbackLocalSlotMatches(localCfg config.LocalLLMConfig, rawURL string, key config.SecretKey) bool {
@@ -1520,12 +1860,66 @@ func (c *SessionCore) SaveConfig(newCfg config.Config) (reauthTriggered bool, di
 		return false, nil, ErrReauthInProgress
 	}
 	c.transitioning = true
+	return c.commitConfigWhileTransitioning(clean)
+}
+
+// SaveConfigPatch clones the latest SessionCore config under opMu, applies mutate, validates,
+// persists, and runs full SaveConfig session reconciliation atomically without stale-snapshot races.
+// mutate must be a pure config transform and must not call back into SessionCore.
+func (c *SessionCore) SaveConfigPatch(mutate func(*config.Config)) (needReauth bool, err error) {
+	c.opMu.Lock()
+	if c.closed {
+		c.opMu.Unlock()
+		return false, errors.New("session: core closed")
+	}
+	if c.transitioning {
+		c.opMu.Unlock()
+		return false, ErrReauthInProgress
+	}
+	c.transitioning = true
+	next := c.cfg.Clone()
+	if mutate != nil {
+		mutate(&next)
+	}
+	if err := next.Validate(); err != nil {
+		c.transitioning = false
+		c.opMu.Unlock()
+		c.emitIssue(control.ClassifyError(err))
+		return false, err
+	}
+	reauth, _, err := c.commitConfigWhileTransitioning(next)
+	return reauth, err
+}
+
+// commitConfigWhileTransitioning MUST be called with c.opMu held and c.transitioning == true.
+// It always releases c.opMu and resets c.transitioning = false before returning.
+func (c *SessionCore) commitConfigWhileTransitioning(clean config.Config) (reauthTriggered bool, diffs []string, err error) {
+	locked := true
+	holdingTransition := true
+	defer func() {
+		if !holdingTransition {
+			return
+		}
+		if locked {
+			c.transitioning = false
+			holdingTransition = false
+			c.opMu.Unlock()
+			return
+		}
+		c.opMu.Lock()
+		c.transitioning = false
+		holdingTransition = false
+		c.opMu.Unlock()
+	}()
+
 	// Never let a stale Settings snapshot silently regress OnboardingCompleted back to false (Pi P2-9).
 	if c.cfg.UI.OnboardingCompleted {
 		clean.UI.OnboardingCompleted = true
 	}
 	if c.cfgStore != nil {
 		if err := c.cfgStore.Save(clean); err != nil {
+			locked = false
+			holdingTransition = false
 			c.transitioning = false
 			c.opMu.Unlock()
 			c.emitIssue(control.ClassifyError(err))
@@ -1573,19 +1967,12 @@ func (c *SessionCore) SaveConfig(newCfg config.Config) (reauthTriggered bool, di
 		c.activePolicy = nil
 		c.activeSandboxID = ""
 	}
+	gate := c.echoGate
 	c.opMu.Unlock()
-
-	defer func() {
-		c.opMu.Lock()
-		c.transitioning = false
-		c.opMu.Unlock()
-	}()
+	locked = false
 
 	c.applyRuntimePreferences(clean)
-	if oldRoute != clean.Audio.OutputRoute {
-		c.opMu.Lock()
-		gate := c.echoGate
-		c.opMu.Unlock()
+	if oldRoute != clean.Audio.OutputRoute && gate != nil {
 		gate.SetRoute(toMediaRoute(clean.Audio.OutputRoute), c.epochs.Current())
 	}
 
@@ -1769,6 +2156,7 @@ func (c *SessionCore) StartSandboxSession(ctx context.Context, sandboxID string)
 	c.activeEngine = eng
 	c.activePolicy = &pol
 	c.activeSandboxID = spec.ID
+	c.prevTargetRect = domain.Rect{}
 	c.echoGate.Reset(ep)
 	c.resetHandsFreeBuffers(ep)
 	c.opMu.Unlock()
@@ -1810,7 +2198,11 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 	prev := c.activeEngine
 	c.opMu.Unlock()
 
+	holdingTransition := true
 	defer func() {
+		if !holdingTransition {
+			return
+		}
 		c.opMu.Lock()
 		c.transitioning = false
 		c.opMu.Unlock()
@@ -1829,7 +2221,7 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 
 	var secretReader config.SecretReader
 	if sk := cfg.Provider.ActiveSecretKey(); sk != "" {
-		keyOptional := cfg.Provider.Active == config.ProviderCustom && config.IsLoopbackEndpoint(cfg.Provider.CustomBaseURL)
+		keyOptional := cfg.Provider.Active == config.ProviderCustom && config.IsKeylessLocalEndpoint(cfg.Provider.CustomBaseURL, cfg.Privacy.AllowLANPlaintextHTTP)
 		if c.secrets == nil {
 			if keyOptional {
 				secretReader = config.NewMemorySecretStore()
@@ -1886,12 +2278,13 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 
 	// Build candidate policy first and run mandatory ExclusionHealth verification BEFORE tearing down prev.
 	probePol, err := config.BuildSessionPolicy(config.SessionPolicyInput{
-		Config:          cfg,
-		SessionID:       "verify-probe",
-		Epoch:           c.epochs.Current(),
-		PinnedDisplayID: pinnedID,
-		MicAllowed:      micAllowed,
-		CreatedAt:       c.nowFn(),
+		Config:           cfg,
+		SessionID:        "verify-probe",
+		Epoch:            c.epochs.Current(),
+		PinnedDisplayID:  pinnedID,
+		MicAllowed:       micAllowed,
+		ResponseLanguage: string(c.EffectiveLanguage()),
+		CreatedAt:        c.nowFn(),
 	})
 	if err != nil {
 		c.emitIssue(control.ClassifyError(err))
@@ -1924,12 +2317,13 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 	c.overlays.ClearAll(ep)
 	sid := fmt.Sprintf("live-%s-%d", cfg.Provider.Active, seq)
 	pol, err := config.BuildSessionPolicy(config.SessionPolicyInput{
-		Config:          cfg,
-		SessionID:       sid,
-		Epoch:           ep,
-		PinnedDisplayID: pinnedID,
-		MicAllowed:      micAllowed,
-		CreatedAt:       c.nowFn(),
+		Config:           cfg,
+		SessionID:        sid,
+		Epoch:            ep,
+		PinnedDisplayID:  pinnedID,
+		MicAllowed:       micAllowed,
+		ResponseLanguage: string(c.EffectiveLanguage()),
+		CreatedAt:        c.nowFn(),
 	})
 	if err != nil {
 		c.emitIssue(control.ClassifyError(err))
@@ -1997,6 +2391,7 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 	c.activeEngine = eng
 	c.activePolicy = &pol
 	c.activeSandboxID = ""
+	c.prevTargetRect = domain.Rect{}
 	c.privacyPaused.Store(false)
 	c.lastActivityNano.Store(c.nowFn().UnixNano())
 	gateCfg := media.DefaultEchoGateConfig()
@@ -2034,30 +2429,47 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 	c.turnJudge = activeJudge
 	c.hfMu.Unlock()
 	c.resetHandsFreeBuffers(ep)
+	// Keep c.transitioning = true (holdingTransition = true) until idle watcher, automatic
+	// Hands-Free startup, sharing-border activation, and phase notification complete (Shard B P1-2).
 	c.opMu.Unlock()
 
 	// Schedule automatic background idle power watcher (Tier 1 sleep + Tier 2 hard disconnect; Codex P1).
 	c.startIdlePowerWatcher(pol.SessionID())
 
 	// Production continuous Hands-Free streaming when opted in and mic supports streaming (Codex P1).
+	var hfErr error
 	if pol.HandsFreeAllowed() && c.mic != nil {
-		if streamMic, ok := c.mic.(HandsFreeStreamHandle); ok {
-			if ch, sErr := streamMic.StartHandsFreeStream(pol.SessionID(), ep); sErr == nil {
-				if _, cErr := c.StartHandsFreeConsumer(context.Background(), ch); cErr != nil {
-					c.mic.Abort()
-				}
+		if _, ok := c.mic.(HandsFreeStreamHandle); ok {
+			if hfErr = c.startHandsFreeInternal(true); hfErr != nil {
+				c.logger.Warn("failed to start hands-free mic stream", "err", hfErr)
 			}
 		}
 	}
 
+	// Re-verify session ownership under opMu before illuminating sharing borders or emitting active phase.
+	c.opMu.Lock()
+	stillValid := !c.closed && c.activeEngine == eng && c.activePolicy != nil && c.activePolicy.Epoch() == ep
+	if !stillValid {
+		c.opMu.Unlock()
+		return errors.New("session: startup superseded by stop or close")
+	}
+	c.overlays.SetSharingActiveDisplays(pol.ScreenSharingAllowed(), pol.AuthorizedDisplayIDs())
+	c.opMu.Unlock()
+
 	// Audit P0-8 & P1-8: Clear stale error banners on successful start (preserving non-fatal mic advisory
-	// if mic is enabled but ungranted), and illuminate blue sharing borders ONLY on authorized displays!
+	// if mic is enabled but ungranted or Hands-Free failed to start), and illuminate blue sharing borders
+	// ONLY on authorized displays!
 	if micAdvisoryNeeded {
 		c.emitIssue(control.NewIssue(control.IssueMicPermissionDenied))
+	} else if hfErr != nil {
+		iss := control.ClassifyError(hfErr)
+		if iss.Code == control.IssueNetworkDisconnected {
+			iss = control.NewIssue(control.IssueMicPermissionDenied)
+		}
+		c.emitIssue(iss)
 	} else {
 		c.clearIssue()
 	}
-	c.overlays.SetSharingActiveDisplays(pol.ScreenSharingAllowed(), pol.AuthorizedDisplayIDs())
 	c.notifyPhase(control.SessionPhaseActive, ep)
 	return nil
 }
@@ -2181,6 +2593,7 @@ func (c *SessionCore) SubmitTextTurnWithCursor(
 	eng := c.activeEngine
 	pol := c.activePolicy
 	sandboxID := c.activeSandboxID
+	customInstr := strings.TrimSpace(c.cfg.UI.CustomInstructions)
 	c.opMu.Unlock()
 
 	if eng == nil || pol == nil {
@@ -2190,6 +2603,9 @@ func (c *SessionCore) SubmitTextTurnWithCursor(
 	effectiveText := text
 	if deictic := grounding.ResolveDeicticReference(text, cursorPt, elements); deictic.EnrichedPrompt != "" {
 		effectiveText = deictic.EnrichedPrompt
+	}
+	if sandboxID == "" && customInstr != "" && strings.TrimSpace(effectiveText) != "" {
+		effectiveText = "[User guidance preferences]\n" + customInstr + "\n[/User guidance preferences]\n\n" + effectiveText
 	}
 
 	if sandboxID != "" {
@@ -2225,6 +2641,9 @@ func (c *SessionCore) SubmitTextTurnWithCursor(
 		}
 		obsPtr = &obs
 		src = tutor.SourcePhysicalCapture
+	}
+	if sandboxID == "" && c.overlays != nil {
+		c.overlays.NotifyNewTurnStarted()
 	}
 	turnID, err := eng.SubmitTurn(ctx, tutor.TurnRequest{
 		Text:              effectiveText,
@@ -2288,6 +2707,17 @@ func (c *SessionCore) capturePhysicalForTurn(ctx context.Context, pol config.Ses
 		c.emitIssue(control.NewIssue(control.IssueExclusionDegraded))
 	}
 	snap := out.Snapshot
+	if snap.ActiveWindow.Bounds.Valid() {
+		c.opMu.Lock()
+		prev := c.prevTargetRect
+		c.prevTargetRect = snap.ActiveWindow.Bounds
+		c.opMu.Unlock()
+		if prev.Valid() && c.overlays != nil {
+			if c.overlays.NotifyTargetWindowMoved(prev, snap.ActiveWindow.Bounds) {
+				dispRev, targetRev = c.overlays.CurrentRevisions()
+			}
+		}
+	}
 	if snap.DisplayRevision < dispRev {
 		snap.DisplayRevision = dispRev
 		snap.Layout.TopologyRevision = dispRev
@@ -2654,6 +3084,9 @@ func (c *SessionCore) CommitPTT(ctx context.Context, source PTTSource, token uin
 		obsSrc = tutor.SourcePhysicalCapture
 	}
 
+	if sandbox == "" && c.overlays != nil {
+		c.overlays.NotifyNewTurnStarted()
+	}
 	turnID, err := eng.SubmitTurn(ctx, tutor.TurnRequest{
 		AudioFrames:       frames,
 		Observation:       obsPtr,
@@ -2767,56 +3200,21 @@ func (c *SessionCore) isPrivacyPaused(pol *config.SessionPolicy) bool {
 	return false
 }
 
-// StartHandsFreeConsumer binds a unified PTTSourceHandsFree MicLease (mutually exclusive with PTT/Settings)
-// and launches the production continuous frame consumer goroutine (Codex v3 P0-1). The goroutine
-// checks lease CaptureGen, active session/epoch, privacy pause, SleepWakeController, and EchoGate on
-// every frame, and exits immediately when the lease is revoked by StopSession/SafetyStop/OnCutInputs.
-func (c *SessionCore) StartHandsFreeConsumer(ctx context.Context, frames <-chan tutor.AudioFrame) (uint64, error) {
-	if frames == nil {
-		return 0, errors.New("session: nil hands-free frame channel")
+func (c *SessionCore) rollbackHandsFreeLease(token, captureGen uint64, cancel context.CancelFunc) bool {
+	if cancel != nil {
+		cancel()
 	}
-	c.opMu.Lock()
-	eng := c.activeEngine
-	pol := c.activePolicy
-	trans := c.transitioning
-	c.opMu.Unlock()
-
-	if trans || eng == nil || pol == nil || !pol.HandsFreeAllowed() {
-		return 0, ErrPTTBlockedSafety
-	}
-	if c.isPrivacyPaused(pol) {
-		return 0, ErrPTTBlockedSafety
-	}
-	if !c.queryPermissions().MicGranted() {
-		return 0, ErrPTTBlockedSafety
-	}
-
-	ep := eng.CurrentEpoch()
-	sid := pol.SessionID()
-	loopCtx, loopCancel := context.WithCancel(ctx)
-
 	c.pttMu.Lock()
-	if c.pttLease.Active {
-		c.pttMu.Unlock()
-		loopCancel()
-		return 0, ErrPTTLeaseConflict
+	owned := c.pttLease.Active && c.pttLease.Source == PTTSourceHandsFree && c.pttLease.Token == token && c.pttLease.CaptureGen == captureGen
+	if owned {
+		c.pttLease = PTTLease{}
+		c.hfCancel = nil
 	}
-	c.pttTokenSeq++
-	c.captureGenSeq++
-	gen := c.captureGenSeq
-	c.pttLease = PTTLease{
-		Active:     true,
-		Source:     PTTSourceHandsFree,
-		Mode:       MicModeHandsFreeAwake,
-		SessionID:  sid,
-		Epoch:      ep,
-		CaptureGen: gen,
-		Token:      c.pttTokenSeq,
-		StartedAt:  c.nowFn(),
-	}
-	c.hfCancel = loopCancel
 	c.pttMu.Unlock()
+	return owned
+}
 
+func (c *SessionCore) launchHandsFreeLoop(loopCtx context.Context, frames <-chan tutor.AudioFrame, gen uint64, sid string) {
 	c.hfLoopWg.Add(1)
 	go func(captureGen uint64, sessionID string) {
 		defer c.hfLoopWg.Done()
@@ -2859,6 +3257,159 @@ func (c *SessionCore) StartHandsFreeConsumer(ctx context.Context, frames <-chan 
 			}
 		}
 	}(gen, sid)
+}
+
+// StartHandsFreeAtomic atomically checks live session eligibility and lease availability (lock
+// order: opMu -> pttMu), acquires the PTTSourceHandsFree lease FIRST (returning ErrPTTLeaseConflict
+// WITHOUT touching c.mic.Abort() if another source owns the mic), opens StartHandsFreeStream,
+// and launches the continuous consumer goroutine (rolling back ONLY its own lease on failure).
+func (c *SessionCore) StartHandsFreeAtomic() error {
+	return c.startHandsFreeInternal(false)
+}
+
+func (c *SessionCore) startHandsFreeInternal(allowWhileTransitioning bool) error {
+	if c == nil || c.mic == nil {
+		return ErrPTTBlockedSafety
+	}
+	streamMic, ok := c.mic.(HandsFreeStreamHandle)
+	if !ok {
+		return ErrPTTBlockedSafety
+	}
+	if !c.queryPermissions().MicGranted() {
+		return ErrPTTBlockedSafety
+	}
+	loopCtx, loopCancel := context.WithCancel(context.Background())
+
+	c.opMu.Lock()
+	eng := c.activeEngine
+	pol := c.activePolicy
+	if c.closed || (!allowWhileTransitioning && c.transitioning) || eng == nil || pol == nil || !pol.HandsFreeAllowed() || c.isPrivacyPaused(pol) {
+		c.opMu.Unlock()
+		loopCancel()
+		return ErrPTTBlockedSafety
+	}
+	ep := eng.CurrentEpoch()
+	sid := pol.SessionID()
+
+	c.pttMu.Lock()
+	if c.pttLease.Active {
+		c.pttMu.Unlock()
+		c.opMu.Unlock()
+		loopCancel()
+		return ErrPTTLeaseConflict
+	}
+	c.pttTokenSeq++
+	c.captureGenSeq++
+	token := c.pttTokenSeq
+	gen := c.captureGenSeq
+	c.pttLease = PTTLease{
+		Active:     true,
+		Source:     PTTSourceHandsFree,
+		Mode:       MicModeHandsFreeAwake,
+		SessionID:  sid,
+		Epoch:      ep,
+		CaptureGen: gen,
+		Token:      token,
+		StartedAt:  c.nowFn(),
+	}
+	c.hfCancel = loopCancel
+	c.pttMu.Unlock()
+	c.opMu.Unlock()
+
+	frames, sErr := streamMic.StartHandsFreeStream(sid, ep)
+	if sErr != nil {
+		c.rollbackHandsFreeLease(token, gen, loopCancel)
+		return sErr
+	}
+	if frames == nil {
+		if c.rollbackHandsFreeLease(token, gen, loopCancel) {
+			c.mic.Abort()
+		}
+		return errors.New("session: nil hands-free frame channel")
+	}
+
+	c.opMu.Lock()
+	sessionValid := !c.closed && (allowWhileTransitioning || !c.transitioning) && c.activeEngine == eng && c.activePolicy != nil && c.activePolicy.SessionID() == sid
+	if !sessionValid {
+		c.opMu.Unlock()
+		if c.rollbackHandsFreeLease(token, gen, loopCancel) {
+			c.mic.Abort()
+		}
+		return ErrPTTBlockedSafety
+	}
+	c.pttMu.Lock()
+	stillOwned := c.pttLease.Active && c.pttLease.Source == PTTSourceHandsFree && c.pttLease.Token == token && c.pttLease.CaptureGen == gen
+	anotherActive := c.pttLease.Active && !stillOwned
+	c.pttMu.Unlock()
+	if !stillOwned {
+		c.opMu.Unlock()
+		loopCancel()
+		if !anotherActive {
+			c.mic.Abort()
+		}
+		return ErrPTTBlockedSafety
+	}
+	c.launchHandsFreeLoop(loopCtx, frames, gen, sid)
+	c.opMu.Unlock()
+	c.state.SetMedia(control.MediaListening)
+	if c.cb.OnPTTChanged != nil {
+		c.cb.OnPTTChanged(true, PTTSourceHandsFree)
+	}
+	return nil
+}
+
+// StartHandsFreeConsumer binds a unified PTTSourceHandsFree MicLease (mutually exclusive with PTT/Settings)
+// and launches the production continuous frame consumer goroutine (Codex v3 P0-1). The goroutine
+// checks lease CaptureGen, active session/epoch, privacy pause, SleepWakeController, and EchoGate on
+// every frame, and exits immediately when the lease is revoked by StopSession/SafetyStop/OnCutInputs.
+func (c *SessionCore) StartHandsFreeConsumer(ctx context.Context, frames <-chan tutor.AudioFrame) (uint64, error) {
+	if frames == nil {
+		return 0, errors.New("session: nil hands-free frame channel")
+	}
+	if !c.queryPermissions().MicGranted() {
+		return 0, ErrPTTBlockedSafety
+	}
+	loopCtx, loopCancel := context.WithCancel(ctx)
+
+	c.opMu.Lock()
+	eng := c.activeEngine
+	pol := c.activePolicy
+	if c.closed || c.transitioning || eng == nil || pol == nil || !pol.HandsFreeAllowed() || c.isPrivacyPaused(pol) {
+		c.opMu.Unlock()
+		loopCancel()
+		return 0, ErrPTTBlockedSafety
+	}
+	ep := eng.CurrentEpoch()
+	sid := pol.SessionID()
+
+	c.pttMu.Lock()
+	if c.pttLease.Active {
+		c.pttMu.Unlock()
+		c.opMu.Unlock()
+		loopCancel()
+		return 0, ErrPTTLeaseConflict
+	}
+	c.pttTokenSeq++
+	c.captureGenSeq++
+	gen := c.captureGenSeq
+	c.pttLease = PTTLease{
+		Active:     true,
+		Source:     PTTSourceHandsFree,
+		Mode:       MicModeHandsFreeAwake,
+		SessionID:  sid,
+		Epoch:      ep,
+		CaptureGen: gen,
+		Token:      c.pttTokenSeq,
+		StartedAt:  c.nowFn(),
+	}
+	c.hfCancel = loopCancel
+	c.pttMu.Unlock()
+	c.launchHandsFreeLoop(loopCtx, frames, gen, sid)
+	c.opMu.Unlock()
+	c.state.SetMedia(control.MediaListening)
+	if c.cb.OnPTTChanged != nil {
+		c.cb.OnPTTChanged(true, PTTSourceHandsFree)
+	}
 	return gen, nil
 }
 
@@ -3211,6 +3762,9 @@ func (c *SessionCore) FeedHandsFreeFrame(ctx context.Context, epoch uint64, pcm1
 			obsPtr = &obs
 			obsSrc = tutor.SourcePhysicalCapture
 		}
+		if sandbox == "" && c.overlays != nil {
+			c.overlays.NotifyNewTurnStarted()
+		}
 		turnID, err := eng.SubmitTurn(ctx, tutor.TurnRequest{
 			AudioFrames:       frames,
 			Observation:       obsPtr,
@@ -3256,6 +3810,48 @@ func (c *SessionCore) resetHandsFreeBuffers(newEpoch uint64) {
 	c.hfMu.Unlock()
 }
 
+// ResumePausedSession transitions an active paused session back to listening-ready
+// (SessionPhaseIdle) WITHOUT tearing down the engine or revoking the execution epoch.
+// Returns (false, nil) when no active engine exists or the session is not paused.
+func (c *SessionCore) ResumePausedSession() (resumed bool, err error) {
+	c.opMu.Lock()
+	if c.closed {
+		c.opMu.Unlock()
+		return false, errors.New("session: core closed")
+	}
+	if c.transitioning {
+		c.opMu.Unlock()
+		return false, ErrReauthInProgress
+	}
+	eng := c.activeEngine
+	pol := c.activePolicy
+	if eng == nil || pol == nil {
+		c.opMu.Unlock()
+		return false, nil
+	}
+	if eng.Phase() != control.SessionPhasePaused {
+		c.opMu.Unlock()
+		return false, nil
+	}
+	if c.isPrivacyPaused(pol) {
+		c.opMu.Unlock()
+		return false, ErrPTTBlockedSafety
+	}
+	ep := eng.CurrentEpoch()
+	if c.activeEngine != eng || c.activePolicy == nil || c.epochs.Current() != ep {
+		c.opMu.Unlock()
+		return false, nil
+	}
+	c.lastActivityNano.Store(c.nowFn().UnixNano())
+	c.opMu.Unlock()
+
+	if c.epochs.Current() != ep {
+		return false, nil
+	}
+	c.notifyPhase(control.SessionPhaseIdle, ep)
+	return true, nil
+}
+
 // InterruptReply pauses the current model response (mutes TTS, clears overlays, bumps epoch)
 // while keeping the active session alive for the next user turn.
 func (c *SessionCore) InterruptReply(source control.StopSource, detail string) control.StopReport {
@@ -3295,6 +3891,7 @@ func (c *SessionCore) InterruptReply(source control.StopSource, detail string) c
 // asynchronously so the UI main thread never freezes (Pi P2-3).
 func (c *SessionCore) StopSession(source control.StopSource, detail string) control.StopReport {
 	c.overlays.SetSharingActive(false)
+	c.overlays.NotifySessionStopped()
 	c.revokeAllVoicePipelinesSync()
 	c.opMu.Lock()
 	eng := c.activeEngine
@@ -3302,6 +3899,8 @@ func (c *SessionCore) StopSession(source control.StopSource, detail string) cont
 	c.activeEngine = nil
 	c.activePolicy = nil
 	c.activeSandboxID = ""
+	c.prevTargetRect = domain.Rect{}
+	c.overlays.SetSharingActive(false)
 	c.opMu.Unlock()
 
 	var rep control.StopReport
@@ -3527,6 +4126,7 @@ func (c *SessionCore) buildEngineCallbacks(sandboxID, sessionID string) tutor.Ca
 			}
 			if rep.ResultPhase == control.SessionPhaseStopped || rep.ResultPhase == control.SessionPhaseStoppedForSafety {
 				c.overlays.SetSharingActive(false)
+				c.overlays.NotifySessionStopped()
 			}
 			c.notifyPhase(rep.ResultPhase, rep.NewEpoch)
 		},

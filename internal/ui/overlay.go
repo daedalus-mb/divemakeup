@@ -40,6 +40,14 @@ type OverlayStore struct {
 	selfPollutionMarker bool
 	sharingActive       bool
 	reduceMotion        bool
+	spotlightRect       *ui.Rect
+	numberedBadges      []NumberedBadge
+	ghostCursor         *GhostCursorVisual
+	clickRipples        []ClickRippleVisual
+	animProgress        float64
+	highContrast        bool
+	reducedTransparency bool
+	announcement        string
 
 	subMu  sync.Mutex
 	nextID uint64
@@ -135,9 +143,10 @@ func (o *OverlayStore) ApplyBatch(cmdEpoch uint64, cmds []dsl.AnnotationCommand)
 }
 
 type stagedStoreState struct {
-	items      map[string]dsl.AnnotationCommand
-	order      []string
-	nextAutoID int
+	items        map[string]dsl.AnnotationCommand
+	order        []string
+	nextAutoID   int
+	clearVisuals bool
 }
 
 // stageBatchLocked simulates applying pre-validated commands onto a cloned store state without
@@ -150,12 +159,14 @@ func (o *OverlayStore) stageBatchLocked(cmdEpoch uint64, sanitized []dsl.Annotat
 	maps.Copy(items, o.items)
 	order := slices.Clone(o.order)
 	nextAuto := o.nextAutoID
+	clearVisuals := false
 
 	for _, cmd := range sanitized {
 		cloned := cloneAnnotation(cmd)
 		if cloned.Op == dsl.AnnotClear {
 			items = make(map[string]dsl.AnnotationCommand)
 			order = nil
+			clearVisuals = true
 			continue
 		}
 		var internalKey string
@@ -176,9 +187,10 @@ func (o *OverlayStore) stageBatchLocked(cmdEpoch uint64, sanitized []dsl.Annotat
 	}
 
 	return stagedStoreState{
-		items:      items,
-		order:      order,
-		nextAutoID: nextAuto,
+		items:        items,
+		order:        order,
+		nextAutoID:   nextAuto,
+		clearVisuals: clearVisuals,
 	}, nil
 }
 
@@ -186,9 +198,28 @@ func (o *OverlayStore) commitStagedLocked(st stagedStoreState) {
 	o.items = st.items
 	o.order = st.order
 	o.nextAutoID = st.nextAutoID
+	if st.clearVisuals {
+		o.clearVisualsLocked()
+	}
 }
 
-// clearForEpochQuiet advances epoch (if targetEpoch > o.epoch) and clears items cleanly.
+func (o *OverlayStore) hasVisualOverlaysLocked() bool {
+	return (o.spotlightRect != nil && !o.spotlightRect.Empty()) ||
+		len(o.numberedBadges) > 0 ||
+		(o.ghostCursor != nil && len(o.ghostCursor.Waypoints) > 0) ||
+		len(o.clickRipples) > 0
+}
+
+func (o *OverlayStore) clearVisualsLocked() {
+	o.spotlightRect = nil
+	o.numberedBadges = nil
+	o.ghostCursor = nil
+	o.clickRipples = nil
+	o.animProgress = 0
+	o.announcement = ""
+}
+
+// clearForEpochQuiet advances epoch (if targetEpoch > o.epoch) and clears items and visual overlays cleanly.
 // Strictly a NO-OP if targetEpoch < o.epoch so stale cleanup can NEVER wipe newer-epoch items (Codex P1-12).
 // Caller MUST call o.notifySubscribers() outside any manager locks when changed == true.
 func (o *OverlayStore) clearForEpochQuiet(targetEpoch uint64) (changed bool) {
@@ -201,17 +232,19 @@ func (o *OverlayStore) clearForEpochQuiet(targetEpoch uint64) (changed bool) {
 		o.epoch = targetEpoch
 		o.items = make(map[string]dsl.AnnotationCommand)
 		o.order = nil
+		o.clearVisualsLocked()
 		return true
 	}
-	if len(o.items) == 0 && len(o.order) == 0 {
+	if len(o.items) == 0 && len(o.order) == 0 && !o.hasVisualOverlaysLocked() && o.announcement == "" {
 		return false
 	}
 	o.items = make(map[string]dsl.AnnotationCommand)
 	o.order = nil
+	o.clearVisualsLocked()
 	return true
 }
 
-// OnEpochRevoked clears all prior annotations immediately upon monotonic epoch increment.
+// OnEpochRevoked clears all prior annotations and visual overlays immediately upon monotonic epoch increment.
 func (o *OverlayStore) OnEpochRevoked(newEpoch uint64) {
 	changed := false
 	o.mu.Lock()
@@ -219,6 +252,7 @@ func (o *OverlayStore) OnEpochRevoked(newEpoch uint64) {
 		o.epoch = newEpoch
 		o.items = make(map[string]dsl.AnnotationCommand)
 		o.order = nil
+		o.clearVisualsLocked()
 		changed = true
 	}
 	o.mu.Unlock()
@@ -278,14 +312,142 @@ func (o *OverlayStore) ReduceMotion() bool {
 	return v
 }
 
+// SetSpotlightRect updates the click-through inverse spotlight cutout (deep-cloned).
+func (o *OverlayStore) SetSpotlightRect(r *ui.Rect) {
+	o.mu.Lock()
+	if r == nil || r.Empty() || !isFiniteRect(*r) {
+		o.spotlightRect = nil
+	} else {
+		cp := *r
+		o.spotlightRect = &cp
+	}
+	o.mu.Unlock()
+	o.notifySubscribers()
+}
+
+// SetNumberedBadges updates explicit numbered step badges rendered above overlay strokes (deep-cloned).
+func (o *OverlayStore) SetNumberedBadges(badges []NumberedBadge) {
+	o.mu.Lock()
+	o.numberedBadges = slices.Clone(badges)
+	o.mu.Unlock()
+	o.notifySubscribers()
+}
+
+// SetGhostCursor updates the interpolated ghost cursor visual (deep-cloned).
+func (o *OverlayStore) SetGhostCursor(gc *GhostCursorVisual) {
+	o.mu.Lock()
+	if gc == nil || len(gc.Waypoints) == 0 {
+		o.ghostCursor = nil
+	} else {
+		cp := *gc
+		cp.Waypoints = slices.Clone(gc.Waypoints)
+		o.ghostCursor = &cp
+	}
+	o.mu.Unlock()
+	o.notifySubscribers()
+}
+
+// SetClickRipples updates concentric click ripple visuals (deep-cloned).
+func (o *OverlayStore) SetClickRipples(ripples []ClickRippleVisual) {
+	o.mu.Lock()
+	o.clickRipples = slices.Clone(ripples)
+	o.mu.Unlock()
+	o.notifySubscribers()
+}
+
+// SetAnimProgress updates progressive polyline draw progress in [0,1].
+func (o *OverlayStore) SetAnimProgress(progress float64) {
+	o.mu.Lock()
+	changed := o.animProgress != progress
+	o.animProgress = progress
+	o.mu.Unlock()
+	if changed {
+		o.notifySubscribers()
+	}
+}
+
+// SetHighContrast updates high-contrast overlay styling.
+func (o *OverlayStore) SetHighContrast(enabled bool) {
+	o.mu.Lock()
+	changed := o.highContrast != enabled
+	o.highContrast = enabled
+	o.mu.Unlock()
+	if changed {
+		o.notifySubscribers()
+	}
+}
+
+// SetReducedTransparency updates solid-fill card opacity override.
+func (o *OverlayStore) SetReducedTransparency(enabled bool) {
+	o.mu.Lock()
+	changed := o.reducedTransparency != enabled
+	o.reducedTransparency = enabled
+	o.mu.Unlock()
+	if changed {
+		o.notifySubscribers()
+	}
+}
+
+// SetAnnouncement updates the privacy-safe overlay status announcement string.
+func (o *OverlayStore) SetAnnouncement(msg string) {
+	o.mu.Lock()
+	changed := o.announcement != msg
+	o.announcement = msg
+	o.mu.Unlock()
+	if changed {
+		o.notifySubscribers()
+	}
+}
+
+func (o *OverlayStore) setAnnouncementQuiet(msg string) {
+	o.mu.Lock()
+	o.announcement = msg
+	o.mu.Unlock()
+}
+
+// Announcement returns the current formatted overlay announcement string.
+func (o *OverlayStore) Announcement() string {
+	o.mu.RLock()
+	msg := o.announcement
+	o.mu.RUnlock()
+	return msg
+}
+
+// VisualOptions returns a deep-cloned snapshot of all overlay visual effect options.
+func (o *OverlayStore) VisualOptions() OverlayPaintOptions {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	var spot *ui.Rect
+	if o.spotlightRect != nil {
+		cp := *o.spotlightRect
+		spot = &cp
+	}
+	var gc *GhostCursorVisual
+	if o.ghostCursor != nil {
+		cp := *o.ghostCursor
+		cp.Waypoints = slices.Clone(o.ghostCursor.Waypoints)
+		gc = &cp
+	}
+	return OverlayPaintOptions{
+		ReduceMotion:        o.reduceMotion,
+		HighContrast:        o.highContrast,
+		ReducedTransparency: o.reducedTransparency,
+		Progress:            o.animProgress,
+		SpotlightRect:       spot,
+		Badges:              slices.Clone(o.numberedBadges),
+		GhostCursor:         gc,
+		ClickRipples:        slices.Clone(o.clickRipples),
+	}
+}
+
 // ShouldShow reports whether this overlay currently has anything visible to render
-// (active screen sharing border, one or more vector annotations, or self-pollution marker).
+// (active screen sharing border, vector annotations, visual cues, or self-pollution marker).
 func (o *OverlayStore) ShouldShow() bool {
 	if o == nil {
 		return false
 	}
 	o.mu.RLock()
-	show := o.sharingActive || o.selfPollutionMarker || len(o.items) > 0
+	show := o.sharingActive || o.selfPollutionMarker || len(o.items) > 0 || o.hasVisualOverlaysLocked()
 	o.mu.RUnlock()
 	return show
 }
@@ -390,23 +552,111 @@ var (
 	)
 )
 
+// OverlayState holds UI-thread-only reactive signals for overlay visual effects and announcements.
+// All mutations MUST execute on the owning window's UI thread via ui.Context.Post.
+type OverlayState struct {
+	SpotlightRect       *ui.Signal[*ui.Rect]
+	NumberedBadges      *ui.Signal[[]NumberedBadge]
+	GhostCursor         *ui.Signal[*GhostCursorVisual]
+	ClickRipples        *ui.Signal[[]ClickRippleVisual]
+	AnimProgress        *ui.Signal[float64]
+	HighContrast        *ui.Signal[bool]
+	ReducedTransparency *ui.Signal[bool]
+	Announcement        *ui.Signal[string]
+}
+
+// NewOverlayState initializes UI-thread reactive signals for overlay motion and high-contrast visuals.
+func NewOverlayState() *OverlayState {
+	return newOverlayStateFromStore(nil)
+}
+
+func newOverlayStateFromStore(store *OverlayStore) *OverlayState {
+	var opts OverlayPaintOptions
+	var ann string
+	if store != nil {
+		opts = store.VisualOptions()
+		ann = store.Announcement()
+	} else {
+		opts.Progress = 1.0
+	}
+	return &OverlayState{
+		SpotlightRect: ui.NewSignalFunc[*ui.Rect](opts.SpotlightRect, func(a, b *ui.Rect) bool {
+			if a == nil || b == nil {
+				return a == b
+			}
+			return *a == *b
+		}),
+		NumberedBadges: ui.NewSignalFunc[[]NumberedBadge](opts.Badges, slices.Equal),
+		GhostCursor: ui.NewSignalFunc[*GhostCursorVisual](opts.GhostCursor, func(a, b *GhostCursorVisual) bool {
+			if a == nil || b == nil {
+				return a == b
+			}
+			return a.Progress == b.Progress &&
+				a.Color == b.Color &&
+				a.Label == b.Label &&
+				slices.Equal(a.Waypoints, b.Waypoints)
+		}),
+		ClickRipples:        ui.NewSignalFunc[[]ClickRippleVisual](opts.ClickRipples, slices.Equal),
+		AnimProgress:        ui.NewSignal(opts.Progress),
+		HighContrast:        ui.NewSignal(opts.HighContrast),
+		ReducedTransparency: ui.NewSignal(opts.ReducedTransparency),
+		Announcement:        ui.NewSignal(ann),
+	}
+}
+
+// SyncFromStore copies a deep-cloned visual snapshot from store onto this UI-thread state.
+func (st *OverlayState) SyncFromStore(store *OverlayStore) {
+	if st == nil || store == nil {
+		return
+	}
+	opts := store.VisualOptions()
+	st.SpotlightRect.Set(opts.SpotlightRect)
+	st.NumberedBadges.Set(opts.Badges)
+	st.GhostCursor.Set(opts.GhostCursor)
+	st.ClickRipples.Set(opts.ClickRipples)
+	st.AnimProgress.Set(opts.Progress)
+	st.HighContrast.Set(opts.HighContrast)
+	st.ReducedTransparency.Set(opts.ReducedTransparency)
+	st.Announcement.Set(store.Announcement())
+}
+
+// PaintOptions reads all reactive signals into an OverlayPaintOptions value.
+func (st *OverlayState) PaintOptions(reduceMotion bool) OverlayPaintOptions {
+	if st == nil {
+		return OverlayPaintOptions{ReduceMotion: reduceMotion}
+	}
+	return OverlayPaintOptions{
+		ReduceMotion:        reduceMotion,
+		HighContrast:        st.HighContrast.Get(),
+		ReducedTransparency: st.ReducedTransparency.Get(),
+		Progress:            st.AnimProgress.Get(),
+		SpotlightRect:       st.SpotlightRect.Get(),
+		Badges:              st.NumberedBadges.Get(),
+		GhostCursor:         st.GhostCursor.Get(),
+		ClickRipples:        st.ClickRipples.Get(),
+	}
+}
+
 // RenderOverlay renders the active sharing border, optional M0 self-pollution marker,
-// and GPU vector read-only annotations directly in exact OverlayLocal DIP coordinates.
+// spotlight scrim, numbered badges, ghost cursor, ripples, and GPU vector read-only annotations
+// directly in exact OverlayLocal DIP coordinates.
 // Store mutations from any goroutine are coalesced and marshaled strictly onto the UI thread
 // via ui.Current().Post(...), repainting the GPU canvas and refreshing assistive-tech nodes.
 func RenderOverlay(store *OverlayStore) {
 	ctx := ui.Current()
 	applyTransparentRoot(ctx, false)
 	version := ui.NewSignal(0)
+	state := newOverlayStateFromStore(store)
 	var pending atomic.Bool
 	var closed atomic.Bool
 
 	canvas := ui.Box().Style(overlayRoot).Draw(func(p *ui.Painter, r ui.Rect) {
 		_, items, marker := store.Snapshot()
-		if store.SharingActive() || marker || len(items) > 0 {
+		opts := state.PaintOptions(p.ReduceMotion() || store.ReduceMotion())
+		if store.SharingActive() || marker || len(items) > 0 || opts.hasVisualEffects() {
 			PaintOverlayBorder(p, r)
 		}
-		PaintAnnotations(p, r, items, p.ReduceMotion() || store.ReduceMotion())
+		PaintAnnotationsWithOptions(p, r, items, opts)
 	})
 
 	unsub := store.Subscribe(func() {
@@ -419,6 +669,7 @@ func RenderOverlay(store *OverlayStore) {
 				if closed.Load() {
 					return
 				}
+				state.SyncFromStore(store)
 				version.Update(func(v int) int { return v + 1 })
 				canvas.Repaint()
 			})
@@ -438,9 +689,20 @@ func RenderOverlay(store *OverlayStore) {
 			if marker {
 				ui.Text("M0-SELF-POLLUTION-MARKER").Style(markerBadge)
 			}
+			if ann := state.Announcement.Get(); ann != "" {
+				ui.Box().Style(s.Of(
+					s.Position(s.Absolute),
+					s.Left(0),
+					s.Top(0),
+					s.Width(1),
+					s.Height(1),
+					s.Background(s.Transparent),
+				)).Label(ann)
+			}
+			avoidRegions := collectCardAvoidRegions(winBounds, items, state.SpotlightRect.Get())
 			for _, item := range items {
 				desc := formatAnnotation(item)
-				x, y, w, h := AnnotationAccessibleBoundsIn(winBounds, item, ctx)
+				x, y, w, h := AnnotationAccessibleBoundsInWithAvoid(winBounds, item, ctx, avoidRegions)
 				ui.Box().Style(s.Of(
 					s.Position(s.Absolute),
 					s.Left(x),

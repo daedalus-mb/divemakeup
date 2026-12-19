@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,22 +39,25 @@ type DoctorDisplayInfo struct {
 // DoctorReport summarizes offline environment, permission, display, and config readiness.
 // Strictly ZERO raw secrets, screenshots, or API keys are ever included (AGENTS.md §3.10).
 type DoctorReport struct {
-	TimestampUTC    string              `json:"timestamp_utc"`
-	GoVersion       string              `json:"go_version"`
-	GOOS            string              `json:"goos"`
-	GOARCH          string              `json:"goarch"`
-	ConfigPath      string              `json:"config_path"`
-	ConfigValid     bool                `json:"config_valid"`
-	ConfigErr       string              `json:"config_err,omitempty"`
-	ActiveProvider  string              `json:"active_provider"`
-	ScreenRecording string              `json:"screen_recording_permission"`
-	Microphone      string              `json:"microphone_permission"`
-	DisplayCount    int                 `json:"display_count"`
-	Displays        []DoctorDisplayInfo `json:"displays,omitempty"`
-	DisplayErr      string              `json:"display_err,omitempty"`
-	KeyEnvPresent   map[string]bool     `json:"key_env_present"`
-	SandboxCount    int                 `json:"sandbox_count"`
-	Healthy         bool                `json:"healthy"`
+	TimestampUTC         string              `json:"timestamp_utc"`
+	GoVersion            string              `json:"go_version"`
+	GOOS                 string              `json:"goos"`
+	GOARCH               string              `json:"goarch"`
+	ConfigPath           string              `json:"config_path"`
+	ConfigValid          bool                `json:"config_valid"`
+	ConfigErr            string              `json:"config_err,omitempty"`
+	ActiveProvider       string              `json:"active_provider"`
+	ShareMode            string              `json:"share_mode"`
+	AuthorizedDisplayIDs []string            `json:"authorized_display_ids,omitempty"`
+	MissingDisplayIDs    []string            `json:"missing_display_ids,omitempty"`
+	ScreenRecording      string              `json:"screen_recording_permission"`
+	Microphone           string              `json:"microphone_permission"`
+	DisplayCount         int                 `json:"display_count"`
+	Displays             []DoctorDisplayInfo `json:"displays,omitempty"`
+	DisplayErr           string              `json:"display_err,omitempty"`
+	KeyEnvPresent        map[string]bool     `json:"key_env_present"`
+	SandboxCount         int                 `json:"sandbox_count"`
+	Healthy              bool                `json:"healthy"`
 }
 
 // RunDoctor executes read-only offline diagnostics without starting GUI windows or contacting networks.
@@ -95,6 +99,7 @@ func RunDoctor(ctx context.Context, configPath string) DoctorReport {
 		}
 	}
 	rep.ActiveProvider = string(cfg.Provider.Active)
+	rep.ShareMode = cfg.Share.DefaultShareMode.String()
 
 	if perms, err := mygoadapter.CheckAllM1Permissions(); err == nil {
 		rep.ScreenRecording = string(perms.ScreenRecording)
@@ -109,20 +114,7 @@ func RunDoctor(ctx context.Context, configPath string) DoctorReport {
 	if displays, err := obs.Displays(ctx); err != nil {
 		rep.DisplayErr = telemetry.RedactUserHomePath(err.Error())
 	} else {
-		rep.DisplayCount = len(displays)
-		for _, d := range displays {
-			rep.Displays = append(rep.Displays, DoctorDisplayInfo{
-				ID:         d.ID,
-				Primary:    d.IsPrimary,
-				Scale:      d.ScaleFactor,
-				Rotation:   d.RotationDegrees,
-				WidthPx:    d.PhysicalBounds.Width,
-				HeightPx:   d.PhysicalBounds.Height,
-				LogicalW:   d.LogicalBounds.Width,
-				LogicalH:   d.LogicalBounds.Height,
-				Authorized: cfg.Share.DefaultShareMode != domain.ShareDisabled,
-			})
-		}
+		populateDoctorDisplayReport(&rep, cfg.Share, displays)
 	}
 
 	rep.Healthy = rep.ConfigValid &&
@@ -132,6 +124,32 @@ func RunDoctor(ctx context.Context, configPath string) DoctorReport {
 		rep.Healthy = rep.Healthy && rep.DisplayErr == "" && rep.DisplayCount > 0
 	}
 	return rep
+}
+
+func populateDoctorDisplayReport(rep *DoctorReport, share config.ShareConfig, displays []domain.DisplayInfo) {
+	rep.ShareMode = share.DefaultShareMode.String()
+	rep.DisplayCount = len(displays)
+	visibleIDs := make([]string, 0, len(displays))
+	for _, d := range displays {
+		visibleIDs = append(visibleIDs, d.ID)
+	}
+	validIDs, missingIDs, _ := config.ValidateAuthorizedDisplaysAgainstTopology(share, visibleIDs)
+	rep.AuthorizedDisplayIDs = validIDs
+	rep.MissingDisplayIDs = missingIDs
+	rep.Displays = make([]DoctorDisplayInfo, 0, len(displays))
+	for _, d := range displays {
+		rep.Displays = append(rep.Displays, DoctorDisplayInfo{
+			ID:         d.ID,
+			Primary:    d.IsPrimary,
+			Scale:      d.ScaleFactor,
+			Rotation:   d.RotationDegrees,
+			WidthPx:    d.PhysicalBounds.Width,
+			HeightPx:   d.PhysicalBounds.Height,
+			LogicalW:   d.LogicalBounds.Width,
+			LogicalH:   d.LogicalBounds.Height,
+			Authorized: slices.Contains(validIDs, d.ID),
+		})
+	}
 }
 
 // EvalCaseResult captures one deterministic offline evaluation benchmark case.

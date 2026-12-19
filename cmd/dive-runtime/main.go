@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
 	"time"
@@ -225,66 +226,93 @@ func runClassicTask(
 		return 1
 	}
 	defer config.ZeroBytes(resolved.APIKey)
-	logger.Info("resolved classic planner", "source", resolved.Source, "protocol", resolved.Protocol, "model", resolved.Model)
+	logger.Info("resolved classic planner", "source", resolved.Source, "protocol", resolved.Protocol, "model", resolved.Model, "cli_bridge", resolved.CLIBridge)
 
+	// Fail-closed CLI subscription bridge path (v0.7.0 / ADR-0006): ZERO HTTP/TLS requests, never falls back to HTTPS!
+	// Routes through the REAL classic.Engine loop (observer, checkpoint, SafetyBroker, cmd/dive-approval).
+	var planner classic.Planner
+	var plannerSendImage bool
+	var plannerMaxImages int
+	var plannerMaxImageBytes int64
 	groundingMode := ""
 	if persistedCfg.Grounding.Enabled {
 		groundingMode = string(persistedCfg.Grounding.EffectiveMode())
 	} else if persistedCfg.Grounding.Mode == config.GroundingModeAXOnly {
 		groundingMode = string(config.GroundingModeAXOnly)
 	}
-	plannerSendImage := shouldSendPlannerImages(persistedCfg, resolved, groundingMode)
-	var plannerMaxImages int
-	var plannerMaxImageBytes int64
-	if plannerSendImage {
-		plannerMaxImages = persistedCfg.Planner.EffectiveMaxImagesPerTask()
-		plannerMaxImageBytes = persistedCfg.Planner.EffectiveMaxImageBytesPerTask()
+	if resolved.CLIBridge != "" {
+		if !CLIBridgeSupportedOnBuild() {
+			logger.Error("classic CLI bridge unsupported on this build", "cli_bridge", resolved.CLIBridge, "err", ErrCLIBridgeUnsupportedOnStore)
+			_ = client.Call(ctx, ipc.MsgTaskUpdateStatus, ipc.TaskStatusUpdateRequest{
+				TaskID:        taskID,
+				ClaimGen:      claim.ClaimGen,
+				Status:        "failed",
+				SpokenSummary: "cli_bridge unsupported",
+				ResumeNote:    ErrCLIBridgeUnsupportedOnStore.Error(),
+			}, nil)
+			return 1
+		}
+		plannerSendImage = persistedCfg.Planner.SendImage && groundingMode != string(config.GroundingModeAXOnly) && cliBridgeMaySupportVision(resolved.CLIBridge)
+		if plannerSendImage {
+			plannerMaxImages = persistedCfg.Planner.EffectiveMaxImagesPerTask()
+			plannerMaxImageBytes = persistedCfg.Planner.EffectiveMaxImageBytesPerTask()
+		}
+		cp := newCLIBridgeClassicPlanner(resolved.CLIBridge, resolved.Model, resolved.CLIBridgeTier2OptIn)
+		cp.sendImage = plannerSendImage
+		planner = cp
+	} else {
+		plannerSendImage = shouldSendPlannerImages(persistedCfg, resolved, groundingMode)
+		if plannerSendImage {
+			plannerMaxImages = persistedCfg.Planner.EffectiveMaxImagesPerTask()
+			plannerMaxImageBytes = persistedCfg.Planner.EffectiveMaxImageBytesPerTask()
+		}
+		switch resolved.Protocol {
+		case config.CustomProtocolAnthropic:
+			ap, pErr := classic.NewAnthropicCompatPlanner(classic.AnthropicCompatConfig{
+				Endpoint:              resolved.Endpoint,
+				AllowLANPlaintextHTTP: persistedCfg.Privacy.AllowLANPlaintextHTTP,
+				Model:                 resolved.Model,
+				APIKeyBytes:           resolved.APIKey,
+				SendImage:             plannerSendImage,
+			})
+			if pErr != nil {
+				logger.Error("init Anthropic classic planner failed", "err", pErr)
+				return 1
+			}
+			defer ap.Close()
+			planner = ap
+		case config.CustomProtocolOpenAIResponses:
+			rp, pErr := classic.NewOpenAIResponsesPlanner(classic.OpenAICompatConfig{
+				Endpoint:              resolved.Endpoint,
+				AllowLANPlaintextHTTP: persistedCfg.Privacy.AllowLANPlaintextHTTP,
+				Model:                 resolved.Model,
+				APIKeyBytes:           resolved.APIKey,
+				SendImage:             plannerSendImage,
+			})
+			if pErr != nil {
+				logger.Error("init OpenAI Responses classic planner failed", "err", pErr)
+				return 1
+			}
+			defer rp.Close()
+			planner = rp
+		default:
+			op, pErr := classic.NewOpenAICompatPlanner(classic.OpenAICompatConfig{
+				Endpoint:              resolved.Endpoint,
+				AllowLANPlaintextHTTP: persistedCfg.Privacy.AllowLANPlaintextHTTP,
+				Model:                 resolved.Model,
+				APIKeyBytes:           resolved.APIKey,
+				SendImage:             plannerSendImage,
+			})
+			if pErr != nil {
+				logger.Error("init OpenAI-compat classic planner failed", "err", pErr)
+				return 1
+			}
+			defer op.Close()
+			planner = op
+		}
 	}
-
-	var planner classic.Planner
-	switch resolved.Protocol {
-	case config.CustomProtocolAnthropic:
-		ap, pErr := classic.NewAnthropicCompatPlanner(classic.AnthropicCompatConfig{
-			Endpoint:    resolved.Endpoint,
-			Model:       resolved.Model,
-			APIKeyBytes: resolved.APIKey,
-			SendImage:   plannerSendImage,
-		})
-		if pErr != nil {
-			logger.Error("init Anthropic classic planner failed", "err", pErr)
-			return 1
-		}
-		defer ap.Close()
-		planner = ap
-	case config.CustomProtocolOpenAIResponses:
-		rp, pErr := classic.NewOpenAIResponsesPlanner(classic.OpenAICompatConfig{
-			Endpoint:    resolved.Endpoint,
-			Model:       resolved.Model,
-			APIKeyBytes: resolved.APIKey,
-			SendImage:   plannerSendImage,
-		})
-		if pErr != nil {
-			logger.Error("init OpenAI Responses classic planner failed", "err", pErr)
-			return 1
-		}
-		defer rp.Close()
-		planner = rp
-	default:
-		op, pErr := classic.NewOpenAICompatPlanner(classic.OpenAICompatConfig{
-			Endpoint:    resolved.Endpoint,
-			Model:       resolved.Model,
-			APIKeyBytes: resolved.APIKey,
-			SendImage:   plannerSendImage,
-		})
-		if pErr != nil {
-			logger.Error("init OpenAI-compat classic planner failed", "err", pErr)
-			return 1
-		}
-		defer op.Close()
-		planner = op
-	}
-	decider := buildRuntimeDecisionRouterWithLocal(persistedCfg.Decision, persistedCfg.LocalLLM, secReader)
-	vlmGrounder := buildRuntimeVLMGrounderWithLocal(persistedCfg.Grounding, persistedCfg.LocalLLM, secReader)
+	decider := buildRuntimeDecisionRouterWithPolicy(persistedCfg.Decision, persistedCfg.LocalLLM, secReader, persistedCfg.Privacy.AllowLANPlaintextHTTP, logger)
+	vlmGrounder := buildRuntimeVLMGrounderWithPolicy(persistedCfg.Grounding, persistedCfg.LocalLLM, secReader, persistedCfg.Privacy.AllowLANPlaintextHTTP, logger)
 
 	var excludePIDs []int
 	if excludePID > 0 {
@@ -438,8 +466,15 @@ func main() {
 	configPath := flag.String("config", "", "Optional path to Dive Makeup config.json (defaults to OS user config path; supplies L3 Planner & L1 Decision)")
 	ticketFile := flag.String("ticket-file", "", "Optional one-shot 0600 IPC ticket file to submit a proposal or run Classic task")
 	proposalFile := flag.String("proposal-file", "", "Path to JSON proposal file (or '-' for stdin; avoids argv exposure)")
-	proposalJSON := flag.String("proposal-json", "", "Deprecated: inline JSON proposal (prefer -proposal-file to avoid argv exposure)")
-	classicPrompt := flag.String("classic-prompt", "", "Optional Classic Engine task goal (requires -ticket-file, -classic-endpoint, -classic-model)")
+	proposalJSON := flag.String("proposal-json", "", "Removed (fail-closed): inline JSON proposal is rejected; use -proposal-file or stdin")
+	classicPrompt := flag.String("classic-prompt", "", "Removed (fail-closed): inline prompt is rejected; use -classic-prompt-file or -classic-prompt-stdin")
+	classicPromptFile := flag.String("classic-prompt-file", "", "Preferred safe path to Classic Engine task goal text file (avoids argv exposure)")
+	classicPromptStdin := flag.Bool("classic-prompt-stdin", false, "Preferred safe path: read Classic Engine task goal from stdin")
+	readonlyBridge := flag.Bool("readonly-bridge", false, "Run strictly isolated read-only CLI bridge IPC server (MsgCLIBridge only)")
+	bridgeSocket := flag.String("bridge-socket", "", "AF_UNIX socket path for -readonly-bridge mode")
+	bridgeTicket := flag.String("bridge-ticket", "", "One-shot 0600 RoleUI ticket path for -readonly-bridge mode")
+	bridgePeerPID := flag.Int("bridge-peer-pid", 0, "Expected launcher peer PID for -readonly-bridge OS peer check (defaults to parent PID)")
+	bridgePeerBin := flag.String("bridge-peer-bin", "", "Expected launcher peer binary path for -readonly-bridge OS peer check")
 	classicTaskID := flag.String("classic-task-id", "", "Optional explicit task ID for Classic Engine mode")
 	classicProvider := flag.String("classic-provider", "openai", "Classic planner protocol: openai or anthropic")
 	classicEndpoint := flag.String("classic-endpoint", "", "HTTPS or loopback model endpoint for Classic Engine")
@@ -455,8 +490,36 @@ func main() {
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
-	if *ticketFile != "" && (strings.TrimSpace(*classicPrompt) != "" || strings.TrimSpace(*classicResumeCheckpoint) != "") {
-		os.Exit(runClassicTask(logger, *configPath, *ticketFile, *classicTaskID, *classicPrompt, *classicProvider, *classicEndpoint, *classicModel, *classicKeyEnv, *classicShareMode, *classicDisplayIDs, *classicExcludePID, *classicMaxSteps, *classicApprovalWait, *classicResumeCheckpoint))
+	if *proposalJSON != "" {
+		logger.Error("fail-closed: -proposal-json is deprecated and rejected because inline argv exposes payloads; migrate to -proposal-file <path> or -proposal-file - (stdin)")
+		os.Exit(1)
+	}
+	if *classicPrompt != "" {
+		logger.Error("fail-closed: -classic-prompt is rejected because inline argv exposes task goals in process listings; migrate to -classic-prompt-file <path> or -classic-prompt-stdin")
+		os.Exit(1)
+	}
+
+	if *readonlyBridge {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		if err := RunReadOnlyBridgeServer(ctx, *bridgeSocket, *bridgeTicket, *bridgePeerPID, *bridgePeerBin, logger); err != nil {
+			logger.Error("readonly CLI bridge server failed", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *ticketFile != "" && (strings.TrimSpace(*classicPromptFile) != "" || *classicPromptStdin || strings.TrimSpace(*classicResumeCheckpoint) != "") {
+		resolvedPrompt, promptErr := loadClassicPrompt(*classicPromptFile, *classicPromptStdin)
+		if promptErr != nil {
+			logger.Error("load classic prompt failed", "err", promptErr)
+			os.Exit(1)
+		}
+		if strings.TrimSpace(resolvedPrompt) == "" && strings.TrimSpace(*classicResumeCheckpoint) == "" {
+			logger.Error("load classic prompt failed: empty task goal")
+			os.Exit(1)
+		}
+		os.Exit(runClassicTask(logger, *configPath, *ticketFile, *classicTaskID, resolvedPrompt, *classicProvider, *classicEndpoint, *classicModel, *classicKeyEnv, *classicShareMode, *classicDisplayIDs, *classicExcludePID, *classicMaxSteps, *classicApprovalWait, *classicResumeCheckpoint))
 	}
 
 	if *ticketFile != "" {
@@ -476,10 +539,8 @@ func main() {
 				logger.Error("read proposal file failed", "err", err)
 				os.Exit(1)
 			}
-		case *proposalJSON != "":
-			rawProp = []byte(*proposalJSON)
 		default:
-			logger.Error("-proposal-file (or -classic-prompt) is required when -ticket-file is set")
+			logger.Error("-proposal-file (or -classic-prompt-file/-classic-prompt-stdin) is required when -ticket-file is set")
 			os.Exit(1)
 		}
 		var prop domain.ActionProposal
@@ -562,4 +623,29 @@ func main() {
 		"control": string(sm.Snapshot().Control),
 	})
 	fmt.Fprintf(os.Stderr, "dive-runtime ok: epoch=%d parsed_annotations=%d\n", epochs.Current(), len(cmds))
+}
+
+func loadClassicPrompt(filePath string, fromStdin bool) (string, error) {
+	const maxPromptBytes = 1 << 20
+	if fromStdin {
+		raw, err := io.ReadAll(io.LimitReader(os.Stdin, maxPromptBytes+1))
+		if err != nil {
+			return "", err
+		}
+		if len(raw) > maxPromptBytes {
+			return "", fmt.Errorf("classic prompt from stdin exceeds %d bytes", maxPromptBytes)
+		}
+		return strings.TrimSpace(string(raw)), nil
+	}
+	if strings.TrimSpace(filePath) != "" {
+		raw, err := os.ReadFile(filePath)
+		if err != nil {
+			return "", err
+		}
+		if len(raw) > maxPromptBytes {
+			return "", fmt.Errorf("classic prompt file exceeds %d bytes", maxPromptBytes)
+		}
+		return strings.TrimSpace(string(raw)), nil
+	}
+	return "", nil
 }

@@ -35,12 +35,13 @@ var (
 // OpenAICompatVLMOptions configures an OpenAI-compatible Vision Language Model (Qwen2.5-VL,
 // Qwen3-VL, UI-TARS, GPT-4o, Gemini OpenAI-compat, or local llama-server / Ollama) as an L2 VLMResolver.
 type OpenAICompatVLMOptions struct {
-	Endpoint   string                 // Full /chat/completions or /responses URL or base URL (HTTPS required for remote; HTTP allowed on loopback).
-	Protocol   config.CustomProtocol  // CustomProtocolOpenAI (default) or CustomProtocolOpenAIResponses.
-	Model      string                 // Model identifier (e.g. "Qwen/Qwen2.5-VL-7B-Instruct").
-	Secret     func() ([]byte, error) // Dynamic secret callback; returned slice is zeroed immediately after use.
-	Timeout    time.Duration
-	HTTPClient *http.Client
+	Endpoint              string                 // Full /chat/completions or /responses URL or base URL (HTTPS required for remote; HTTP allowed on loopback or opted-in numeric LAN).
+	AllowLANPlaintextHTTP bool                   // Allows plain http:// only for numeric RFC1918 IPv4 or IPv6 ULA with explicit port.
+	Protocol              config.CustomProtocol  // CustomProtocolOpenAI (default) or CustomProtocolOpenAIResponses.
+	Model                 string                 // Model identifier (e.g. "Qwen/Qwen2.5-VL-7B-Instruct").
+	Secret                func() ([]byte, error) // Dynamic secret callback; returned slice is zeroed immediately after use.
+	Timeout               time.Duration
+	HTTPClient            *http.Client
 }
 
 // OpenAICompatVLMResolver implements VLMResolver over OpenAI-compatible Chat Completions or OpenAI Responses endpoints.
@@ -63,7 +64,7 @@ func NewOpenAICompatVLMResolver(opts OpenAICompatVLMOptions) (*OpenAICompatVLMRe
 	if proto != config.CustomProtocolOpenAI && proto != config.CustomProtocolOpenAIResponses {
 		return nil, fmt.Errorf("grounding vlm: unsupported protocol %q", proto)
 	}
-	ep, err := normalizeGroundingEndpointForProtocol(opts.Endpoint, proto)
+	ep, err := normalizeGroundingEndpointForProtocolWithPolicy(opts.Endpoint, proto, opts.AllowLANPlaintextHTTP)
 	if err != nil {
 		return nil, err
 	}
@@ -101,11 +102,15 @@ func NewOpenAICompatVLMResolver(opts OpenAICompatVLMOptions) (*OpenAICompatVLMRe
 }
 
 func normalizeGroundingEndpoint(raw string) (string, error) {
-	return normalizeGroundingEndpointForProtocol(raw, config.CustomProtocolOpenAI)
+	return normalizeGroundingEndpointForProtocolWithPolicy(raw, config.CustomProtocolOpenAI, false)
 }
 
 func normalizeGroundingEndpointForProtocol(raw string, proto config.CustomProtocol) (string, error) {
-	verified, err := config.VerifyCustomHTTPEndpoint(raw)
+	return normalizeGroundingEndpointForProtocolWithPolicy(raw, proto, false)
+}
+
+func normalizeGroundingEndpointForProtocolWithPolicy(raw string, proto config.CustomProtocol, allowLANPlaintext bool) (string, error) {
+	verified, err := config.VerifyCustomHTTPEndpointWithPolicy(raw, allowLANPlaintext)
 	if err != nil {
 		return "", fmt.Errorf("grounding vlm: invalid endpoint: %w", err)
 	}

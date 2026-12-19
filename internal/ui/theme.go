@@ -1,13 +1,109 @@
 package ui
 
 import (
+	"runtime"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+// Baseline typography constants for readable UI text across platforms.
+const (
+	// MinBodyFontSize is the minimum acceptable body font size for readability.
+	MinBodyFontSize float32 = 13
+	// CaptionFontSize is the baseline font size for muted captions and status pills
+	// across theme.go and v0.7.0 surfaces; legacy dense panels migrate incrementally
+	// (and styleKeycap intentionally remains 12 as the micro-keycap exception).
+	CaptionFontSize float32 = 13
+)
+
+// RadiusSpec defines platform-adaptive corner radii (in DIPs) for native OS visual fidelity.
+type RadiusSpec struct {
+	Window  float32
+	Bar     float32
+	Card    float32
+	Pill    float32
+	Button  float32
+	Segment float32
+	Input   float32
+}
+
+// RadiusSpecForOS returns platform-appropriate corner radii for macOS, Windows, or Linux/other.
+func RadiusSpecForOS(goos string) RadiusSpec {
+	switch goos {
+	case "darwin":
+		return RadiusSpec{
+			Window:  24,
+			Bar:     22,
+			Card:    16,
+			Pill:    999,
+			Button:  999,
+			Segment: 10,
+			Input:   12,
+		}
+	case "windows":
+		return RadiusSpec{
+			Window:  8,
+			Bar:     12,
+			Card:    8,
+			Pill:    6,
+			Button:  6,
+			Segment: 6,
+			Input:   6,
+		}
+	default:
+		return RadiusSpec{
+			Window:  14,
+			Bar:     16,
+			Card:    12,
+			Pill:    999,
+			Button:  8,
+			Segment: 8,
+			Input:   10,
+		}
+	}
+}
+
+// ActiveRadiusSpec returns the RadiusSpec matching the running OS.
+func ActiveRadiusSpec() RadiusSpec {
+	return RadiusSpecForOS(runtime.GOOS)
+}
+
+// PlatformBarRadius returns the active platform's floating bar corner radius.
+func PlatformBarRadius() float32 { return ActiveRadiusSpec().Bar }
+
+// PlatformCardRadius returns the active platform's card container corner radius.
+func PlatformCardRadius() float32 { return ActiveRadiusSpec().Card }
+
+// PlatformButtonRadius returns the active platform's button corner radius.
+func PlatformButtonRadius() float32 { return ActiveRadiusSpec().Button }
+
+// PlatformWindowRadius returns the active platform's window corner radius.
+func PlatformWindowRadius() float32 { return ActiveRadiusSpec().Window }
+
+// PlatformVibrancyForOS returns the honest native MyGo Vibrancy backdrop supported on goos.
+// On Linux (where MyGo provides no OS compositor vibrancy backdrop), it returns mygo.VibrancyNone
+// so callers fall back transparently to Glacier Ceramic surfaces / plugins/glass shaders.
+func PlatformVibrancyForOS(goos string, popover bool) mygo.Vibrancy {
+	switch goos {
+	case "darwin":
+		if popover {
+			return mygo.VibrancyPopover
+		}
+		return mygo.VibrancyGlass
+	case "windows":
+		if popover {
+			return mygo.VibrancyAcrylic
+		}
+		return mygo.VibrancyMica
+	default:
+		return mygo.VibrancyNone
+	}
+}
 
 // ThemeMode selects the Glacier Ceramic surface polarity.
 type ThemeMode string
@@ -41,20 +137,20 @@ func GlacierLightTheme() *ui.Theme {
 	t.Border = s.Hex("#E1E8F2")
 	t.BorderStrong = s.Hex("#C3D2E5")
 	t.Text = s.Hex("#0E1A33")
-	t.TextMuted = s.Hex("#5B6B82")
+	t.TextMuted = s.Hex("#52627A")
 	t.Accent = s.Hex("#2563EB")
 	t.AccentHover = s.Hex("#1D4ED8")
 	t.AccentPressed = s.Hex("#1E40AF")
 	t.AccentText = s.Hex("#FFFFFF")
 	t.InactiveAccent = s.Hex("#64748B")
-	t.Danger = s.Hex("#DC2626")
-	t.Warning = s.Hex("#D97706")
-	t.Success = s.Hex("#059669")
+	t.Danger = s.Hex("#B91C1C")
+	t.Warning = s.Hex("#92400E")
+	t.Success = s.Hex("#047857")
 	t.Selection = s.RGBA(37, 99, 235, 0.18)
 	t.Focus = s.Hex("#3B82F6")
 	t.FocusRingWidth = 2
 	t.FocusRingOffset = 2
-	t.Scrollbar = s.RGBA(91, 107, 130, 0.30)
+	t.Scrollbar = s.RGBA(82, 98, 122, 0.30)
 	t.ScrollbarWidth = 6
 	t.Radius = 10
 	t.FontSize = 14
@@ -125,17 +221,17 @@ var (
 	tokBorderDivider  = s.LightDark(s.Hex("#EDF1F7"), s.Hex("#1C2943"))
 	tokInkPrimary     = s.LightDark(s.Hex("#0E1A33"), s.Hex("#F3F6FB"))
 	tokInkSecondary   = s.LightDark(s.Hex("#46566E"), s.Hex("#C5D0E0"))
-	tokInkMuted       = s.LightDark(s.Hex("#5B6B82"), s.Hex("#9AA9C0"))
+	tokInkMuted       = s.LightDark(s.Hex("#52627A"), s.Hex("#9AA9C0"))
 	tokAccent         = s.LightDark(s.Hex("#2563EB"), s.Hex("#60A5FA"))
 	tokAccentStrong   = s.LightDark(s.Hex("#1D4ED8"), s.Hex("#93C5FD"))
 	tokAccentSoft     = s.LightDark(s.Hex("#EAF1FE"), s.RGBA(96, 165, 250, 0.16))
 	tokAccentInk      = s.LightDark(s.Hex("#1D4ED8"), s.Hex("#93C5FD"))
 	tokStatusOKBg     = s.LightDark(s.Hex("#ECFDF5"), s.RGBA(16, 185, 129, 0.16))
-	tokStatusOKFg     = s.LightDark(s.Hex("#059669"), s.Hex("#34D399"))
+	tokStatusOKFg     = s.LightDark(s.Hex("#047857"), s.Hex("#34D399"))
 	tokStatusWarnBg   = s.LightDark(s.Hex("#FFFBEB"), s.RGBA(245, 158, 11, 0.16))
-	tokStatusWarnFg   = s.LightDark(s.Hex("#D97706"), s.Hex("#FBBF24"))
+	tokStatusWarnFg   = s.LightDark(s.Hex("#92400E"), s.Hex("#FBBF24"))
 	tokStatusDangerBg = s.LightDark(s.Hex("#FEF2F2"), s.RGBA(239, 68, 68, 0.16))
-	tokStatusDangerFg = s.LightDark(s.Hex("#DC2626"), s.Hex("#F87171"))
+	tokStatusDangerFg = s.LightDark(s.Hex("#B91C1C"), s.Hex("#F87171"))
 	tokGlassSurface   = s.LightDark(s.RGBA(252, 254, 255, 0.92), s.RGBA(17, 25, 40, 0.88))
 	tokGlassTint      = s.LightDark(s.RGBA(255, 255, 255, 0.88), s.RGBA(15, 23, 42, 0.78))
 	tokGlassRim       = s.LightDark(s.RGBA(255, 255, 255, 0.96), s.RGBA(148, 163, 184, 0.24))
@@ -217,7 +313,7 @@ var (
 )
 
 // Shared typography & structural styles. Four tiers only:
-// Display 26 (page titles) · Title 16 (section & card titles) · Body 14 · Caption 12 (pills/keycaps).
+// Display 26 (page titles) · Title 16 (section & card titles) · Body 14 · Caption 13 (pills; keycaps 12).
 var (
 	stylePageTitle = s.Of(
 		s.FontSize(26),
@@ -242,7 +338,7 @@ var (
 		s.TextColor(tokInkSecondary),
 	)
 	styleMutedCaption = s.Of(
-		s.FontSize(12),
+		s.FontSize(CaptionFontSize),
 		s.TextColor(tokInkMuted),
 	)
 	styleCard = s.Of(
@@ -350,8 +446,23 @@ var (
 // glacierGlassMaterial returns Dive Makeup's GPU Liquid Glass material with subtle interactive rim lighting.
 func glacierGlassMaterial(interactive bool) glass.Glass {
 	return glass.Glass{
+		Style:       glass.Regular,
 		Tint:        tokGlassTint,
 		Interactive: interactive,
+	}
+}
+
+// glacierIslandMaterial returns the Liquid Glass material for floating island shells (LiveBar / QuickInput).
+// Prominent islands use the slightly denser ceramic surface tint with interactive hover/press rim lighting;
+// secondary islands delegate to the standard calm glacierGlassMaterial.
+func glacierIslandMaterial(prominent bool) glass.Glass {
+	if !prominent {
+		return glacierGlassMaterial(false)
+	}
+	return glass.Glass{
+		Style:       glass.Regular,
+		Tint:        tokGlassSurface,
+		Interactive: true,
 	}
 }
 
@@ -408,7 +519,7 @@ func renderStatusPill(textFn func() string, toneFn func() statusTone) {
 			}),
 		)
 		ui.Text(textFn).Style(
-			s.FontSize(12),
+			s.FontSize(CaptionFontSize),
 			s.FontWeight(s.Medium),
 			s.NoWrap(true),
 			s.TextColor(func() s.Color {

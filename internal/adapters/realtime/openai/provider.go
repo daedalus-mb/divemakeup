@@ -63,14 +63,15 @@ var _ realtime.Provider = (*Provider)(nil)
 
 // Options configures a single-use OpenAI Realtime WebSocket Tutor provider.
 type Options struct {
-	Secrets          config.SecretReader
-	Budget           *control.SessionBudget
-	Voice            string
-	Instructions     string
-	ReadLimitBytes   int64
-	DialTimeout      time.Duration
-	HandshakeTimeout time.Duration
-	WriteTimeout     time.Duration
+	Secrets           config.SecretReader
+	Budget            *control.SessionBudget
+	Voice             string
+	Instructions      string
+	LanguageDirective string
+	ReadLimitBytes    int64
+	DialTimeout       time.Duration
+	HandshakeTimeout  time.Duration
+	WriteTimeout      time.Duration
 	// testDialURL is strictly for in-package httptest unit tests (never exported).
 	testDialURL string
 }
@@ -420,6 +421,9 @@ func (p *Provider) sendSessionUpdate(ctx context.Context, model string) error {
 	inst := strings.TrimSpace(p.opts.Instructions)
 	if inst == "" {
 		inst = defaultTutorInstructions
+	}
+	if dir := strings.TrimSpace(p.opts.LanguageDirective); dir != "" {
+		inst = inst + "\n\n" + dir
 	}
 	// OpenAI Realtime GA session.update schema (Astra R01):
 	// type="realtime", output_modalities=["audio"] (streams both output_audio and output_audio_transcript),

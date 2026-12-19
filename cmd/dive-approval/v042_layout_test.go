@@ -12,6 +12,7 @@ import (
 // at the historical 440×240 minimum, long metadata, a long summary and a multi-line typed payload must
 // scroll inside the content region while Reject and Approve stay fully inside the window and clickable.
 func TestApprovalActionsStayVisibleWithLongContentAtMinimumSize(t *testing.T) {
+	useEnglishLocale(t)
 	now := time.Now()
 	m := NewApprovalModel(ApprovalPrompt{
 		ChallengeID:   "ch-long",
@@ -52,6 +53,7 @@ func TestApprovalActionsStayVisibleWithLongContentAtMinimumSize(t *testing.T) {
 // confirmation only unlocks after the CURRENT challenge's content is scrolled to its end, and the scroll
 // offset resets for every new challenge.
 func TestApprovalScrollConfirmRequiresReadingCurrentChallenge(t *testing.T) {
+	useEnglishLocale(t)
 	now := time.Now()
 	long := func(id string) ApprovalPrompt {
 		return ApprovalPrompt{
@@ -119,9 +121,10 @@ func TestApprovalScrollConfirmRequiresReadingCurrentChallenge(t *testing.T) {
 // physically overflows the bounded approval viewport MUST require scrolling to the end and clicking
 // confirmation before Approve Action can arm.
 func TestApprovalShortMultilineOverflowRequiresReadToBottom(t *testing.T) {
+	useEnglishLocale(t)
 	now := time.Now()
-	// 80 bytes (< 240B broker threshold), 10 lines -> overflows 440x240 bounded content viewport.
-	shortMultiline := "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nrm -rf /tmp/x"
+	// < 240B broker threshold, escaped multiline payload whose wrapped lines still overflow 440x240.
+	shortMultiline := "step-01-alpha\nstep-02-bravo\nstep-03-charlie\nstep-04-delta\nstep-05-echo\nstep-06-foxtrot\nstep-07-golf\nstep-08-hotel\nstep-09-india\nstep-10-juliet\nstep-11-kilo\nrm -rf /tmp/x"
 	if len(shortMultiline) >= 240 {
 		t.Fatalf("test precondition failed: payload must be <240 bytes, got %d", len(shortMultiline))
 	}
@@ -130,7 +133,7 @@ func TestApprovalShortMultilineOverflowRequiresReadToBottom(t *testing.T) {
 		Epoch:                11,
 		Source:               "runtime",
 		TargetApp:            "Terminal",
-		ActionSummary:        "Run pasted lines",
+		ActionSummary:        "Run pasted shell command sequence inside active terminal session",
 		TypedEcho:            shortMultiline,
 		RequireScrollConfirm: false,
 		RiskLabel:            "L3_high_risk",
@@ -185,6 +188,7 @@ func TestApprovalShortMultilineOverflowRequiresReadToBottom(t *testing.T) {
 // without the confirmation button perpetuating stale overflow, and all 3 action buttons must stay
 // inside the 440×240 minimum window while overflowing.
 func TestApprovalLongToFittingSequentialChallengeClearsOverflow(t *testing.T) {
+	useEnglishLocale(t)
 	now := time.Now()
 	var decisions []bool
 	m := NewApprovalModel(ApprovalPrompt{

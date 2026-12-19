@@ -235,6 +235,14 @@ func effectiveBaseInstructions(custom string) string {
 	return inst
 }
 
+func effectiveBaseInstructionsWithLang(custom, langDirective string) string {
+	base := effectiveBaseInstructions(custom)
+	if dir := strings.TrimSpace(langDirective); dir != "" {
+		return base + "\n\n" + dir
+	}
+	return base
+}
+
 func buildSessionUpdatePayload(eventID, voice, instructions string) ([]byte, error) {
 	v := strings.TrimSpace(voice)
 	if v == "" || len(v) > MaxVoiceNameBytes || strings.ContainsAny(v, "\r\n") {
