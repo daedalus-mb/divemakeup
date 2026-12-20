@@ -342,36 +342,49 @@ func TestV075_SubmitActivePromptExecModeLifecycleAndCancel(t *testing.T) {
 		t.Fatalf("initial running state mismatch: active=%v stage=%q", lb.ExecTaskActive.Get(), lb.ExecTaskStage.Get())
 	}
 
-	// Wait for awaiting_approval poll.
+	waitForDispatchedState := func(timeout time.Duration, cond func() bool) bool {
+		deadline := time.Now().Add(timeout)
+		for {
+			flushUIDispatcher(disp, WindowRoleLiveBar)
+			flushUIDispatcher(disp, WindowRoleQuickInput)
+			if cond() {
+				return true
+			}
+			if time.Now().After(deadline) {
+				return false
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	// Wait for awaiting_approval poll and UI dispatch.
 	select {
 	case <-pollCh:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for awaiting_approval poll")
 	}
-	flushUIDispatcher(disp, WindowRoleLiveBar)
-	flushUIDispatcher(disp, WindowRoleQuickInput)
-	if !lb.ExecTaskActive.Get() || lb.ExecTaskStage.Get() != c.ExecStageAwaitingApproval {
+	if !waitForDispatchedState(2*time.Second, func() bool {
+		return lb.ExecTaskActive.Get() && lb.ExecTaskStage.Get() == c.ExecStageAwaitingApproval
+	}) {
 		t.Fatalf("awaiting_approval state mismatch: active=%v stage=%q", lb.ExecTaskActive.Get(), lb.ExecTaskStage.Get())
 	}
 
-	// Wait for completed poll.
+	// Wait for completed poll and UI dispatch.
 	select {
 	case <-pollCh:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for completed poll")
 	}
-	flushUIDispatcher(disp, WindowRoleLiveBar)
-	flushUIDispatcher(disp, WindowRoleQuickInput)
 	wantDone := c.ExecStageCompleted + ": Wi-Fi enabled"
-	if lb.ExecTaskActive.Get() || lb.ExecTaskStage.Get() != "" {
-		t.Fatalf("completed state should clear active/stage: active=%v stage=%q", lb.ExecTaskActive.Get(), lb.ExecTaskStage.Get())
-	}
-	gotQIReply := strings.Join(qi.ReplyParagraphs.Get(), "\n")
-	if lb.TranscriptText.Get() != wantDone || gotQIReply != wantDone {
-		t.Fatalf("completed text mismatch: live=%q qi=%q want=%q", lb.TranscriptText.Get(), gotQIReply, wantDone)
-	}
-	if qi.Busy.Get() {
-		t.Fatal("expected QuickInput.Busy=false after completion")
+	if !waitForDispatchedState(2*time.Second, func() bool {
+		return !lb.ExecTaskActive.Get() && lb.ExecTaskStage.Get() == "" &&
+			lb.TranscriptText.Get() == wantDone &&
+			strings.Join(qi.ReplyParagraphs.Get(), "\n") == wantDone &&
+			!qi.Busy.Get()
+	}) {
+		gotQIReply := strings.Join(qi.ReplyParagraphs.Get(), "\n")
+		t.Fatalf("completed state mismatch: active=%v stage=%q live=%q qi=%q busy=%v want=%q",
+			lb.ExecTaskActive.Get(), lb.ExecTaskStage.Get(), lb.TranscriptText.Get(), gotQIReply, qi.Busy.Get(), wantDone)
 	}
 
 	// 3. Cancel active task via LiveBar.OnCancelExecTask.
