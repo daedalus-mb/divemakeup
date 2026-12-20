@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -150,6 +151,14 @@ func TestV071RedactUserHomePathPrecisionAndBounds(t *testing.T) {
 	}
 
 	t.Run("custom_home_env_prefix_redacted", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Setenv("USERPROFILE", `D:\Profiles\ann`)
+			got := RedactUserHomePath(`D:\Profiles\ann\config.json vs D:\Profiles\Public\status`)
+			if !strings.Contains(got, `~\config.json`) || !strings.Contains(got, `D:\Profiles\Public\status`) || strings.Contains(strings.ToLower(got), "ann") {
+				t.Fatalf("unexpected custom USERPROFILE redaction: %q", got)
+			}
+			return
+		}
 		t.Setenv("HOME", "/var/lib/ann")
 		got := RedactUserHomePath("/var/lib/ann/config.json vs /var/lib/dpkg/status")
 		if !strings.Contains(got, "~/config.json") || !strings.Contains(got, "/var/lib/dpkg/status") {
@@ -170,7 +179,11 @@ func TestV071RedactUserHomePathPrecisionAndBounds(t *testing.T) {
 	})
 
 	t.Run("generic_username_user_preserves_logs_but_redacts_paths_and_contexts", func(t *testing.T) {
-		t.Setenv("HOME", "/home/user")
+		if runtime.GOOS == "windows" {
+			t.Setenv("USERPROFILE", `C:\Users\user`)
+		} else {
+			t.Setenv("HOME", "/home/user")
+		}
 		in := `C:\Users\user\docs\a.txt OneDrive - user\b.txt sent by user; user denied permission`
 		got := RedactUserHomePath(in)
 		if !strings.Contains(got, `~\docs\a.txt`) {

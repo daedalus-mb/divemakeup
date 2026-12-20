@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -45,12 +46,14 @@ func TestV051Batch0CustomPrimaryFitsViewport600AndPresetExpandToggle(t *testing.
 		t.Fatal("expected Test Connection handler to fire at 920x600")
 	}
 
-	// Local Engine is now a first-class primary provider; Cloud Custom holds 7 cloud presets (4 visible + 3 hidden).
+	// Local Engine is now a first-class primary provider; Cloud Custom collapses to 3 visible chips so the
+	// preset bar never wraps into 3 lines on taller Ubuntu/Windows CJK font metrics.
 	if !tt.HasText(v050Label(LangZH, "provider_local_engine")) {
 		t.Fatal("expected first-class Local Engine provider chip on Primary pane")
 	}
-	if err := tt.Click("更多预设 (+3)"); err != nil {
-		t.Fatalf("click expand presets chip: %v", err)
+	wantExpand := fmt.Sprintf("%s (+%d)", v050Label(LangZH, "more_presets"), len(config.CustomPrimaryPresets())-3)
+	if err := tt.Click(wantExpand); err != nil {
+		t.Fatalf("click expand presets chip %q: %v", wantExpand, err)
 	}
 	tt.Frame()
 	if !st.ShowMoreCustomPresets.Get() {

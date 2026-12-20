@@ -1781,19 +1781,25 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 				curMod := strings.TrimSpace(signalStr(state.CustomModel))
 				allPresets := config.CustomPrimaryPresets()
 				expanded := state.ShowMoreCustomPresets != nil && state.ShowMoreCustomPresets.Get()
-				const collapsedLimit = 4
+				const collapsedLimit = 3
 				visible := allPresets
 				hiddenCount := 0
 				if !expanded && len(allPresets) > collapsedLimit {
-					visible = make([]config.CloudModelPreset, 0, collapsedLimit+1)
-					visible = append(visible, allPresets[:collapsedLimit]...)
-					for _, pr := range allPresets[collapsedLimit:] {
+					visible = make([]config.CloudModelPreset, 0, collapsedLimit)
+					activeIdx := -1
+					for i, pr := range allPresets {
 						if strings.EqualFold(curURL, pr.BaseURL) && strings.EqualFold(curMod, pr.Model) {
-							visible = append(visible, pr)
-						} else {
-							hiddenCount++
+							activeIdx = i
+							break
 						}
 					}
+					if activeIdx >= collapsedLimit {
+						visible = append(visible, allPresets[:collapsedLimit-1]...)
+						visible = append(visible, allPresets[activeIdx])
+					} else {
+						visible = append(visible, allPresets[:collapsedLimit]...)
+					}
+					hiddenCount = len(allPresets) - len(visible)
 				}
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
 					for _, pr := range visible {
