@@ -469,3 +469,74 @@ func TestParseStrictJSON_UTF8BOMTolerance(t *testing.T) {
 		t.Fatalf("BOM-only empty JSON should fail closed with ErrInvalidConfig, got %v", err)
 	}
 }
+
+func TestUIConfigActionFeedbackMotionValidationAndRoundTrip(t *testing.T) {
+	// EffectiveActionFeedbackMotion reader semantics (including fallback on empty/unknown).
+	for _, tc := range []struct {
+		raw  ActionMotionMode
+		want ActionMotionMode
+	}{
+		{"", ActionMotionFollowSystem},
+		{"   ", ActionMotionFollowSystem},
+		{ActionMotionFollowSystem, ActionMotionFollowSystem},
+		{"FULL", ActionMotionFull},
+		{" subtle ", ActionMotionSubtle},
+		{ActionMotionOff, ActionMotionOff},
+		{"unexpected_mode", ActionMotionFollowSystem},
+	} {
+		u := UIConfig{ActionFeedbackMotion: tc.raw}
+		if got := u.EffectiveActionFeedbackMotion(); got != tc.want {
+			t.Fatalf("EffectiveActionFeedbackMotion(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	// Config.Validate() accepts "", follow_system, full, subtle, off; strictly rejects anything else.
+	for _, valid := range []ActionMotionMode{"", ActionMotionFollowSystem, ActionMotionFull, ActionMotionSubtle, ActionMotionOff} {
+		cfg := DefaultConfig()
+		cfg.UI.ActionFeedbackMotion = valid
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("expected valid ActionFeedbackMotion %q, got %v", valid, err)
+		}
+	}
+	for _, invalid := range []ActionMotionMode{"bounce", "extreme", "none"} {
+		cfg := DefaultConfig()
+		cfg.UI.ActionFeedbackMotion = invalid
+		if err := cfg.Validate(); !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("expected ErrInvalidConfig for ActionFeedbackMotion %q, got %v", invalid, err)
+		}
+	}
+
+	// Persistence round-trip keeps ReduceMotion and ActionFeedbackMotion independent.
+	store, err := NewStore(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cfg := DefaultConfig()
+	cfg.UI.ReduceMotion = true
+	cfg.UI.ActionFeedbackMotion = ActionMotionSubtle
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	loaded, err := store.Load()
+	if err != nil || loaded.RecoveredFromCorrupt {
+		t.Fatalf("Load: res=%+v err=%v", loaded, err)
+	}
+	if !loaded.Config.UI.ReduceMotion {
+		t.Fatal("expected ReduceMotion=true preserved")
+	}
+	if loaded.Config.UI.ActionFeedbackMotion != ActionMotionSubtle {
+		t.Fatalf("expected ActionFeedbackMotion=%q, got %q", ActionMotionSubtle, loaded.Config.UI.ActionFeedbackMotion)
+	}
+
+	// ParseStrictJSON accepts action_feedback_motion and rejects invalid value.
+	parsed, err := ParseStrictJSON([]byte(`{"schema_version":1,"ui":{"language":"en","reduce_motion":false,"action_feedback_motion":"off"}}`))
+	if err != nil {
+		t.Fatalf("ParseStrictJSON valid action_feedback_motion: %v", err)
+	}
+	if parsed.UI.EffectiveActionFeedbackMotion() != ActionMotionOff || parsed.UI.ReduceMotion {
+		t.Fatalf("unexpected parsed UI config: %+v", parsed.UI)
+	}
+	if _, err := ParseStrictJSON([]byte(`{"schema_version":1,"ui":{"action_feedback_motion":"invalid"}}`)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for invalid action_feedback_motion in JSON, got %v", err)
+	}
+}

@@ -261,6 +261,21 @@ type Copy struct {
 	SettingsBudgetSoft        string
 	SettingsBudgetHard        string
 	SettingsReduceMotion      string
+	SettingsActionMotion      string
+	ActionMotionFollowSystem  string
+	ActionMotionFull          string
+	ActionMotionSubtle        string
+	ActionMotionOff           string
+	ActionBadgePending        string
+	ActionBadgeNotApproved    string
+	ActionBadgeTookOver       string
+	ActionBadgeTyping         string
+	ActionBadgeClick          string
+	ActionBadgeDoubleClick    string
+	ActionBadgeRightClick     string
+	ActionBadgeDrag           string
+	ActionBadgeScroll         string
+	ActionBadgeFocus          string
 	SettingsSaveBtn           string
 	SettingsSavedOK           string
 	SettingsInvalidNum        string
@@ -554,6 +569,21 @@ func copyEN() Copy {
 		SettingsBudgetSoft:          "Warn ($)",
 		SettingsBudgetHard:          "Limit ($)",
 		SettingsReduceMotion:        "Reduce Motion",
+		SettingsActionMotion:        "AI Cursor & Motion",
+		ActionMotionFollowSystem:    "Follow system",
+		ActionMotionFull:            "Full",
+		ActionMotionSubtle:          "Subtle",
+		ActionMotionOff:             "Off",
+		ActionBadgePending:          "Pending",
+		ActionBadgeNotApproved:      "Not approved",
+		ActionBadgeTookOver:         "You took over",
+		ActionBadgeTyping:           "Typing",
+		ActionBadgeClick:            "Click",
+		ActionBadgeDoubleClick:      "Double",
+		ActionBadgeRightClick:       "Right",
+		ActionBadgeDrag:             "Drag",
+		ActionBadgeScroll:           "Scroll",
+		ActionBadgeFocus:            "Focus",
 		SettingsSaveBtn:             "Save Changes",
 		SettingsSavedOK:             "Changes saved",
 		SettingsInvalidNum:          "Enter valid numbers for voice clip and budget limits.",
@@ -819,6 +849,21 @@ func copyZH() Copy {
 		SettingsBudgetSoft:          "提醒 ($)",
 		SettingsBudgetHard:          "上限 ($)",
 		SettingsReduceMotion:        "减少动态效果",
+		SettingsActionMotion:        "AI 光标与动效",
+		ActionMotionFollowSystem:    "跟随系统",
+		ActionMotionFull:            "完整",
+		ActionMotionSubtle:          "克制",
+		ActionMotionOff:             "关闭",
+		ActionBadgePending:          "待确认",
+		ActionBadgeNotApproved:      "未批准",
+		ActionBadgeTookOver:         "已由你接管",
+		ActionBadgeTyping:           "输入中",
+		ActionBadgeClick:            "点击",
+		ActionBadgeDoubleClick:      "双击",
+		ActionBadgeRightClick:       "右键",
+		ActionBadgeDrag:             "拖拽",
+		ActionBadgeScroll:           "滚动",
+		ActionBadgeFocus:            "切换窗口",
 		SettingsSaveBtn:             "保存更改",
 		SettingsSavedOK:             "更改已保存",
 		SettingsInvalidNum:          "请检查语音时长或费用护栏数字格式。",

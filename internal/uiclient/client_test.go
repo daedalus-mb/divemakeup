@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -396,5 +398,167 @@ func TestCLIBridgeTurnAutoTagAndCancelPropagation(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("expected CLIBridgeCancel to be sent after ctx cancellation")
+	}
+}
+
+func TestBrokerReadClientActionVisualRoundTripAndSanitization(t *testing.T) {
+	// Direct sanitization tests for NaN/Inf, invalid TargetRect, invisible runes, 24-rune cap, and deep-copy.
+	if got := sanitizeActionVisualFeedback(&ipc.ActionVisualFeedback{
+		Phase: "executing", ActionKind: "click", FromX: math.NaN(),
+	}); got != nil {
+		t.Fatalf("expected NaN FromX rejected, got %+v", got)
+	}
+	if got := sanitizeActionVisualFeedback(&ipc.ActionVisualFeedback{
+		Phase: "executing", ActionKind: "click", TargetY: math.Inf(1),
+	}); got != nil {
+		t.Fatalf("expected Inf TargetY rejected, got %+v", got)
+	}
+	if got := sanitizeActionVisualFeedback(&ipc.ActionVisualFeedback{
+		Phase: "unknown_phase", ActionKind: "click",
+	}); got != nil {
+		t.Fatalf("expected unknown phase rejected, got %+v", got)
+	}
+	if got := sanitizeActionVisualFeedback(&ipc.ActionVisualFeedback{
+		Phase: "executing", ActionKind: "shell_exec",
+	}); got != nil {
+		t.Fatalf("expected unknown action kind rejected, got %+v", got)
+	}
+
+	// Zero-size or non-finite TargetRect is dropped while keeping valid feedback.
+	for _, badRect := range []domain.Rect{
+		{X: 1, Y: 2, Width: 0, Height: 10},
+		{X: 1, Y: 2, Width: 10, Height: -5},
+		{X: math.NaN(), Y: 2, Width: 10, Height: 10},
+		{X: 1, Y: 2, Width: math.Inf(1), Height: 10},
+		{X: math.MaxFloat64, Y: 0, Width: math.MaxFloat64, Height: 10},
+		{X: 0, Y: math.MaxFloat64, Width: 10, Height: math.MaxFloat64},
+	} {
+		r := badRect
+		got := sanitizeActionVisualFeedback(&ipc.ActionVisualFeedback{
+			Seq: 1, Epoch: 1, Phase: "executing", ActionKind: "click",
+			TargetX: 10, TargetY: 20, TargetRect: &r, BadgeText: "Click",
+		})
+		if got == nil || got.TargetRect != nil {
+			t.Fatalf("expected bad TargetRect %+v dropped while keeping feedback, got %+v", badRect, got)
+		}
+	}
+
+	// Invisible rune stripping (Cc/Cf/Zl/Zp + domain.IsInvisibleTextRune) and 24-rune cap.
+	dirtyBadge := "\x00\x1b\u200B\u3164\u034F\u2800\u2028\u2029" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"
+	dirtyDisplay := "disp\u200B-1\x07\u3164"
+	srcRect := domain.Rect{X: 10, Y: 20, Width: 300, Height: 200}
+	src := &ipc.ActionVisualFeedback{
+		Seq:             9,
+		Epoch:           4,
+		Phase:           "executing",
+		ActionKind:      "drag",
+		DisplayID:       dirtyDisplay,
+		FromX:           15,
+		FromY:           25,
+		TargetX:         115,
+		TargetY:         225,
+		TargetRect:      &srcRect,
+		BadgeText:       dirtyBadge,
+		UpdatedAtUnixMs: 1234567890,
+	}
+	sanitized := sanitizeActionVisualFeedback(src)
+	if sanitized == nil {
+		t.Fatal("expected sanitized feedback, got nil")
+	}
+	if got := len([]rune(sanitized.BadgeText)); got != 24 {
+		t.Fatalf("expected 24-rune capped BadgeText, got %d (%q)", got, sanitized.BadgeText)
+	}
+	if sanitized.BadgeText != "ABCDEFGHIJKLMNOPQRSTUVWX" {
+		t.Fatalf("unexpected BadgeText after strip+cap: %q", sanitized.BadgeText)
+	}
+	if sanitized.DisplayID != "disp-1" {
+		t.Fatalf("unexpected DisplayID after strip: %q", sanitized.DisplayID)
+	}
+	// Deep-copy isolation: mutating src.TargetRect must not affect sanitized.TargetRect.
+	src.TargetRect.X = 9999
+	if sanitized.TargetRect == nil || sanitized.TargetRect.X != 10 {
+		t.Fatalf("expected deep-copied TargetRect isolated from caller mutation, got %+v", sanitized.TargetRect)
+	}
+
+	// End-to-end Status() IPC round-trip reusing MsgBrokerStatus.
+	dir, err := os.MkdirTemp("", "dv-uic-av-")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	peer := ipc.PeerIdentity{PID: os.Getpid(), BinaryPath: "/test/dive"}
+	auth := ipc.NewAuthenticator(30 * time.Second)
+	secBroker, err := auth.RegisterPrincipal("ui-av-1", domain.RoleUI, peer)
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	sock := filepath.Join(dir, "av.sock")
+	srv, err := ipc.NewServer(ipc.ServerConfig{
+		SocketPath:    sock,
+		Authenticator: auth,
+		PeerInspector: func(_ net.Conn) (ipc.PeerIdentity, error) { return peer, nil },
+		Handler: func(_ context.Context, _ ipc.VerifiedPrincipal, msgType string, _ []byte) (any, error) {
+			if msgType != ipc.MsgBrokerStatus {
+				return nil, ipc.ErrForbiddenRole
+			}
+			r := domain.Rect{X: 100, Y: 100, Width: 800, Height: 600}
+			return ipc.BrokerStatusResponse{
+				SessionID: "s-av",
+				Epoch:     5,
+				ActionVisual: &ipc.ActionVisualFeedback{
+					Seq:             12,
+					Epoch:           5,
+					Phase:           "executing",
+					ActionKind:      "type",
+					DisplayID:       "main\u200B",
+					TargetRect:      &r,
+					BadgeText:       "Typing\u3164\x00",
+					UpdatedAtUnixMs: 1700000000000,
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	ticket := filepath.Join(dir, "ui-av.ticket")
+	if err := ipc.WriteTicketFileExclusive(ticket, ipc.Ticket{
+		PrincipalID: "ui-av-1",
+		Role:        domain.RoleUI,
+		SocketPath:  sock,
+		SecretHex:   hex.EncodeToString(secBroker),
+	}); err != nil {
+		t.Fatalf("write ticket: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	bc, err := DialBrokerTicket(ctx, ticket)
+	if err != nil {
+		t.Fatalf("DialBrokerTicket: %v", err)
+	}
+	defer func() { _ = bc.Close() }()
+
+	st, err := bc.Status(ctx)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if st.ActionVisual == nil {
+		t.Fatal("expected ActionVisual in BrokerStatus")
+	}
+	if st.ActionVisual.Seq != 12 || st.ActionVisual.Epoch != 5 || st.ActionVisual.Phase != "executing" || st.ActionVisual.ActionKind != "type" {
+		t.Fatalf("unexpected ActionVisual: %+v", st.ActionVisual)
+	}
+	if st.ActionVisual.DisplayID != "main" || st.ActionVisual.BadgeText != "Typing" {
+		t.Fatalf("expected sanitized DisplayID=main BadgeText=Typing, got %q %q", st.ActionVisual.DisplayID, st.ActionVisual.BadgeText)
+	}
+	if strings.ContainsRune(st.ActionVisual.BadgeText, '\u3164') {
+		t.Fatal("invisible filler leaked through Status sanitization")
+	}
+	if st.ActionVisual.TargetRect == nil || st.ActionVisual.TargetRect.Width != 800 {
+		t.Fatalf("unexpected TargetRect: %+v", st.ActionVisual.TargetRect)
 	}
 }

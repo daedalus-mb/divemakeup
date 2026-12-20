@@ -24,7 +24,7 @@
 <p>
   <a href="#buscas-una-alternativa-open-source-a-skydive">Alternativa a Skydive</a> ·
   <a href="#capturas-del-producto">Capturas</a> ·
-  <a href="#novedades-en-v073">Novedades v0.7.3</a> ·
+  <a href="#novedades-en-v074">Novedades v0.7.4</a> ·
   <a href="https://dive.makeup/es/skills">Catálogo de Skills</a> ·
   <a href="#descargas-y-plataformas-compatibles">Descargas</a> ·
   <a href="#inicio-rápido">Inicio rápido</a> ·
@@ -42,7 +42,7 @@
 
 Si te gusta el flujo de anotación de pantalla en vivo y guía por voz impulsado por **OpenAI Skydive**, pero necesitas **soporte para Windows 10/11 y Linux**, **compatibilidad con macOS 14+**, **auditabilidad open-source total** o **traer tus propios modelos (BYOK) y tutoría local de $0**, **Dive Makeup** está construido desde cero exactamente para ese propósito:
 
-| Dimensión | OpenAI Skydive (Propietario) | Dive Makeup v0.7.3 (Alternativa Open-Source) |
+| Dimensión | OpenAI Skydive (Propietario) | Dive Makeup v0.7.4 (Alternativa Open-Source) |
 | :--- | :--- | :--- |
 | **Sistemas soportados** | Solo macOS 26+ en el lanzamiento | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **Licencia y runtime** | Cliente cerrado dentro de ChatGPT | **100 % Clean-Room Apache-2.0** Go puro + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RSS, sin Electron/WebView) |
@@ -55,7 +55,7 @@ Si te gusta el flujo de anotación de pantalla en vivo y guía por voz impulsado
 
 ## Capturas del producto
 
-Todas las capturas siguientes fueron tomadas directamente de Dive Makeup `v0.7.3` ejecutándose de forma nativa en macOS (2× Retina CoreText) y Windows 11 24H2 (Direct3D 11).
+Todas las capturas siguientes fueron tomadas directamente de Dive Makeup `v0.7.4` ejecutándose de forma nativa en macOS (2× Retina CoreText) y Windows 11 24H2 (Direct3D 11).
 
 <table>
   <tr>
@@ -150,7 +150,18 @@ Todas las capturas siguientes fueron tomadas directamente de Dive Makeup `v0.7.3
 
 ---
 
-## Novedades en v0.7.3
+## Novedades en v0.7.4
+
+`v0.7.4` presenta el **Cursor de Acción IA y Anillo Guía de 270° inspirado en el logotipo**, unificando el cursor fantasma de M1 Tutor/Skills y la retroalimentación visual en tiempo real de M1.5 con insignia de escritura sin texto plano y control de movimiento de 4 niveles en 8 idiomas:
+
+| Pilar | Mejoras en v0.7.4 |
+| :--- | :--- |
+| **Cursor IA del Logo y Anillo 270°** | Cursor vectorial y anillo guía de 270° unificados para M1 Tutor/Skills y retroalimentación de ejecución en vivo M1.5. |
+| **Sin Texto Plano e Insignias en 8 Idiomas** | Las acciones de escritura muestran únicamente `Escribiendo` (nunca texto plano ni secretos). Estados (`Pendiente`, `No aprobado`, `Control tuyo`) y chips de atajos en 8 idiomas. |
+| **Movimiento en 4 Niveles** | Selector `Sistema` / `Completo` / `Sutil` / `Desactivado` en Centro de Control y Ajustes Rápidos, con filtrado de epoch antiguo, limpieza TTL y borrado `0ms` al detener. |
+
+<details>
+<summary><strong>Resumen v0.7.3 (Captura nativa Linux M1 y mejoras de razonamiento)</strong></summary>
 
 `v0.7.3` añade **captura nativa de solo lectura Linux M1 (Issue #14, `purego`, `CGO_ENABLED=0`)**, **auto-inicio de micrófono en reposo en todas las plataformas** y **mejoras clave de proxy, seguridad y modelos de razonamiento** (la ejecución controlada Linux M1.5 sigue en Preview / Planificado; macOS y Windows ofrecen M1.5 completo):
 
@@ -173,6 +184,8 @@ Todas las capturas siguientes fueron tomadas directamente de Dive Makeup `v0.7.3
 | **Bóveda OS Keychain de 10 plataformas** | Almacenamiento nativo unificado en 10 plataformas (incl. **BigModel**, **ModelScope**, **Vercel AI Gateway**, **AMD Lemonade** y **Apple oMLX**) más **puertos loopback personalizados persistentes para Ollama / LM Studio**. |
 | **13 Desktop Skills oficiales (8 idiomas UI)** | Las 13 guías visuales oficiales se muestran en **8 idiomas de interfaz** conservando definiciones **`SKILL.md` canónicas en inglés** y **aislamiento estricto de procedencia oficial**. |
 | **Seguridad y estabilidad** | Aprobación aislada **`460×280` en esquina segura** sincronizada con Broker (`MsgApprovalWindowBounds`), **activación pre-probe de `WDA_EXCLUDEFROMCAPTURE` en Windows**, **eliminación de interbloqueo AB-BA**, **piso de privacidad UAC en 8 idiomas y Polkit**, **`RedactUserHomePath` sin regex** y licencia estándar **`Apache-2.0` `LICENSE`**. |
+
+</details>
 
 <details>
 <summary><strong>Base v0.7.0 (Isla Flotante, registro de 10 plataformas e Issues #11 y #12)</strong></summary>
@@ -277,9 +290,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.3 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.3 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.3 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.4 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.4 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.4 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -326,7 +339,8 @@ Para la verificación automatizada en escritorios reales, consulta **[`qa/README
 | **`v0.6.0`** | Publicado | **Ecosistema Desktop Skills** (`dive.makeup/es/skills`, 13 paquetes visuales Apache-2.0 firmados, `SKILL.md`, Record a Skill) y **cumplimiento / empaquetado dual-store** (consentimiento IA, MAS 0-SPI y MS Store WACK 24/24) |
 | **`v0.7.0`** | Publicado | **Isla Flotante (`260×44` + `368px` IslandSheet) y 8 filas de ajustes rápidos**, Onboarding de 4 pasos y 1+3 IA, registro de 10 plataformas, puentes CLI de solo lectura (`!mas && !msstore`), mascota RMS y movimiento overlay, `dive-approval` en 8 idiomas y **Issues #11 y #12** |
 | **`v0.7.1` – `v0.7.2`** | Publicado | **Isla Flotante y `44×44` MiniOrb verdaderamente transparentes en Windows 11**, **configuración simétrica 2+2**, **bóveda OS Keychain de 10 plataformas** + puertos loopback persistentes, **13 Desktop Skills (8 idiomas UI)**, aprobación `460×280` sincronizada (`MsgApprovalWindowBounds`), `WDA_EXCLUDEFROMCAPTURE` pre-probe, eliminación de deadlock AB-BA, piso UAC/Polkit 8 idiomas, `RedactUserHomePath` sin regex y `LICENSE` `Apache-2.0` estándar |
-| **`v0.7.3`** | **Publicado (Actual)** | **Captura nativa Linux M1 de solo lectura (Issue #14, Wayland Portal/PipeWire + X11 `purego`, `CGO_ENABLED=0`; M1.5 Preview/Planificado)**, auto-inicio Mic en reposo, `ProxyFromEnvironment`, endurecimiento Hangul filler, `max_tokens` para razonamiento, tolerancia UTF-8 BOM, Gemini Live `mediaResolution`, fallback GitHub 403/429 y `cloudflare/circl v1.6.3` |
+| **`v0.7.3`** | Publicado | **Captura nativa Linux M1 de solo lectura (Issue #14, Wayland Portal/PipeWire + X11 `purego`, `CGO_ENABLED=0`; M1.5 Preview/Planificado)**, auto-inicio Mic en reposo, `ProxyFromEnvironment`, endurecimiento Hangul filler, `max_tokens` para razonamiento, tolerancia UTF-8 BOM, Gemini Live `mediaResolution`, fallback GitHub 403/429 y `cloudflare/circl v1.6.3` |
+| **`v0.7.4`** | **Publicado (Actual)** | **Cursor de Acción IA y Anillo Guía de 270°** (cursor fantasma M1 + feedback en vivo M1.5), insignia `Escribiendo` sin texto plano, movimiento en 4 niveles e insignias en 8 idiomas |
 | **`v0.8` – `v0.9`** | Planificado | Memoria cifrada de contexto por tarea, **`Dive Runtime`** SDK headless en Go para agentes y **`Dive Benchmark`** suite pública reproducible |
 | **`v1.0`** | Planificado | Certificación multiplataforma estable, auditoría externa de seguridad y distribución completa en tiendas y gestores de paquetes |
 
@@ -340,7 +354,7 @@ Dive Makeup es una implementación **100 % Clean-Room Apache-2.0** sin código n
 - [Política de privacidad (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [Centro de soporte (`dive.makeup/support`)](https://dive.makeup/support)
 - [Especificación de diseño Glacier Ceramic &amp; Liquid Glass](docs/DESIGN.md)
-- [Hoja de ruta del producto (`v0.7.3` – `v1.0`)](docs/ROADMAP.md)
+- [Hoja de ruta del producto (`v0.7.4` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: Línea base de arquitectura](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: Límites de solo lectura M1](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: Ejecución controlada M1.5 y SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

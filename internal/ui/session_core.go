@@ -742,6 +742,7 @@ func BuildDecisionRouterWithPolicy(cfg config.DecisionConfig, localCfg config.Lo
 func (c *SessionCore) applyRuntimePreferences(cfg config.Config) {
 	if c.overlays != nil {
 		c.overlays.SetReduceMotion(cfg.UI.ReduceMotion)
+		c.overlays.SetActionMotionMode(cfg.UI.EffectiveActionFeedbackMotion())
 	}
 	type privacyPrefSetter interface {
 		SetPrivacyPreferences(protectTerminals bool, extraKeywords []string)

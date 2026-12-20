@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/web-casa/divemakeup/internal/decision"
@@ -190,6 +191,7 @@ type approvalTarget struct {
 	TargetRevision  uint64
 	RegionDigest    string
 	BeforeFrame     *image.RGBA
+	Layout          domain.CompositionLayout
 }
 
 type pendingChallenge struct {
@@ -265,6 +267,8 @@ type SafetyBroker struct {
 	webTaint                *WebTaintTracker
 	retryGuard              *DispatchedNoRetryGuard
 	recentClicks            []lastClickRecord
+	actionVisualSeq         uint64
+	lastActionVisual        *ipc.ActionVisualFeedback
 }
 
 // Config configures the sole trusted SafetyBroker instance.
@@ -424,6 +428,7 @@ func (b *SafetyBroker) BumpPolicyRevision() uint64 {
 	for id, ch := range b.challenges {
 		if ch.policyRevision != rev {
 			b.finishPendingActionLocked(ch.actionID, domain.OutcomeRejected)
+			b.recordActionVisualDeniedLocked(ch.epoch, ch.proposal, &ch.target.Window, ch.target.Layout)
 			delete(b.challenges, id)
 		}
 	}
@@ -555,6 +560,7 @@ func (b *SafetyBroker) onPrincipalDisconnectInternal(principalID string, instGen
 	for id, ch := range b.challenges {
 		if ch.principalID == principalID {
 			b.finishPendingActionLocked(ch.actionID, domain.OutcomeRejected)
+			b.recordActionVisualDeniedLocked(ch.epoch, ch.proposal, &ch.target.Window, ch.target.Layout)
 			delete(b.challenges, id)
 			clearedChallenges = true
 		}
@@ -626,6 +632,7 @@ func (b *SafetyBroker) CancelPrincipalAction(caller ipc.VerifiedPrincipal, actio
 		// Cancel ONLY this pending action and its associated challenge without touching unrelated actions or epoch!
 		if rec.challengeID != "" {
 			if ch, ok := b.challenges[rec.challengeID]; ok && ch.actionID == actionID && ch.leaseGen == leaseGen {
+				b.recordActionVisualDeniedLocked(ch.epoch, ch.proposal, &ch.target.Window, ch.target.Layout)
 				delete(b.challenges, rec.challengeID)
 			}
 		}
@@ -688,6 +695,242 @@ func (b *SafetyBroker) CancelPrincipalAction(caller ipc.VerifiedPrincipal, actio
 	return confirmed, ev.NewEpoch, cleanupErr
 }
 
+// LastActionVisual returns a deep copy of the broker's latest zero-secret action
+// visual feedback snapshot (or nil before any visual lifecycle event occurs).
+func (b *SafetyBroker) LastActionVisual() *ipc.ActionVisualFeedback {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pruneExpiredChallengesLocked(b.nowFn())
+	return cloneActionVisual(b.lastActionVisual)
+}
+
+func cloneActionVisual(src *ipc.ActionVisualFeedback) *ipc.ActionVisualFeedback {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if src.TargetRect != nil {
+		r := *src.TargetRect
+		cp.TargetRect = &r
+	}
+	return &cp
+}
+
+func mapVisualActionKind(kind domain.ActionKind) string {
+	switch kind {
+	case domain.ActionClick:
+		return "click"
+	case domain.ActionDoubleClick:
+		return "double_click"
+	case domain.ActionRightClick:
+		return "right_click"
+	case domain.ActionDrag:
+		return "drag"
+	case domain.ActionScroll:
+		return "scroll"
+	case domain.ActionHotkey, domain.ActionPress:
+		return "hotkey"
+	case domain.ActionText:
+		return "type"
+	case domain.ActionFocusWindow:
+		return "focus_window"
+	default:
+		return ""
+	}
+}
+
+func sanitizeBadgeString(s string, maxRunes int) string {
+	if maxRunes <= 0 || s == "" {
+		return ""
+	}
+	clean := strings.ToValidUTF8(s, "")
+	var b strings.Builder
+	b.Grow(len(clean))
+	for _, r := range clean {
+		if unicode.IsControl(r) ||
+			unicode.Is(unicode.Cf, r) ||
+			unicode.Is(unicode.Zl, r) ||
+			unicode.Is(unicode.Zp, r) ||
+			domain.IsInvisibleTextRune(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	trimmed := strings.TrimSpace(b.String())
+	if trimmed == "" {
+		return ""
+	}
+	var out strings.Builder
+	count := 0
+	for _, r := range trimmed {
+		if count >= maxRunes {
+			break
+		}
+		out.WriteRune(r)
+		count++
+	}
+	return out.String()
+}
+
+func isNonPointerVisualAction(kind domain.ActionKind) bool {
+	switch kind {
+	case domain.ActionText, domain.ActionHotkey, domain.ActionPress, domain.ActionFocusWindow:
+		return true
+	default:
+		return false
+	}
+}
+
+const maxHotkeyBadgeRunes = 16
+
+func sanitizeActionVisualBadge(proposal domain.ActionProposal) string {
+	switch proposal.Action.Kind {
+	case domain.ActionClick:
+		return "Click"
+	case domain.ActionDoubleClick:
+		return "Double"
+	case domain.ActionRightClick:
+		return "Right"
+	case domain.ActionDrag:
+		return "Drag"
+	case domain.ActionScroll:
+		return "Scroll"
+	case domain.ActionText:
+		// Zero-secret invariant: NEVER read proposal.Action.Text.
+		return "Typing"
+	case domain.ActionFocusWindow:
+		return "Focus"
+	case domain.ActionHotkey, domain.ActionPress:
+		fallback := "Hotkey"
+		if proposal.Action.Kind == domain.ActionPress {
+			fallback = "Key"
+		}
+		canon := domain.CanonicalizeActionKeys(proposal.Action.Keys, "")
+		if len(canon) == 0 {
+			return fallback
+		}
+		valid := make([]string, 0, len(canon))
+		for _, tok := range canon {
+			if !domain.IsKnownActionKeyToken(tok) {
+				return fallback
+			}
+			valid = append(valid, strings.ToLower(tok))
+		}
+		full := strings.Join(valid, "+")
+		if utf8.RuneCountInString(full) <= maxHotkeyBadgeRunes {
+			return full
+		}
+		// Truncate strictly on token boundary (never mid-word).
+		const ellipsis = "+…"
+		ellipsisRunes := utf8.RuneCountInString(ellipsis)
+		var out strings.Builder
+		used := 0
+		for i, tok := range valid {
+			tokRunes := utf8.RuneCountInString(tok)
+			sep := 0
+			if i > 0 {
+				sep = 1
+			}
+			if used+sep+tokRunes+ellipsisRunes > maxHotkeyBadgeRunes {
+				break
+			}
+			if i > 0 {
+				out.WriteByte('+')
+			}
+			out.WriteString(tok)
+			used += sep + tokRunes
+		}
+		if out.Len() == 0 {
+			return fallback
+		}
+		out.WriteString(ellipsis)
+		return out.String()
+	default:
+		return ""
+	}
+}
+
+func (b *SafetyBroker) resolveVisualDisplayID(proposal domain.ActionProposal, targetWin *domain.WindowIdentity, layout domain.CompositionLayout) string {
+	lookup := proposal
+	if isNonPointerVisualAction(proposal.Action.Kind) &&
+		proposal.Action.TargetPoint.X == 0 && proposal.Action.TargetPoint.Y == 0 &&
+		targetWin != nil && targetWin.Bounds.Valid() {
+		cx := targetWin.Bounds.X + targetWin.Bounds.Width/2
+		cy := targetWin.Bounds.Y + targetWin.Bounds.Height/2
+		if finiteFloat(cx) && finiteFloat(cy) {
+			lookup.Action.TargetPoint = domain.Point{X: cx, Y: cy}
+		}
+	}
+	return sanitizeBadgeString(
+		normalizedClickDisplayID(lookup, domain.ObservationSnapshot{Layout: layout}, b.physicalCoords),
+		128,
+	)
+}
+
+func (b *SafetyBroker) recordActionVisualLocked(phase string, epoch uint64, proposal domain.ActionProposal, targetWin *domain.WindowIdentity, layout domain.CompositionLayout, badge string) {
+	actionKind := mapVisualActionKind(proposal.Action.Kind)
+	if phase != "takeover" && phase != "idle" && actionKind == "" {
+		return
+	}
+	b.actionVisualSeq++
+	av := &ipc.ActionVisualFeedback{
+		Seq:             b.actionVisualSeq,
+		Epoch:           epoch,
+		Phase:           phase,
+		ActionKind:      actionKind,
+		BadgeText:       sanitizeBadgeString(badge, 24),
+		UpdatedAtUnixMs: b.nowFn().UTC().UnixMilli(),
+	}
+	if phase != "takeover" && phase != "idle" {
+		av.DisplayID = b.resolveVisualDisplayID(proposal, targetWin, layout)
+		switch proposal.Action.Kind {
+		case domain.ActionDrag:
+			if finiteFloat(proposal.Action.TargetPoint.X) && finiteFloat(proposal.Action.TargetPoint.Y) {
+				av.FromX = proposal.Action.TargetPoint.X
+				av.FromY = proposal.Action.TargetPoint.Y
+			}
+			if finiteFloat(proposal.Action.EndPoint.X) && finiteFloat(proposal.Action.EndPoint.Y) {
+				av.TargetX = proposal.Action.EndPoint.X
+				av.TargetY = proposal.Action.EndPoint.Y
+			}
+		case domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick, domain.ActionScroll:
+			if finiteFloat(proposal.Action.TargetPoint.X) && finiteFloat(proposal.Action.TargetPoint.Y) {
+				av.TargetX = proposal.Action.TargetPoint.X
+				av.TargetY = proposal.Action.TargetPoint.Y
+			}
+		case domain.ActionText, domain.ActionHotkey, domain.ActionPress, domain.ActionFocusWindow:
+			if proposal.Action.TargetPoint.X == 0 && proposal.Action.TargetPoint.Y == 0 {
+				if targetWin != nil && targetWin.Bounds.Valid() {
+					cx := targetWin.Bounds.X + targetWin.Bounds.Width/2
+					cy := targetWin.Bounds.Y + targetWin.Bounds.Height/2
+					if finiteFloat(cx) && finiteFloat(cy) {
+						av.TargetX = cx
+						av.TargetY = cy
+					}
+				}
+			} else if finiteFloat(proposal.Action.TargetPoint.X) && finiteFloat(proposal.Action.TargetPoint.Y) {
+				av.TargetX = proposal.Action.TargetPoint.X
+				av.TargetY = proposal.Action.TargetPoint.Y
+			}
+		}
+		if targetWin != nil && targetWin.Bounds.Valid() {
+			r := targetWin.Bounds
+			av.TargetRect = &r
+		}
+	}
+	b.lastActionVisual = av
+}
+
+func (b *SafetyBroker) recordActionVisualDeniedLocked(epoch uint64, proposal domain.ActionProposal, targetWin *domain.WindowIdentity, layout domain.CompositionLayout) {
+	if !b.epochs.IsValid(epoch) {
+		return
+	}
+	if b.lastActionVisual != nil && (b.lastActionVisual.Epoch > epoch || b.lastActionVisual.Phase == "takeover") {
+		return
+	}
+	b.recordActionVisualLocked("denied", epoch, proposal, targetWin, layout, "Not approved")
+}
+
 // HandleTakeover executes the measurable four-stage stop sequence (T0 -> T1 -> T2 -> T3):
 //   - T0 -> T1: lock-free atomic stopping flag + epoch revocation + in-flight context cancel;
 //   - T2: exclusive dispatchMu acquired (guaranteed no OS input can be submitted afterwards);
@@ -708,6 +951,7 @@ func (b *SafetyBroker) HandleTakeover(reason domain.RevocationReason, detail str
 	// Invalidate all pending challenges and repeat-click history under state lock.
 	b.mu.Lock()
 	b.recentClicks = nil
+	b.recordActionVisualLocked("takeover", ev.NewEpoch, domain.ActionProposal{}, nil, domain.CompositionLayout{}, "You took over")
 	clearedChallenges := len(b.challenges) > 0
 	for id, ch := range b.challenges {
 		b.finishPendingActionLocked(ch.actionID, domain.OutcomeRejected)
@@ -966,6 +1210,7 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 			TargetRevision:  obs.TargetRevision,
 			RegionDigest:    obs.TargetRegionDigest,
 			BeforeFrame:     beforeFrame,
+			Layout:          cloneLayout(obs.Layout),
 		}
 		prompt, err := b.mintChallenge(proposal, target, obs.Layout, policyRev, leaseGen, riskEval.EffectiveRisk, floorVerdict.NeedsHand, irreversible)
 		if err != nil {
@@ -991,6 +1236,7 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 		TargetRevision:  obs.TargetRevision,
 		RegionDigest:    obs.TargetRegionDigest,
 		BeforeFrame:     beforeFrame,
+		Layout:          cloneLayout(obs.Layout),
 	}
 	res, err := b.dispatch(ctx, proposal, &directTarget, policyRev, leaseGen, irreversible, false, false, time.Time{})
 	var esc *repeatClickEscalationError
@@ -1037,6 +1283,7 @@ func (b *SafetyBroker) escalateRepeatClickChallenge(
 		TargetRevision:  escObs.TargetRevision,
 		RegionDigest:    escObs.TargetRegionDigest,
 		BeforeFrame:     escFrame,
+		Layout:          cloneLayout(escObs.Layout),
 	}
 	prompt, err := b.mintChallenge(proposal, escTarget, escObs.Layout, policyRev, leaseGen, domain.RiskL3HighRisk, true, irreversible)
 	if err != nil {
@@ -1099,6 +1346,7 @@ func (b *SafetyBroker) SubmitApproval(ctx context.Context, approver ipc.Verified
 	failApproved := func(reason string, retErr error) (domain.ActionResult, error) {
 		b.mu.Lock()
 		b.finishPendingActionLocked(ch.actionID, domain.OutcomeRejected)
+		b.recordActionVisualDeniedLocked(ch.epoch, ch.proposal, &ch.target.Window, ch.target.Layout)
 		b.mu.Unlock()
 		return b.rejected(ch.proposal, reason), retErr
 	}
@@ -1326,6 +1574,7 @@ func (b *SafetyBroker) FailPendingChallenges(reason string) int {
 	count := len(b.challenges)
 	for id, ch := range b.challenges {
 		b.finishPendingActionLocked(ch.actionID, domain.OutcomeRejected)
+		b.recordActionVisualDeniedLocked(ch.epoch, ch.proposal, &ch.target.Window, ch.target.Layout)
 		delete(b.challenges, id)
 	}
 	b.mu.Unlock()
@@ -1345,6 +1594,25 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 	b.dispatchMu.Lock()
 	defer b.dispatchMu.Unlock()
 
+	var visualTargetWin *domain.WindowIdentity
+	var visualLayout domain.CompositionLayout
+	if expected != nil {
+		tw := expected.Window
+		visualTargetWin = &tw
+		visualLayout = expected.Layout
+	}
+	denyVisualIfPendingLocked := func() {
+		if fromApproval || (b.lastActionVisual != nil && b.lastActionVisual.Epoch == proposal.Epoch &&
+			(b.lastActionVisual.Phase == "pending_approval" || b.lastActionVisual.Phase == "executing")) {
+			b.recordActionVisualDeniedLocked(proposal.Epoch, proposal, visualTargetWin, visualLayout)
+		}
+	}
+	denyVisualIfPending := func() {
+		b.mu.Lock()
+		denyVisualIfPendingLocked()
+		b.mu.Unlock()
+	}
+
 	// Keep inflightCancel continuously owned from pre-dispatch verification all the way through
 	// executor.Execute (zero unprotected gap for CancelAction; Pi Shard A P1-4, Codex Shard A P1-3).
 	var activeVerifyCancel context.CancelFunc
@@ -1359,6 +1627,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 		releaseVerifyCancel()
 		b.mu.Lock()
 		b.finishPendingActionLocked(proposal.ActionID, domain.OutcomeRejected)
+		denyVisualIfPendingLocked()
 		b.mu.Unlock()
 		return b.rejected(proposal, reason), retErr
 	}
@@ -1490,6 +1759,12 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 		}
 	}
 
+	if hasVerifiedObs {
+		tw := resolvedTargetWindow(proposal, verifiedObs)
+		visualTargetWin = &tw
+		visualLayout = verifiedObs.Layout
+	}
+
 	b.mu.Lock()
 	leaseValid := b.writeOwnerID == proposal.PrincipalID &&
 		b.writeOwnerRole == proposal.PrincipalRole &&
@@ -1497,11 +1772,13 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 	rec, hasRec := b.actions[proposal.ActionID]
 	if !leaseValid {
 		b.finishPendingActionLocked(proposal.ActionID, domain.OutcomeRejected)
+		denyVisualIfPendingLocked()
 		b.mu.Unlock()
 		releaseVerifyCancel()
 		return b.rejected(proposal, ErrNoWriteLease.Error()), ErrNoWriteLease
 	}
 	if !hasRec || rec.state != actionPending {
+		denyVisualIfPendingLocked()
 		b.mu.Unlock()
 		releaseVerifyCancel()
 		return b.rejected(proposal, ErrDuplicateActionID.Error()), ErrDuplicateActionID
@@ -1575,6 +1852,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 
 	if proposal.Action.Hold {
 		if b.ledgerDegraded.Load() {
+			denyVisualIfPending()
 			finishAction(domain.OutcomeRejected)
 			return b.rejected(proposal, ErrLedgerDegraded.Error()), ErrLedgerDegraded
 		}
@@ -1583,6 +1861,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 			if err != nil {
 				rollbackPendingHolds()
 				b.ledgerDegraded.Store(true)
+				denyVisualIfPending()
 				finishAction(domain.OutcomeFailed)
 				return b.rejected(proposal, fmt.Sprintf("ledger persistence failed: %v", err)), err
 			}
@@ -1593,6 +1872,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 			if err != nil {
 				rollbackPendingHolds()
 				b.ledgerDegraded.Store(true)
+				denyVisualIfPending()
 				finishAction(domain.OutcomeFailed)
 				return b.rejected(proposal, fmt.Sprintf("ledger persistence failed: %v", err)), err
 			}
@@ -1607,6 +1887,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 	if err := ctx.Err(); err != nil {
 		releaseVerifyCancel()
 		rollbackPendingHolds()
+		denyVisualIfPending()
 		finishAction(domain.OutcomeRejected)
 		return b.rejected(proposal, "context cancelled"), err
 	}
@@ -1623,6 +1904,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 		}
 		cancel()
 		rollbackPendingHolds()
+		denyVisualIfPending()
 		finishAction(domain.OutcomeRejected)
 		if b.draining.Load() {
 			return b.rejected(proposal, ErrBrokerDraining.Error()), ErrBrokerDraining
@@ -1638,6 +1920,10 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 		activeVerifyCancel = nil
 	}
 
+	b.mu.Lock()
+	b.recordActionVisualLocked("executing", proposal.Epoch, proposal, visualTargetWin, visualLayout, sanitizeActionVisualBadge(proposal))
+	b.mu.Unlock()
+
 	submittedAtMono := b.nowFn()
 	submittedAt := submittedAtMono.UTC()
 	outcome, err := b.executor.Execute(execCtx, proposal.Action)
@@ -1648,6 +1934,20 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 	if err != nil && outcome == domain.OutcomeNotStarted {
 		outcome = domain.OutcomeFailed
 	}
+
+	b.mu.Lock()
+	if b.epochs.IsValid(proposal.Epoch) &&
+		(b.lastActionVisual == nil || (b.lastActionVisual.Epoch == proposal.Epoch && b.lastActionVisual.Phase != "takeover")) {
+		switch outcome {
+		case domain.OutcomeVerified, domain.OutcomeSubmitted:
+			b.recordActionVisualLocked("completed", proposal.Epoch, proposal, visualTargetWin, visualLayout, sanitizeActionVisualBadge(proposal))
+		case domain.OutcomeRejected:
+			b.recordActionVisualDeniedLocked(proposal.Epoch, proposal, visualTargetWin, visualLayout)
+		default:
+			b.recordActionVisualLocked("denied", proposal.Epoch, proposal, visualTargetWin, visualLayout, "Failed")
+		}
+	}
+	b.mu.Unlock()
 
 	if hasVerifiedObs {
 		b.recordClickOutcome(proposal, verifiedObs, submittedAtMono, outcome)
@@ -1788,6 +2088,7 @@ func (b *SafetyBroker) mintChallenge(
 	rec.challengeID = ch.challengeID
 	b.actions[proposal.ActionID] = rec
 	b.challenges[ch.challengeID] = ch
+	b.recordActionVisualLocked("pending_approval", ch.epoch, ch.proposal, &target.Window, target.Layout, "Pending")
 
 	sensitiveTarget := target.Window.IsSecureInput || target.Window.SensitiveApp || privacy.DefaultPolicy().ClassifyWindow(target.Window).HardFloor
 	typedEcho := ch.proposal.Action.Text
@@ -1953,6 +2254,9 @@ func (b *SafetyBroker) pruneExpiredChallengesLocked(now time.Time) {
 	for id, ch := range b.challenges {
 		if now.After(ch.expiresAt) || !b.epochs.IsValid(ch.epoch) || ch.policyRevision != b.policyRevision.Load() {
 			b.finishPendingActionLocked(ch.actionID, domain.OutcomeRejected)
+			if now.After(ch.expiresAt) || ch.policyRevision != b.policyRevision.Load() {
+				b.recordActionVisualDeniedLocked(ch.epoch, ch.proposal, &ch.target.Window, ch.target.Layout)
+			}
 			delete(b.challenges, id)
 		}
 	}
@@ -2270,6 +2574,11 @@ func validWriterRole(role domain.PrincipalRole) bool {
 		// RoleUI (read-only cmd/dive), RoleApproval, and RoleSupervisor NEVER hold write leases (ADR-0003).
 		return false
 	}
+}
+
+func cloneLayout(l domain.CompositionLayout) domain.CompositionLayout {
+	l.Tiles = slices.Clone(l.Tiles)
+	return l
 }
 
 func cloneProposal(p domain.ActionProposal) domain.ActionProposal {

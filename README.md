@@ -24,7 +24,7 @@
 <p>
   <a href="#looking-for-an-open-source-skydive-alternative">Skydive Alternative</a> ·
   <a href="#product-screenshots">Screenshots</a> ·
-  <a href="#whats-new-in-v073">What's New in v0.7.3</a> ·
+  <a href="#whats-new-in-v074">What's New in v0.7.4</a> ·
   <a href="https://dive.makeup/skills">Skills Catalog</a> ·
   <a href="#downloads--platform-support">Downloads</a> ·
   <a href="#quick-start">Quick Start</a> ·
@@ -42,7 +42,7 @@
 
 If you like the live screen-annotation and voice-guided desktop workflow pioneered by **OpenAI Skydive**, but need **Windows 10/11 &amp; Linux support**, **macOS 14+ compatibility**, **open-source auditability**, or **bring-your-own models (BYOK) &amp; local `$0` tutoring**, **Dive Makeup** is built cleanly from scratch for that exact role:
 
-| Dimension | OpenAI Skydive (Proprietary) | Dive Makeup v0.7.3 (Open-Source Alternative) |
+| Dimension | OpenAI Skydive (Proprietary) | Dive Makeup v0.7.4 (Open-Source Alternative) |
 | :--- | :--- | :--- |
 | **OS Support** | macOS 26+ only at launch | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **License &amp; Runtime** | Closed-source companion inside ChatGPT | **100% Clean-Room Apache-2.0** pure Go + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RSS, zero Electron / WebView) |
@@ -55,7 +55,7 @@ If you like the live screen-annotation and voice-guided desktop workflow pioneer
 
 ## Product Screenshots
 
-Every screenshot below is captured directly from Dive Makeup `v0.7.3` running natively on macOS (2× Retina CoreText SF Pro) and Windows 11 24H2 (Direct3D 11).
+Every screenshot below is captured directly from Dive Makeup `v0.7.4` running natively on macOS (2× Retina CoreText SF Pro) and Windows 11 24H2 (Direct3D 11).
 
 <table>
   <tr>
@@ -150,7 +150,18 @@ Every screenshot below is captured directly from Dive Makeup `v0.7.3` running na
 
 ---
 
-## What's New in v0.7.3
+## What's New in v0.7.4
+
+`v0.7.4` introduces the **Logo-Echoing AI Action Cursor &amp; 270° Guidance Ring** across both read-only M1 Tutor / Desktop Skills ghost cues and M1.5 real-time controlled execution visual feedback, with zero-plaintext typing safety and 4-level motion controls across all 8 locales:
+
+| Pillar | Capabilities Delivered in v0.7.4 |
+| :--- | :--- |
+| **Logo-Echoing AI Action Cursor &amp; 270° Ring** | Unified brand-derived vector cursor dart + open-quadrant 270° guidance ring shared by M1 read-only Tutor / Desktop Skills ghost cursors and M1.5 live execution visual feedback (`SafetyBroker` → sanitized `uiclient.ActionVisualFeedback` → `OverlayManager`). |
+| **Zero-Plaintext Typing &amp; 8-Locale Badges** | Typing actions strictly display a localized `Typing` micro-badge (never echoing plaintext or secrets). State badges (`Pending`, `Not approved`, `You took over`), action verbs (`Click`, `Double`, `Right`, `Drag`, `Scroll`, `Focus`), and safe hotkey chips localize across all 8 UI languages (`en`, `zh-CN`, `zh-TW`, `ja`, `de`, `ko`, `es`, `fr`). |
+| **4-Level Motion Intensity &amp; Safe Lifecycle** | `Follow system` / `Full` / `Subtle` / `Off` selector in Control Center → General plus an instant-apply Quick Settings cycle control, stale-epoch filtering, bounded terminal TTL fade-clear (`650ms`/`750ms`/`1800ms`), and immediate `0ms` clear on Stop / emergency stop. |
+
+<details>
+<summary><strong>v0.7.3 Highlights (Native Linux M1 Capture, Idle Mic Auto-Start &amp; Reasoning Fixes)</strong></summary>
 
 `v0.7.3` brings **native Linux M1 read-only screen capture (Issue #14, `CGO_ENABLED=0` via `purego`)**, **full-platform idle Mic auto-start**, and **high-ROI proxy, security &amp; reasoning-model fixes** on top of `v0.7.2`:
 
@@ -160,6 +171,8 @@ Every screenshot below is captured directly from Dive Makeup `v0.7.3` running na
 | **Idle Mic Auto-Start** | Pressing Mic while idle now starts the session cleanly on all platforms instead of displaying a misleading `"Sensitive Settings Changed"` warning. |
 | **Proxy &amp; Update-Check Resilience** | Added `http.ProxyFromEnvironment` (`HTTPS_PROXY` / `NO_PROXY`) to **OpenAI / Custom / Doubao** HTTP transports, plus GitHub API 403/429 rate-limit detection with unauthenticated HTML redirect fallback in opt-in update checks. |
 | **Security &amp; Reasoning-Model Fixes** | Escapes Hangul filler runes (`U+115F`/`U+1160`/`U+3164`/`U+FFA0`) in `cmd/dive-approval` and rejects them in workflow variables; raises reasoning-model `max_tokens` headroom in `TurnJudge` (`512` / `128` when thinking disabled) and OpenAI-compat VLM grounding (`512`); tolerates UTF-8 BOM in strict JSON config parsing; sends Gemini Live `mediaResolution: "MEDIA_RESOLUTION_HIGH"` when screen sharing is allowed; and upgrades `cloudflare/circl` to `v1.6.3`. |
+
+</details>
 
 <details>
 <summary><strong>v0.7.1 – v0.7.2 Highlights (Windows 11 True Transparency, 2+2 Setup &amp; 10-Platform Vault)</strong></summary>
@@ -317,9 +330,9 @@ go build -o bin/ ./cmd/...
 ./scripts/check_third_party_licenses.sh
 
 # Build reproducible installers locally
-VERSION=0.7.3 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.3 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.3 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.4 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.4 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.4 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -373,7 +386,8 @@ For real-OS desktop verification (`pywinauto` UIA + click-through + broker force
 | **`v0.6.0`** | Shipped | **Desktop Skills Ecosystem** (`dive.makeup/skills`, 13 signed Apache-2.0 visual packs, `SKILL.md` compat, Record a Skill) &amp; **Dual-Store Compliance / Packaging** (cloud AI consent gate, MAS 0-SPI &amp; Microsoft Store WACK 24/24) |
 | **`v0.7.0`** | Shipped | **Floating Island (`260×44` + `368px` IslandSheet) &amp; 8-Row Quick Settings**, 4-step Onboarding &amp; 1+3 AI setup, 10-platform Key Registry, read-only CLI Bridges (`!mas && !msstore`), Audio RMS Mascot &amp; overlay motion, hardened 8-locale `dive-approval`, and **Issues #11 &amp; #12** fixes |
 | **`v0.7.1` – `v0.7.2`** | Shipped | **Windows 11 true transparent Floating Island &amp; `44×44` MiniOrb compositing**, **Symmetric 2+2 Model Setup**, **10-platform OS Keychain Vault** + persistent loopback ports, **13 Desktop Skills in 8 UI languages**, broker-synced `460×280` approval (`MsgApprovalWindowBounds`), pre-probe `WDA_EXCLUDEFROMCAPTURE`, AB-BA deadlock elimination, 8-locale UAC/Polkit floor, zero-regex `RedactUserHomePath` &amp; standard `Apache-2.0` `LICENSE` |
-| **`v0.7.3`** | **Shipped (Current)** | **Native Linux M1 read-only capture (Issue #14, Wayland Portal/PipeWire + X11 via `purego`, `CGO_ENABLED=0`; M1.5 Preview/Planned)**, **full-platform idle Mic auto-start**, `ProxyFromEnvironment` (OpenAI/Custom/Doubao), Hangul filler approval/workflow hardening, reasoning-model `max_tokens` headroom, UTF-8 BOM config tolerance, Gemini Live `mediaResolution`, GitHub update-check 403/429 fallback &amp; `cloudflare/circl v1.6.3` |
+| **`v0.7.3`** | Shipped | **Native Linux M1 read-only capture (Issue #14, Wayland Portal/PipeWire + X11 via `purego`, `CGO_ENABLED=0`; M1.5 Preview/Planned)**, **full-platform idle Mic auto-start**, `ProxyFromEnvironment` (OpenAI/Custom/Doubao), Hangul filler approval/workflow hardening, reasoning-model `max_tokens` headroom, UTF-8 BOM config tolerance, Gemini Live `mediaResolution`, GitHub update-check 403/429 fallback &amp; `cloudflare/circl v1.6.3` |
+| **`v0.7.4`** | **Shipped (Current)** | **Logo-Echoing AI Action Cursor &amp; 270° Guidance Ring** (M1 Tutor/Skills ghost cursor + M1.5 real-time execution feedback), zero-plaintext `Typing` badge &amp; safe hotkey chips, 4-level motion intensity (`Follow system`/`Full`/`Subtle`/`Off`), bounded TTL clear &amp; 8-locale UI badges |
 | **`v0.8` – `v0.9`** | Planned | Task-scoped encrypted context memory, **`Dive Runtime`** headless Go SDK for AI harnesses &amp; **`Dive Benchmark`** reproducible public evaluation suite |
 | **`v1.0`** | Planned | Cross-platform stability certification, third-party security audit &amp; full store / package-manager distribution |
 
@@ -387,7 +401,7 @@ Dive Makeup is a **100% Clean-Room** Apache-2.0 implementation with zero AGPL, G
 - [Privacy Policy (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [Support Center (`dive.makeup/support`)](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass Design Specification](docs/DESIGN.md)
-- [Product Roadmap (`v0.7.3` – `v1.0`)](docs/ROADMAP.md)
+- [Product Roadmap (`v0.7.4` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: Architecture Baseline](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 Read-Only Boundaries](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 Controlled Execution &amp; SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

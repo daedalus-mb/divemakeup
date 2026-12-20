@@ -24,7 +24,7 @@
 <p>
   <a href="#auf-der-suche-nach-einer-open-source-skydive-alternative">Skydive-Vergleich</a> ·
   <a href="#produkt-screenshots">Screenshots</a> ·
-  <a href="#neu-in-v073">Neu in v0.7.3</a> ·
+  <a href="#neu-in-v074">Neu in v0.7.4</a> ·
   <a href="https://dive.makeup/de/skills">Skills-Katalog</a> ·
   <a href="#downloads--plattformunterstützung">Downloads</a> ·
   <a href="#schnellstart">Schnellstart</a> ·
@@ -42,7 +42,7 @@
 
 Wenn Sie den Live-Bildschirm-Annotations- und Sprach-Workflow von **OpenAI Skydive** schätzen, aber **Windows 10/11- &amp; Linux-Unterstützung**, **macOS 14+-Kompatibilität**, **vollständige Open-Source-Prüfbarkeit** oder **BYOK (eigene API-Keys) &amp; lokale 0-€-Modelle** benötigen, wurde **Dive Makeup** sauber von Grund auf genau dafür entwickelt:
 
-| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.7.3 (Open-Source-Alternative) |
+| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.7.4 (Open-Source-Alternative) |
 | :--- | :--- | :--- |
 | **Betriebssysteme** | Zum Start nur macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **Lizenz &amp; Laufzeit** | Geschlossener Client in ChatGPT | **100 % Clean-Room Apache-2.0**, reines Go + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RAM, kein Electron/WebView) |
@@ -55,7 +55,7 @@ Wenn Sie den Live-Bildschirm-Annotations- und Sprach-Workflow von **OpenAI Skydi
 
 ## Produkt-Screenshots
 
-Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.3` nativ auf macOS (2× Retina CoreText) und Windows 11 24H2 (Direct3D 11).
+Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.4` nativ auf macOS (2× Retina CoreText) und Windows 11 24H2 (Direct3D 11).
 
 <table>
   <tr>
@@ -150,7 +150,18 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.3` nativ auf mac
 
 ---
 
-## Neu in v0.7.3
+## Neu in v0.7.4
+
+`v0.7.4` bringt den **Logo-abgestimmten KI-Aktionszeiger &amp; 270°-Führungsring** für M1-Tutor-/Skills-Geisterzeiger sowie Echtzeit-Feedback der gesteuerten M1.5-Ausführung – ohne Klartext-Eingaben und mit 4-stufiger Bewegungssteuerung in 8 Sprachen:
+
+| Säule | Funktionen in v0.7.4 |
+| :--- | :--- |
+| **Logo-KI-Zeiger &amp; 270°-Ring** | Einheitlicher Vektorzeiger und 270°-Führungsring aus der Dive-Makeup-Markengeometrie für M1-Geisterzeiger und M1.5-Ausführungsfeedback. |
+| **Null-Klartext-Eingabe &amp; 8 Sprachen** | Texteingaben zeigen ausschließlich `Eingabe` (niemals Klartext/Geheimnisse). Status-Badges (`Ausstehend`, `Abgelehnt`, `Übernommen`) und sichere Hotkey-Chips in allen 8 Sprachen. |
+| **4-stufige Bewegungsintensität** | `System` / `Voll` / `Dezent` / `Aus` im Kontrollzentrum &amp; Quick Settings, inklusive Epoch-Prüfung, TTL-Ausblendung und `0ms`-Sofortlöschung bei Stopp. |
+
+<details>
+<summary><strong>Rückblick v0.7.3 (Native Linux-M1-Aufnahme &amp; Reasoning-Fixes)</strong></summary>
 
 `v0.7.3` liefert **native schreibgeschützte Linux-M1-Bildschirmaufnahme (Issue #14, `purego`, `CGO_ENABLED=0`)**, **plattformübergreifenden Auto-Start per Mikrofon im Leerlauf** sowie **Proxy-, Sicherheits- &amp; Reasoning-Modell-Fixes** (Linux M1.5 gesteuerte Ausführung ist Preview / geplant; macOS &amp; Windows bieten volles M1.5):
 
@@ -173,6 +184,8 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.3` nativ auf mac
 | **10-Plattform OS-Keychain-Tresor** | Einheitlicher OS-Schlüsselbund für 10 Plattformen (inkl. **BigModel**, **ModelScope**, **Vercel AI Gateway**, **AMD Lemonade**, **Apple oMLX**) sowie persistente benutzerdefinierte **Ollama-/LM-Studio-Loopback-Ports**. |
 | **13 offizielle Desktop-Skills (8 UI-Sprachen)** | Alle 13 offiziellen signierten visuellen Skills erscheinen in **8 UI-Sprachen** bei unveränderten **kanonischen englischen `SKILL.md`-Definitionen** und strikter **Herkunftsisolation**. |
 | **Sicherheit &amp; Stabilität** | Broker-synchronisiertes **`460×280` Safe-Corner-Freigabefenster** (`MsgApprovalWindowBounds`), **Pre-Probe-Aktivierung von Windows `WDA_EXCLUDEFROMCAPTURE`**, **AB-BA-Deadlock-Beseitigung**, **8-Sprachen-UAC &amp; systemverankertes Polkit-Datenschutzminimum**, Regex-freies Vollstring-**`RedactUserHomePath`** und Standard-**`Apache-2.0` `LICENSE`**. |
+
+</details>
 
 <details>
 <summary><strong>v0.7.0 Grundlagen-Highlights (Floating Island, 10-Plattform-Registry &amp; Issues #11 / #12)</strong></summary>
@@ -277,9 +290,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.3 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.3 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.3 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.4 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.4 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.4 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -326,7 +339,8 @@ Details zur echten Desktop-Verifikation finden Sie in **[`qa/README.md`](qa/READ
 | **`v0.6.0`** | Veröffentlicht | **Desktop-Skills-Ökosystem** (`dive.makeup/de/skills`, 13 signierte visuelle Apache-2.0-Pakete, `SKILL.md`-Kompatibilität, Record a Skill) &amp; **Dual-Store-Compliance / Packaging** (Einwilligungs-Gate, MAS 0-SPI &amp; MS Store WACK 24/24) |
 | **`v0.7.0`** | Veröffentlicht | **Floating Island (`260×44` + `368px` IslandSheet) &amp; 8-zeilige Schnelleinstellungen**, 4-stufiges Onboarding &amp; 1+3 KI-Setup, 10-Plattform-Key-Registry, schreibgeschützte CLI-Brücken (`!mas && !msstore`), Audio-RMS-Maskottchen &amp; Overlay-Motion, 8-Sprachen-`dive-approval` &amp; **Issues #11 / #12** |
 | **`v0.7.1` – `v0.7.2`** | Veröffentlicht | **Windows 11 echt transparente Floating Island &amp; `44×44` MiniOrb**, **symmetrisches 2+2 Modell-Setup**, **10-Plattform OS-Keychain** + persistente Loopback-Ports, **13 Desktop-Skills (8 UI-Sprachen)**, Broker-synchronisierte `460×280` Freigabe (`MsgApprovalWindowBounds`), Pre-Probe `WDA_EXCLUDEFROMCAPTURE`, AB-BA-Deadlock-Beseitigung, 8-Sprachen-UAC/Polkit-Minimum, Regex-freies `RedactUserHomePath` &amp; Standard-`Apache-2.0` `LICENSE` |
-| **`v0.7.3`** | **Veröffentlicht (Aktuell)** | **Native Linux-M1-Aufnahme (Issue #14, Wayland Portal/PipeWire + X11 `purego`, `CGO_ENABLED=0`; M1.5 Preview/geplant)**, Mikrofon-Autostart im Leerlauf, `ProxyFromEnvironment`, Hangul-Filler-Härtung, Reasoning-`max_tokens`, UTF-8-BOM-Toleranz, Gemini Live `mediaResolution`, GitHub-403/429-Fallback &amp; `cloudflare/circl v1.6.3` |
+| **`v0.7.3`** | Veröffentlicht | **Native Linux-M1-Aufnahme (Issue #14, Wayland Portal/PipeWire + X11 `purego`, `CGO_ENABLED=0`; M1.5 Preview/geplant)**, Mikrofon-Autostart im Leerlauf, `ProxyFromEnvironment`, Hangul-Filler-Härtung, Reasoning-`max_tokens`, UTF-8-BOM-Toleranz, Gemini Live `mediaResolution`, GitHub-403/429-Fallback &amp; `cloudflare/circl v1.6.3` |
+| **`v0.7.4`** | **Veröffentlicht (Aktuell)** | **Logo-abgestimmter KI-Aktionszeiger &amp; 270°-Führungsring** (M1-Geisterzeiger + M1.5-Echtzeitfeedback), Null-Klartext-`Eingabe`-Badge, 4-stufige Bewegungsintensität &amp; 8-Sprachen-Badges |
 | **`v0.8` – `v0.9`** | Geplant | Aufgabenbezogener verschlüsselter Kontextspeicher, **`Dive Runtime`** Headless-Go-SDK für KI-Harnesses &amp; **`Dive Benchmark`** reproduzierbare öffentliche Evaluation |
 | **`v1.0`** | Geplant | Plattformübergreifende Zertifizierung, externes Sicherheitsaudit &amp; vollständige Store-/Paketmanager-Verteilung |
 
@@ -340,7 +354,7 @@ Dive Makeup ist eine **100 % Clean-Room**-Implementierung unter **Apache-2.0** o
 - [Datenschutzerklärung (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [Support-Center (`dive.makeup/support`)](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass Design-Spezifikation](docs/DESIGN.md)
-- [Produkt-Roadmap (`v0.7.3` – `v1.0`)](docs/ROADMAP.md)
+- [Produkt-Roadmap (`v0.7.4` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: Architektur-Baseline](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 Read-Only-Grenzen](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 Kontrollierte Ausführung &amp; SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

@@ -36,6 +36,55 @@ var canonicalLowerKeys = map[string]bool{
 	"f7": true, "f8": true, "f9": true, "f10": true, "f11": true, "f12": true,
 }
 
+var knownActionKeyTokens = map[string]bool{
+	// Standard modifiers
+	"cmd": true, "ctrl": true, "alt": true, "shift": true,
+	"super": true, "meta": true, "win": true,
+	"opt": true, "option": true, "control": true, "command": true,
+	// Navigation, editing, and named punctuation keys
+	"enter": true, "return": true, "tab": true, "space": true,
+	"esc": true, "escape": true, "backspace": true, "delete": true, "del": true,
+	"insert": true, "home": true, "end": true,
+	"pageup": true, "pagedown": true, "pgup": true, "pgdn": true,
+	"up": true, "down": true, "left": true, "right": true,
+	"capslock": true, "printscreen": true, "pause": true, "menu": true,
+	"plus": true, "minus": true, "comma": true, "period": true,
+	"slash": true, "backslash": true, "semicolon": true, "quote": true,
+	"backtick": true, "bracketleft": true, "bracketright": true, "equal": true,
+}
+
+// IsKnownActionKeyToken reports whether tok is strictly in the safe allowlist of
+// standard modifiers, single ASCII letters/digits (a-z, 0-9), function keys (f1-f24),
+// or recognized navigation/editing/punctuation key names. Arbitrary ASCII words are rejected
+// so UI visual badges never echo plaintext secrets.
+func IsKnownActionKeyToken(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	t := strings.ToLower(tok)
+	if len(t) == 1 {
+		c := t[0]
+		return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+	}
+	if knownActionKeyTokens[t] {
+		return true
+	}
+	if t[0] == 'f' && (len(t) == 2 || len(t) == 3) {
+		if t[1] < '1' || t[1] > '9' {
+			return false
+		}
+		n := int(t[1] - '0')
+		if len(t) == 3 {
+			if t[2] < '0' || t[2] > '9' {
+				return false
+			}
+			n = n*10 + int(t[2]-'0')
+		}
+		return n >= 1 && n <= 24
+	}
+	return false
+}
+
 var canonicalModOrder = map[string]int{
 	"cmd":          1,
 	"metaleft":     1,

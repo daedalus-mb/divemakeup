@@ -13,6 +13,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/dsl"
 )
 
@@ -40,10 +41,12 @@ type OverlayStore struct {
 	selfPollutionMarker bool
 	sharingActive       bool
 	reduceMotion        bool
+	actionMotionMode    config.ActionMotionMode
 	spotlightRect       *ui.Rect
 	numberedBadges      []NumberedBadge
 	ghostCursor         *GhostCursorVisual
 	clickRipples        []ClickRippleVisual
+	actionFeedback      *ActionFeedbackVisual
 	animProgress        float64
 	highContrast        bool
 	reducedTransparency bool
@@ -203,11 +206,70 @@ func (o *OverlayStore) commitStagedLocked(st stagedStoreState) {
 	}
 }
 
+func cloneGhostCursor(gc *GhostCursorVisual) *GhostCursorVisual {
+	if gc == nil || len(gc.Waypoints) == 0 {
+		return nil
+	}
+	cp := *gc
+	cp.Waypoints = slices.Clone(gc.Waypoints)
+	if gc.PillOpacity != nil {
+		op := *gc.PillOpacity
+		cp.PillOpacity = &op
+	}
+	return &cp
+}
+
+func cloneActionFeedback(fb *ActionFeedbackVisual) *ActionFeedbackVisual {
+	if fb == nil || !isActiveActionPhase(fb.Phase) {
+		return nil
+	}
+	cp := *fb
+	if fb.TargetRect != nil {
+		tr := *fb.TargetRect
+		cp.TargetRect = &tr
+	}
+	return &cp
+}
+
+func equalFloat64Ptr(a, b *float64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func equalActionFeedback(a, b *ActionFeedbackVisual) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.Phase != b.Phase || a.ActionKind != b.ActionKind || a.From != b.From ||
+		a.Target != b.Target || a.Progress != b.Progress || a.PillAlpha != b.PillAlpha ||
+		a.BadgeText != b.BadgeText || a.Lang != b.Lang {
+		return false
+	}
+	if a.TargetRect == nil || b.TargetRect == nil {
+		return a.TargetRect == b.TargetRect
+	}
+	return *a.TargetRect == *b.TargetRect
+}
+
 func (o *OverlayStore) hasVisualOverlaysLocked() bool {
+	effMotion := resolveEffectiveActionMotion(o.actionMotionMode, o.reduceMotion)
+	hasMotion := effMotion != "off" &&
+		((o.ghostCursor != nil && len(o.ghostCursor.Waypoints) > 0) ||
+			len(o.clickRipples) > 0 ||
+			(o.actionFeedback != nil && isActiveActionPhase(o.actionFeedback.Phase)))
+	return (o.spotlightRect != nil && !o.spotlightRect.Empty()) ||
+		len(o.numberedBadges) > 0 ||
+		hasMotion
+}
+
+func (o *OverlayStore) hasAnyVisualStateLocked() bool {
 	return (o.spotlightRect != nil && !o.spotlightRect.Empty()) ||
 		len(o.numberedBadges) > 0 ||
 		(o.ghostCursor != nil && len(o.ghostCursor.Waypoints) > 0) ||
-		len(o.clickRipples) > 0
+		len(o.clickRipples) > 0 ||
+		o.actionFeedback != nil
 }
 
 func (o *OverlayStore) clearVisualsLocked() {
@@ -215,6 +277,7 @@ func (o *OverlayStore) clearVisualsLocked() {
 	o.numberedBadges = nil
 	o.ghostCursor = nil
 	o.clickRipples = nil
+	o.actionFeedback = nil
 	o.animProgress = 0
 	o.announcement = ""
 }
@@ -235,7 +298,7 @@ func (o *OverlayStore) clearForEpochQuiet(targetEpoch uint64) (changed bool) {
 		o.clearVisualsLocked()
 		return true
 	}
-	if len(o.items) == 0 && len(o.order) == 0 && !o.hasVisualOverlaysLocked() && o.announcement == "" {
+	if len(o.items) == 0 && len(o.order) == 0 && !o.hasAnyVisualStateLocked() && o.announcement == "" {
 		return false
 	}
 	o.items = make(map[string]dsl.AnnotationCommand)
@@ -336,15 +399,60 @@ func (o *OverlayStore) SetNumberedBadges(badges []NumberedBadge) {
 // SetGhostCursor updates the interpolated ghost cursor visual (deep-cloned).
 func (o *OverlayStore) SetGhostCursor(gc *GhostCursorVisual) {
 	o.mu.Lock()
-	if gc == nil || len(gc.Waypoints) == 0 {
-		o.ghostCursor = nil
-	} else {
-		cp := *gc
-		cp.Waypoints = slices.Clone(gc.Waypoints)
-		o.ghostCursor = &cp
-	}
+	o.ghostCursor = cloneGhostCursor(gc)
 	o.mu.Unlock()
 	o.notifySubscribers()
+}
+
+// SetActionMotionMode updates the action motion mode preference on this overlay surface.
+func (o *OverlayStore) SetActionMotionMode(mode config.ActionMotionMode) {
+	o.mu.Lock()
+	changed := o.actionMotionMode != mode
+	o.actionMotionMode = mode
+	o.mu.Unlock()
+	if changed {
+		o.notifySubscribers()
+	}
+}
+
+func (o *OverlayStore) setActionMotionModeQuiet(mode config.ActionMotionMode) bool {
+	o.mu.Lock()
+	changed := o.actionMotionMode != mode
+	o.actionMotionMode = mode
+	o.mu.Unlock()
+	return changed
+}
+
+// ActionMotionMode returns the configured action motion mode on this overlay surface.
+func (o *OverlayStore) ActionMotionMode() config.ActionMotionMode {
+	o.mu.RLock()
+	mode := o.actionMotionMode
+	o.mu.RUnlock()
+	return mode
+}
+
+// SetActionFeedback updates the M1.5 action execution feedback visual (deep-cloned).
+func (o *OverlayStore) SetActionFeedback(fb *ActionFeedbackVisual) {
+	o.mu.Lock()
+	o.actionFeedback = cloneActionFeedback(fb)
+	o.mu.Unlock()
+	o.notifySubscribers()
+}
+
+func (o *OverlayStore) setActionFeedbackQuiet(fb *ActionFeedbackVisual) bool {
+	o.mu.Lock()
+	next := cloneActionFeedback(fb)
+	changed := !equalActionFeedback(o.actionFeedback, next)
+	o.actionFeedback = next
+	o.mu.Unlock()
+	return changed
+}
+
+func (o *OverlayStore) setGhostCursorAndRipplesQuiet(gc *GhostCursorVisual, ripples []ClickRippleVisual) {
+	o.mu.Lock()
+	o.ghostCursor = cloneGhostCursor(gc)
+	o.clickRipples = slices.Clone(ripples)
+	o.mu.Unlock()
 }
 
 // SetClickRipples updates concentric click ripple visuals (deep-cloned).
@@ -413,7 +521,7 @@ func (o *OverlayStore) Announcement() string {
 	return msg
 }
 
-// VisualOptions returns a deep-cloned snapshot of all overlay visual effect options.
+// VisualOptions returns a deep-copied snapshot of all overlay visual effect options.
 func (o *OverlayStore) VisualOptions() OverlayPaintOptions {
 	o.mu.RLock()
 	defer o.mu.RUnlock()
@@ -422,21 +530,17 @@ func (o *OverlayStore) VisualOptions() OverlayPaintOptions {
 		cp := *o.spotlightRect
 		spot = &cp
 	}
-	var gc *GhostCursorVisual
-	if o.ghostCursor != nil {
-		cp := *o.ghostCursor
-		cp.Waypoints = slices.Clone(o.ghostCursor.Waypoints)
-		gc = &cp
-	}
 	return OverlayPaintOptions{
 		ReduceMotion:        o.reduceMotion,
 		HighContrast:        o.highContrast,
 		ReducedTransparency: o.reducedTransparency,
+		ActionMotionMode:    o.actionMotionMode,
 		Progress:            o.animProgress,
 		SpotlightRect:       spot,
 		Badges:              slices.Clone(o.numberedBadges),
-		GhostCursor:         gc,
+		GhostCursor:         cloneGhostCursor(o.ghostCursor),
 		ClickRipples:        slices.Clone(o.clickRipples),
+		ActionFeedback:      cloneActionFeedback(o.actionFeedback),
 	}
 }
 
@@ -559,6 +663,8 @@ type OverlayState struct {
 	NumberedBadges      *ui.Signal[[]NumberedBadge]
 	GhostCursor         *ui.Signal[*GhostCursorVisual]
 	ClickRipples        *ui.Signal[[]ClickRippleVisual]
+	ActionMotionMode    *ui.Signal[config.ActionMotionMode]
+	ActionFeedback      *ui.Signal[*ActionFeedbackVisual]
 	AnimProgress        *ui.Signal[float64]
 	HighContrast        *ui.Signal[bool]
 	ReducedTransparency *ui.Signal[bool]
@@ -594,9 +700,12 @@ func newOverlayStateFromStore(store *OverlayStore) *OverlayState {
 			return a.Progress == b.Progress &&
 				a.Color == b.Color &&
 				a.Label == b.Label &&
+				equalFloat64Ptr(a.PillOpacity, b.PillOpacity) &&
 				slices.Equal(a.Waypoints, b.Waypoints)
 		}),
 		ClickRipples:        ui.NewSignalFunc[[]ClickRippleVisual](opts.ClickRipples, slices.Equal),
+		ActionMotionMode:    ui.NewSignal(opts.ActionMotionMode),
+		ActionFeedback:      ui.NewSignalFunc[*ActionFeedbackVisual](opts.ActionFeedback, equalActionFeedback),
 		AnimProgress:        ui.NewSignal(opts.Progress),
 		HighContrast:        ui.NewSignal(opts.HighContrast),
 		ReducedTransparency: ui.NewSignal(opts.ReducedTransparency),
@@ -614,6 +723,8 @@ func (st *OverlayState) SyncFromStore(store *OverlayStore) {
 	st.NumberedBadges.Set(opts.Badges)
 	st.GhostCursor.Set(opts.GhostCursor)
 	st.ClickRipples.Set(opts.ClickRipples)
+	st.ActionMotionMode.Set(opts.ActionMotionMode)
+	st.ActionFeedback.Set(opts.ActionFeedback)
 	st.AnimProgress.Set(opts.Progress)
 	st.HighContrast.Set(opts.HighContrast)
 	st.ReducedTransparency.Set(opts.ReducedTransparency)
@@ -629,11 +740,13 @@ func (st *OverlayState) PaintOptions(reduceMotion bool) OverlayPaintOptions {
 		ReduceMotion:        reduceMotion,
 		HighContrast:        st.HighContrast.Get(),
 		ReducedTransparency: st.ReducedTransparency.Get(),
+		ActionMotionMode:    st.ActionMotionMode.Get(),
 		Progress:            st.AnimProgress.Get(),
 		SpotlightRect:       st.SpotlightRect.Get(),
 		Badges:              st.NumberedBadges.Get(),
 		GhostCursor:         st.GhostCursor.Get(),
 		ClickRipples:        st.ClickRipples.Get(),
+		ActionFeedback:      st.ActionFeedback.Get(),
 	}
 }
 

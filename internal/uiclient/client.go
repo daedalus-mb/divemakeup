@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/dsl"
@@ -28,8 +30,10 @@ func newCLIBridgeRequestTag() string {
 }
 
 const (
-	defaultHeartbeatInterval = 5 * time.Second
-	maxReplayAnnotationsStep = 32
+	defaultHeartbeatInterval  = 5 * time.Second
+	maxReplayAnnotationsStep  = 32
+	maxActionVisualBadgeRunes = 24
+	maxActionVisualDispRunes  = 128
 )
 
 // LocalLLMStatus reports sanitized status of dive-launcher's managed local llama-server engine.
@@ -101,6 +105,23 @@ type LauncherState struct {
 	LocalLLM         *LocalLLMStatus
 }
 
+// ActionVisualFeedback is the sanitized, zero-secret action visual state mirrored from
+// SafetyBroker status responses so cmd/dive never imports internal/ipc.
+type ActionVisualFeedback struct {
+	Seq             uint64       `json:"seq"`
+	Epoch           uint64       `json:"epoch"`
+	Phase           string       `json:"phase"`
+	ActionKind      string       `json:"action_kind"`
+	DisplayID       string       `json:"display_id,omitempty"`
+	FromX           float64      `json:"from_x,omitempty"`
+	FromY           float64      `json:"from_y,omitempty"`
+	TargetX         float64      `json:"target_x,omitempty"`
+	TargetY         float64      `json:"target_y,omitempty"`
+	TargetRect      *domain.Rect `json:"target_rect,omitempty"`
+	BadgeText       string       `json:"badge_text,omitempty"`
+	UpdatedAtUnixMs int64        `json:"updated_at_unix_ms"`
+}
+
 // BrokerStatus is the sanitized broker readiness snapshot visible to RoleUI.
 type BrokerStatus struct {
 	SessionID       string
@@ -110,6 +131,7 @@ type BrokerStatus struct {
 	SupervisorReady bool
 	Draining        bool
 	LedgerHasOwned  bool
+	ActionVisual    *ActionVisualFeedback
 }
 
 // TaskItem is a read-only durable task summary for the Native GPU Replay picker.
@@ -592,7 +614,95 @@ func (bc *BrokerReadClient) Status(ctx context.Context) (BrokerStatus, error) {
 		SupervisorReady: resp.SupervisorReady,
 		Draining:        resp.Draining,
 		LedgerHasOwned:  resp.LedgerHasOwned,
+		ActionVisual:    sanitizeActionVisualFeedback(resp.ActionVisual),
 	}, nil
+}
+
+func isValidActionVisualPhase(phase string) bool {
+	switch phase {
+	case "idle", "pending_approval", "executing", "completed", "denied", "takeover":
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidActionVisualKind(kind string) bool {
+	switch kind {
+	case "", "click", "double_click", "right_click", "drag", "scroll", "hotkey", "type", "focus_window":
+		return true
+	default:
+		return false
+	}
+}
+
+func isFiniteFloat(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func sanitizeVisualText(s string, maxRunes int) string {
+	if maxRunes <= 0 || s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if unicode.IsControl(r) ||
+			unicode.Is(unicode.Cf, r) ||
+			unicode.Is(unicode.Zl, r) ||
+			unicode.Is(unicode.Zp, r) ||
+			domain.IsInvisibleTextRune(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	cleaned := strings.TrimSpace(b.String())
+	if cleaned == "" {
+		return ""
+	}
+	var out strings.Builder
+	count := 0
+	for _, r := range cleaned {
+		if count >= maxRunes {
+			break
+		}
+		out.WriteRune(r)
+		count++
+	}
+	return out.String()
+}
+
+func sanitizeActionVisualFeedback(src *ipc.ActionVisualFeedback) *ActionVisualFeedback {
+	if src == nil {
+		return nil
+	}
+	if !isValidActionVisualPhase(src.Phase) || !isValidActionVisualKind(src.ActionKind) {
+		return nil
+	}
+	if !isFiniteFloat(src.FromX) || !isFiniteFloat(src.FromY) ||
+		!isFiniteFloat(src.TargetX) || !isFiniteFloat(src.TargetY) {
+		return nil
+	}
+	out := &ActionVisualFeedback{
+		Seq:             src.Seq,
+		Epoch:           src.Epoch,
+		Phase:           src.Phase,
+		ActionKind:      src.ActionKind,
+		DisplayID:       sanitizeVisualText(src.DisplayID, maxActionVisualDispRunes),
+		FromX:           src.FromX,
+		FromY:           src.FromY,
+		TargetX:         src.TargetX,
+		TargetY:         src.TargetY,
+		BadgeText:       sanitizeVisualText(src.BadgeText, maxActionVisualBadgeRunes),
+		UpdatedAtUnixMs: src.UpdatedAtUnixMs,
+	}
+	if src.TargetRect != nil {
+		r := *src.TargetRect
+		if r.Valid() {
+			out.TargetRect = &r
+		}
+	}
+	return out
 }
 
 // ListTasks returns read-only durable task summaries for the Replay picker.

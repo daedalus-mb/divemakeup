@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo"
 	mygoui "github.com/egoist/mygo/ui"
@@ -543,6 +544,7 @@ type DesktopApp struct {
 	sandboxDisplayID string
 	sandboxMu        sync.RWMutex
 	sandboxInset     domain.Point
+	displayMetas     map[string]overlayDisplayMeta
 
 	ipcMu             sync.Mutex
 	launcherClient    *uiclient.LauncherClient
@@ -608,31 +610,46 @@ type DesktopApp struct {
 	skillsDir          string
 
 	// Ordered latest-wins persistence for rapid UI preference switches (Codex P2-2).
-	prefSaveMu                         sync.Mutex
-	langSeq                            atomic.Uint64
-	themeSeq                           atomic.Uint64
-	liveBarAnchorSeq                   atomic.Uint64
-	routingPresetSeq                   atomic.Uint64
-	voiceEnabledSeq                    atomic.Uint64
-	autoListenSeq                      atomic.Uint64
-	earconsSeq                         atomic.Uint64
-	showInSeq                          atomic.Uint64
-	cliDiscoverSeq                     atomic.Uint64
-	cliProbeSeq                        atomic.Uint64
-	localProbeSeq                      atomic.Uint64
-	providerSelectionSeq               atomic.Uint64
-	providerCommitMu                   sync.Mutex
-	onboardingLocalDLSeq               atomic.Uint64
-	customInstrSeq                     atomic.Uint64
-	customInstrTimerMu                 sync.Mutex
-	customInstrTimer                   *time.Timer
-	platformVerifySeq                  atomic.Uint64
-	orbDoneSeq                         atomic.Uint64
-	orbDoneTimerMu                     sync.Mutex
-	orbDoneTimer                       *time.Timer
-	liveBarGlide                       WindowGlideController
-	liveBarGlideMu                     sync.Mutex
-	liveBarGlideStop                   chan struct{}
+	prefSaveMu           sync.Mutex
+	langSeq              atomic.Uint64
+	themeSeq             atomic.Uint64
+	liveBarAnchorSeq     atomic.Uint64
+	routingPresetSeq     atomic.Uint64
+	voiceEnabledSeq      atomic.Uint64
+	autoListenSeq        atomic.Uint64
+	earconsSeq           atomic.Uint64
+	actionMotionSeq      atomic.Uint64
+	showInSeq            atomic.Uint64
+	cliDiscoverSeq       atomic.Uint64
+	cliProbeSeq          atomic.Uint64
+	localProbeSeq        atomic.Uint64
+	providerSelectionSeq atomic.Uint64
+	providerCommitMu     sync.Mutex
+	onboardingLocalDLSeq atomic.Uint64
+	customInstrSeq       atomic.Uint64
+	customInstrTimerMu   sync.Mutex
+	customInstrTimer     *time.Timer
+	platformVerifySeq    atomic.Uint64
+	orbDoneSeq           atomic.Uint64
+	orbDoneTimerMu       sync.Mutex
+	orbDoneTimer         *time.Timer
+	liveBarGlide         WindowGlideController
+	liveBarGlideMu       sync.Mutex
+	liveBarGlideStop     chan struct{}
+
+	// M1.5 read-only execution visual feedback poller (broker -> sanitized uiclient -> OverlayManager).
+	// execVisualLifeMu serializes start/stop/close transitions so wg.Add(1) never races wg.Wait()
+	// and poller cannot restart after DesktopApp.Close().
+	execVisualLifeMu                   sync.Mutex
+	execVisualClosed                   bool
+	execVisualMu                       sync.Mutex
+	execVisualCancel                   context.CancelFunc
+	execVisualBrokerEpoch              uint64
+	execVisualSeq                      uint64
+	execVisualClearTimer               *time.Timer
+	execVisualClearGen                 uint64
+	execVisualConsecFailures           int
+	execVisualWg                       sync.WaitGroup
 	liveBarGlideSeq                    atomic.Uint64
 	startSkillWithCB                   func(skillName string, onStarted func(err error))
 	lastProgrammaticMoveNs             atomic.Int64
@@ -1508,6 +1525,9 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 				}
 			}
 			app.broadcastTheme(NormalizeThemeMode(cfg.UI.Theme))
+			if app.OverlayManager != nil {
+				app.OverlayManager.SetActionMotionMode(cfg.UI.EffectiveActionFeedbackMotion())
+			}
 			app.broadcastReduceMotion(cfg.UI.ReduceMotion)
 			app.hideFromScreenShare.Store(cfg.Privacy.HideWindowsFromScreenShare)
 			if fn, ok := app.onProtectionChangeFunc.Load().(func(bool, bool)); ok && fn != nil {
@@ -2909,6 +2929,10 @@ func (a *DesktopApp) Close() {
 		a.stopSkillRunLoop()
 		a.stopSkillRecordingLoop()
 		a.cancelSkillCatalogFetch()
+		a.closeExecutionVisualPoller()
+		if a.OverlayManager != nil {
+			a.OverlayManager.ClearExecutionVisual()
+		}
 		a.skillsMu.Lock()
 		bridge := a.skillsBridge
 		a.skillsMu.Unlock()
@@ -2954,6 +2978,9 @@ func (a *DesktopApp) Close() {
 		a.Dispatcher.Close()
 		if a.Core != nil {
 			a.Core.Close()
+		}
+		if a.OverlayManager != nil {
+			a.OverlayManager.Close()
 		}
 		if a.unsub != nil {
 			a.unsub()
@@ -3037,7 +3064,547 @@ func (a *DesktopApp) primaryOverlayDisplayID() string {
 	return tutor.SandboxFlyerDisplayID
 }
 
+func isSafeHotkeyBadge(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return false
+	}
+	runeCount := 0
+	for _, r := range trimmed {
+		runeCount++
+		if runeCount > 24 {
+			return false
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) || domain.IsInvisibleTextRune(r) {
+			return false
+		}
+	}
+	parts := strings.Split(trimmed, "+")
+	if len(parts) == 0 || len(parts) > 6 {
+		return false
+	}
+	totalTokens := 0
+	for _, raw := range parts {
+		tok := strings.TrimSpace(raw)
+		if tok == "" {
+			return false
+		}
+		rest := tok
+		peeledMods := 0
+		for rest != "" {
+			r := []rune(rest)[0]
+			if !strings.ContainsRune("⌘⌃⌥⇧", r) {
+				break
+			}
+			peeledMods++
+			rest = strings.TrimSpace(rest[len(string(r)):])
+		}
+		totalTokens += peeledMods
+		if rest == "" {
+			if peeledMods == 0 {
+				return false
+			}
+		} else {
+			totalTokens++
+			if !domain.IsKnownActionKeyToken(rest) {
+				return false
+			}
+		}
+		if totalTokens > 6 {
+			return false
+		}
+	}
+	return totalTokens > 0
+}
+
+type overlayDisplayMeta struct {
+	Origin domain.Point // Desktop logical origin (Bounds.X, Bounds.Y)
+	Size   domain.Size  // Logical display size (Bounds.Width, Bounds.Height)
+	Scale  float64      // Display scale factor (default 1.0)
+	Inset  domain.Point // WorkArea origin offset relative to Bounds origin
+}
+
+func lookupDisplayMeta(metas map[string]overlayDisplayMeta, id string, geom tutor.OverlayGeometry) overlayDisplayMeta {
+	if m, ok := metas[id]; ok {
+		if !isFiniteFloat64(m.Scale) || m.Scale <= 0 {
+			m.Scale = 1.0
+		}
+		return m
+	}
+	return overlayDisplayMeta{
+		Size:  geom.LogicalSize,
+		Scale: 1.0,
+		Inset: geom.OverlayInset,
+	}
+}
+
+func desktopDisplayBounds(geom tutor.OverlayGeometry, meta overlayDisplayMeta, goos string) domain.Rect {
+	w := geom.LogicalSize.Width
+	h := geom.LogicalSize.Height
+	if w <= 0 || h <= 0 {
+		w = meta.Size.Width
+		h = meta.Size.Height
+	}
+	scale := 1.0
+	if strings.EqualFold(goos, "windows") && isFiniteFloat64(meta.Scale) && meta.Scale > 0 {
+		scale = meta.Scale
+	}
+	return domain.Rect{
+		X:      meta.Origin.X * scale,
+		Y:      meta.Origin.Y * scale,
+		Width:  w * scale,
+		Height: h * scale,
+	}
+}
+
+func projectDesktopPointToOverlay(pt domain.Point, geom tutor.OverlayGeometry, meta overlayDisplayMeta, goos string) domain.Point {
+	scale := 1.0
+	physOrigin := meta.Origin
+	if strings.EqualFold(goos, "windows") && isFiniteFloat64(meta.Scale) && meta.Scale > 0 {
+		scale = meta.Scale
+		physOrigin = domain.Point{X: meta.Origin.X * scale, Y: meta.Origin.Y * scale}
+	}
+	return domain.Point{
+		X: (pt.X-physOrigin.X)/scale - geom.OverlayInset.X,
+		Y: (pt.Y-physOrigin.Y)/scale - geom.OverlayInset.Y,
+	}
+}
+
+func projectDesktopRectToOverlay(r domain.Rect, geom tutor.OverlayGeometry, meta overlayDisplayMeta, goos string) domain.Rect {
+	scale := 1.0
+	physOrigin := meta.Origin
+	if strings.EqualFold(goos, "windows") && isFiniteFloat64(meta.Scale) && meta.Scale > 0 {
+		scale = meta.Scale
+		physOrigin = domain.Point{X: meta.Origin.X * scale, Y: meta.Origin.Y * scale}
+	}
+	return domain.Rect{
+		X:      (r.X-physOrigin.X)/scale - geom.OverlayInset.X,
+		Y:      (r.Y-physOrigin.Y)/scale - geom.OverlayInset.Y,
+		Width:  r.Width / scale,
+		Height: r.Height / scale,
+	}
+}
+
+func (a *DesktopApp) resolveExecutionDisplay(av *uiclient.ActionVisualFeedback) (targetDispID string, geom tutor.OverlayGeometry, meta overlayDisplayMeta, bound bool) {
+	if a.OverlayManager == nil || av == nil {
+		return "", tutor.OverlayGeometry{}, overlayDisplayMeta{}, false
+	}
+	a.sandboxMu.RLock()
+	metas := a.displayMetas
+	primaryID := a.primaryDisplayID
+	a.sandboxMu.RUnlock()
+
+	explicitID := strings.TrimSpace(av.DisplayID)
+	if explicitID != "" {
+		g, ok := a.OverlayManager.DisplayOverlayGeometry(explicitID)
+		if !ok {
+			return explicitID, tutor.OverlayGeometry{}, overlayDisplayMeta{}, false
+		}
+		return explicitID, g, lookupDisplayMeta(metas, explicitID, g), true
+	}
+
+	boundIDs := a.OverlayManager.BoundDisplayIDs()
+	if len(boundIDs) == 0 {
+		return "", tutor.OverlayGeometry{}, overlayDisplayMeta{}, false
+	}
+	var probe domain.Point
+	hasProbe := false
+	if av.TargetX != 0 || av.TargetY != 0 {
+		probe = domain.Point{X: av.TargetX, Y: av.TargetY}
+		hasProbe = true
+	} else if av.TargetRect != nil && av.TargetRect.Valid() {
+		probe = domain.Point{
+			X: av.TargetRect.X + av.TargetRect.Width/2,
+			Y: av.TargetRect.Y + av.TargetRect.Height/2,
+		}
+		hasProbe = true
+	}
+	if hasProbe && probe.Valid() {
+		for _, id := range boundIDs {
+			g, ok := a.OverlayManager.DisplayOverlayGeometry(id)
+			if !ok {
+				continue
+			}
+			m := lookupDisplayMeta(metas, id, g)
+			if desktopDisplayBounds(g, m, runtime.GOOS).Contains(probe) {
+				return id, g, m, true
+			}
+		}
+	}
+	if primaryID != "" {
+		if g, ok := a.OverlayManager.DisplayOverlayGeometry(primaryID); ok {
+			return primaryID, g, lookupDisplayMeta(metas, primaryID, g), true
+		}
+	}
+	firstID := boundIDs[0]
+	if g, ok := a.OverlayManager.DisplayOverlayGeometry(firstID); ok {
+		return firstID, g, lookupDisplayMeta(metas, firstID, g), true
+	}
+	return "", tutor.OverlayGeometry{}, overlayDisplayMeta{}, false
+}
+
+// localizeActionVisualBadge converts a sanitized broker ActionVisualFeedback event into a short
+// localized micro-badge. Raw typed text is NEVER echoed: type actions always display ActionBadgeTyping.
+func localizeActionVisualBadge(lang Language, av *uiclient.ActionVisualFeedback) string {
+	if av == nil {
+		return ""
+	}
+	c := copyFor(lang)
+	switch av.Phase {
+	case "pending_approval":
+		return c.ActionBadgePending
+	case "denied":
+		return c.ActionBadgeNotApproved
+	case "takeover":
+		return c.ActionBadgeTookOver
+	}
+	switch av.ActionKind {
+	case "type":
+		return c.ActionBadgeTyping
+	case "click":
+		return c.ActionBadgeClick
+	case "double_click":
+		return c.ActionBadgeDoubleClick
+	case "right_click":
+		return c.ActionBadgeRightClick
+	case "drag":
+		return c.ActionBadgeDrag
+	case "scroll":
+		return c.ActionBadgeScroll
+	case "focus_window":
+		return c.ActionBadgeFocus
+	case "hotkey":
+		if isSafeHotkeyBadge(av.BadgeText) {
+			return strings.TrimSpace(av.BadgeText)
+		}
+		return ""
+	default:
+		return ""
+	}
+}
+
+const execVisualMaxConsecFailures = 5
+
+func executionVisualTerminalTTL(phase string) time.Duration {
+	switch phase {
+	case "completed":
+		return 650 * time.Millisecond
+	case "denied":
+		return 1150 * time.Millisecond // >= 800ms hold + 250ms fade in OverlayManager
+	case "takeover":
+		return 1800 * time.Millisecond
+	case "pending_approval":
+		return 60 * time.Second
+	case "executing":
+		return 15 * time.Second
+	default:
+		return 0
+	}
+}
+
+func (a *DesktopApp) stopExecutionVisualPollerLocked() {
+	a.execVisualMu.Lock()
+	cancel := a.execVisualCancel
+	a.execVisualCancel = nil
+	timer := a.execVisualClearTimer
+	a.execVisualClearTimer = nil
+	a.execVisualClearGen++
+	a.execVisualBrokerEpoch = 0
+	a.execVisualSeq = 0
+	a.execVisualConsecFailures = 0
+	a.execVisualMu.Unlock()
+	if timer != nil {
+		timer.Stop()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	a.execVisualWg.Wait()
+}
+
+func (a *DesktopApp) stopExecutionVisualPoller() {
+	a.execVisualLifeMu.Lock()
+	a.stopExecutionVisualPollerLocked()
+	a.execVisualLifeMu.Unlock()
+}
+
+func (a *DesktopApp) closeExecutionVisualPoller() {
+	a.execVisualLifeMu.Lock()
+	a.execVisualClosed = true
+	a.stopExecutionVisualPollerLocked()
+	a.execVisualLifeMu.Unlock()
+}
+
+func (a *DesktopApp) isExecutionVisualClosed() bool {
+	a.execVisualLifeMu.Lock()
+	closed := a.execVisualClosed
+	a.execVisualLifeMu.Unlock()
+	return closed
+}
+
+func (a *DesktopApp) attachBrokerReadClient(bc *uiclient.BrokerReadClient) {
+	if bc == nil {
+		return
+	}
+	if a.isExecutionVisualClosed() {
+		_ = bc.Close()
+		return
+	}
+	a.ipcMu.Lock()
+	oldBC := a.brokerClient
+	a.brokerClient = bc
+	a.ipcMu.Unlock()
+	if oldBC != nil {
+		_ = oldBC.Close()
+	}
+	a.startExecutionVisualPoller(bc)
+	go func(readClient *uiclient.BrokerReadClient) {
+		<-readClient.Done()
+		a.ipcMu.Lock()
+		stillMine := a.brokerClient == readClient
+		if stillMine {
+			a.brokerClient = nil
+		}
+		a.ipcMu.Unlock()
+		if stillMine {
+			a.stopExecutionVisualPoller()
+			if a.OverlayManager != nil {
+				a.OverlayManager.ClearExecutionVisual()
+			}
+			a.Dispatcher.Post(WindowRoleLiveBar, func() {
+				a.LiveBar.SetExecMode(false, copyFor(a.LiveBar.Lang.Get()).ExecErrClosed)
+			})
+		}
+	}(bc)
+}
+
+func (a *DesktopApp) startExecutionVisualPoller(bc *uiclient.BrokerReadClient) {
+	if bc == nil {
+		a.stopExecutionVisualPoller()
+		return
+	}
+	a.startExecutionVisualPollerWithFetch(bc.Done(), bc.Status)
+}
+
+func (a *DesktopApp) startExecutionVisualPollerWithFetch(done <-chan struct{}, fetch func(context.Context) (uiclient.BrokerStatus, error)) {
+	a.execVisualLifeMu.Lock()
+	defer a.execVisualLifeMu.Unlock()
+	if a.execVisualClosed {
+		return
+	}
+	a.stopExecutionVisualPollerLocked()
+	if fetch == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.execVisualMu.Lock()
+	a.execVisualCancel = cancel
+	a.execVisualBrokerEpoch = 0
+	a.execVisualSeq = 0
+	a.execVisualConsecFailures = 0
+	a.execVisualClearGen++
+	a.execVisualMu.Unlock()
+	a.execVisualWg.Add(1)
+	go func() {
+		defer a.execVisualWg.Done()
+		ticker := time.NewTicker(120 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-done:
+				return
+			case <-ticker.C:
+				callCtx, callCancel := context.WithTimeout(ctx, 100*time.Millisecond)
+				st, err := fetch(callCtx)
+				callCancel()
+				if ctx.Err() != nil {
+					return
+				}
+				if err != nil {
+					a.recordExecutionVisualFetchError()
+					continue
+				}
+				a.execVisualMu.Lock()
+				a.execVisualConsecFailures = 0
+				a.execVisualMu.Unlock()
+				a.applyExecutionVisualStatus(ctx, st)
+			}
+		}
+	}()
+}
+
+func (a *DesktopApp) recordExecutionVisualFetchError() {
+	var (
+		prevTimer   *time.Timer
+		shouldClear bool
+	)
+	a.execVisualMu.Lock()
+	a.execVisualConsecFailures++
+	if a.execVisualConsecFailures == execVisualMaxConsecFailures {
+		a.execVisualClearGen++
+		prevTimer = a.execVisualClearTimer
+		a.execVisualClearTimer = nil
+		shouldClear = true
+	}
+	a.execVisualMu.Unlock()
+	if prevTimer != nil {
+		prevTimer.Stop()
+	}
+	if shouldClear && a.OverlayManager != nil {
+		a.OverlayManager.ClearExecutionVisual()
+	}
+}
+
+func (a *DesktopApp) pollExecutionVisualOnce(ctx context.Context, bc *uiclient.BrokerReadClient) bool {
+	if bc == nil || a.OverlayManager == nil || ctx.Err() != nil {
+		return false
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	st, err := bc.Status(callCtx)
+	if ctx.Err() != nil {
+		return false
+	}
+	if err != nil {
+		a.recordExecutionVisualFetchError()
+		return false
+	}
+	a.execVisualMu.Lock()
+	a.execVisualConsecFailures = 0
+	a.execVisualMu.Unlock()
+	return a.applyExecutionVisualStatus(ctx, st)
+}
+
+func (a *DesktopApp) applyExecutionVisualStatus(ctx context.Context, st uiclient.BrokerStatus) bool {
+	if a.OverlayManager == nil || ctx.Err() != nil {
+		return false
+	}
+	av := st.ActionVisual
+	if av == nil || av.Seq == 0 || av.Epoch == 0 {
+		return false
+	}
+	a.execVisualMu.Lock()
+	if av.Epoch < a.execVisualBrokerEpoch {
+		a.execVisualMu.Unlock()
+		return false
+	}
+	if av.Epoch > a.execVisualBrokerEpoch {
+		a.execVisualBrokerEpoch = av.Epoch
+		a.execVisualSeq = 0
+	}
+	if av.Seq <= a.execVisualSeq {
+		a.execVisualMu.Unlock()
+		return false
+	}
+	a.execVisualSeq = av.Seq
+	prevTimer := a.execVisualClearTimer
+	a.execVisualClearTimer = nil
+	a.execVisualClearGen++
+	clearGen := a.execVisualClearGen
+	a.execVisualMu.Unlock()
+	if prevTimer != nil {
+		prevTimer.Stop()
+	}
+	if av.Phase == "idle" {
+		a.OverlayManager.ClearExecutionVisual()
+		return true
+	}
+
+	targetDispID, geom, meta, bound := a.resolveExecutionDisplay(av)
+	var (
+		fromPt     domain.Point
+		targetPt   domain.Point
+		targetRect *domain.Rect
+	)
+	if bound {
+		if av.TargetRect != nil && av.TargetRect.Valid() {
+			r := projectDesktopRectToOverlay(*av.TargetRect, geom, meta, runtime.GOOS)
+			if r.Valid() {
+				targetRect = &r
+			}
+		}
+		if av.ActionKind == "drag" || av.FromX != 0 || av.FromY != 0 {
+			fromPt = projectDesktopPointToOverlay(domain.Point{X: av.FromX, Y: av.FromY}, geom, meta, runtime.GOOS)
+		}
+		switch {
+		case av.Phase == "takeover" && av.TargetX == 0 && av.TargetY == 0:
+			targetPt = domain.Point{X: geom.LogicalSize.Width / 2, Y: geom.LogicalSize.Height / 2}
+		case av.TargetX == 0 && av.TargetY == 0 && targetRect != nil:
+			targetPt = domain.Point{X: targetRect.X + targetRect.Width/2, Y: targetRect.Y + targetRect.Height/2}
+		case av.TargetX == 0 && av.TargetY == 0:
+			targetPt = domain.Point{X: geom.LogicalSize.Width / 2, Y: geom.LogicalSize.Height / 2}
+		default:
+			targetPt = projectDesktopPointToOverlay(domain.Point{X: av.TargetX, Y: av.TargetY}, geom, meta, runtime.GOOS)
+		}
+	}
+
+	lang := a.currentLangSnapshot()
+	fb := &ActionFeedbackVisual{
+		Phase:      av.Phase,
+		ActionKind: av.ActionKind,
+		From:       fromPt,
+		Target:     targetPt,
+		TargetRect: targetRect,
+		Progress:   1.0,
+		PillAlpha:  1.0,
+		BadgeText:  localizeActionVisualBadge(lang, av),
+		Lang:       lang,
+	}
+	token := a.OverlayManager.ApplyExecutionVisual(av.Epoch, targetDispID, fb)
+	a.execVisualMu.Lock()
+	stale := a.execVisualClearGen != clearGen || ctx.Err() != nil
+	a.execVisualMu.Unlock()
+	if stale {
+		if token != 0 {
+			a.OverlayManager.ClearExecutionVisualIfToken(token)
+		}
+		return false
+	}
+	if ttl := executionVisualTerminalTTL(av.Phase); ttl > 0 && token != 0 {
+		tok := token
+		var timer *time.Timer
+		timer = time.AfterFunc(ttl, func() {
+			if ctx.Err() != nil {
+				return
+			}
+			a.execVisualMu.Lock()
+			stillCurrent := a.execVisualClearGen == clearGen
+			if stillCurrent {
+				a.execVisualClearTimer = nil
+			}
+			a.execVisualMu.Unlock()
+			if stillCurrent && a.OverlayManager != nil {
+				a.OverlayManager.ClearExecutionVisualIfToken(tok)
+			}
+		})
+		a.execVisualMu.Lock()
+		if a.execVisualClearGen == clearGen && ctx.Err() == nil {
+			a.execVisualClearTimer = timer
+		} else {
+			timer.Stop()
+		}
+		a.execVisualMu.Unlock()
+	}
+	return true
+}
+
 func (a *DesktopApp) propagateEmergencyStop(detail string) {
+	// Synchronously bump clearGen, reset seq, cancel pending TTL timer, and clear overlay
+	// at 0ms — WITHOUT stopping the poller while brokerClient remains connected.
+	a.execVisualMu.Lock()
+	a.execVisualClearGen++
+	a.execVisualSeq = 0
+	prevTimer := a.execVisualClearTimer
+	a.execVisualClearTimer = nil
+	a.execVisualMu.Unlock()
+	if prevTimer != nil {
+		prevTimer.Stop()
+	}
+	if a.OverlayManager != nil {
+		a.OverlayManager.ClearExecutionVisual()
+	}
 	a.ipcMu.Lock()
 	bc := a.brokerClient
 	lc := a.launcherClient
@@ -6606,12 +7173,23 @@ func (a *DesktopApp) Run() error {
 				})
 			}
 
+			metas := make(map[string]overlayDisplayMeta, len(displays))
 			for _, d := range displays {
 				did := displayIDString(d)
 				ovBounds := selectOverlayBounds(d)
 				inset := domain.Point{
 					X: float64(ovBounds.X - d.Bounds.X),
 					Y: float64(ovBounds.Y - d.Bounds.Y),
+				}
+				scale := d.ScaleFactor
+				if !isFiniteFloat64(scale) || scale <= 0 {
+					scale = 1.0
+				}
+				metas[did] = overlayDisplayMeta{
+					Origin: domain.Point{X: float64(d.Bounds.X), Y: float64(d.Bounds.Y)},
+					Size:   domain.Size{Width: float64(d.Bounds.Width), Height: float64(d.Bounds.Height)},
+					Scale:  scale,
+					Inset:  inset,
 				}
 				geoms = append(geoms, tutor.OverlayGeometry{
 					DisplayID:    did,
@@ -6630,6 +7208,9 @@ func (a *DesktopApp) Run() error {
 					Height:  d.Bounds.Height,
 				})
 			}
+			a.sandboxMu.Lock()
+			a.displayMetas = metas
+			a.sandboxMu.Unlock()
 
 			a.Core.HandleDisplaysChanged(geoms)
 			a.Settings.SetDisplays(choices)
@@ -7332,33 +7913,17 @@ func (a *DesktopApp) Run() error {
 					})
 					return
 				}
-				a.ipcMu.Lock()
-				oldBC := a.brokerClient
-				a.brokerClient = bc
-				a.ipcMu.Unlock()
-				if oldBC != nil {
-					_ = oldBC.Close()
-				}
-				go func(readClient *uiclient.BrokerReadClient) {
-					<-readClient.Done()
-					a.ipcMu.Lock()
-					stillMine := a.brokerClient == readClient
-					if stillMine {
-						a.brokerClient = nil
-					}
-					a.ipcMu.Unlock()
-					if stillMine {
-						a.Dispatcher.Post(WindowRoleLiveBar, func() {
-							a.LiveBar.SetExecMode(false, copyFor(a.LiveBar.Lang.Get()).ExecErrClosed)
-						})
-					}
-				}(bc)
+				a.attachBrokerReadClient(bc)
 				a.Dispatcher.Post(WindowRoleLiveBar, func() {
 					a.LiveBar.SetExecMode(true, "")
 				})
 			}(lc)
 		}
 		a.LiveBar.OnDisableExec = func() {
+			a.stopExecutionVisualPoller()
+			if a.OverlayManager != nil {
+				a.OverlayManager.ClearExecutionVisual()
+			}
 			a.ipcMu.Lock()
 			lc := a.launcherClient
 			bc := a.brokerClient
@@ -7424,6 +7989,19 @@ func (a *DesktopApp) Run() error {
 					if st.ApprovalPID > 0 {
 						a.Core.SetExtraExcludePIDs([]int{st.ApprovalPID})
 					}
+					if strings.TrimSpace(st.BrokerTicketPath) != "" {
+						a.ipcMu.Lock()
+						hasBC := a.brokerClient != nil
+						a.ipcMu.Unlock()
+						if !hasBC {
+							bc, bErr := uiclient.DialBrokerTicket(ctx, st.BrokerTicketPath)
+							if bErr != nil {
+								a.Logger.Warn("connect RoleUI broker read client on startup failed", "err", bErr)
+							} else {
+								a.attachBrokerReadClient(bc)
+							}
+						}
+					}
 					a.Dispatcher.Post(WindowRoleLiveBar, func() {
 						a.LiveBar.SetExecMode(true, "")
 					})
@@ -7436,6 +8014,10 @@ func (a *DesktopApp) Run() error {
 				bc := a.brokerClient
 				a.brokerClient = nil
 				a.ipcMu.Unlock()
+				a.stopExecutionVisualPoller()
+				if a.OverlayManager != nil {
+					a.OverlayManager.ClearExecutionVisual()
+				}
 				if bc != nil {
 					_ = bc.Close()
 				}
@@ -7687,6 +8269,9 @@ func (a *DesktopApp) Run() error {
 				qs.VoiceEnabled.Set(cfg.Audio.MicEnabled)
 				qs.AutoListen.Set(cfg.Audio.HandsFreeEnabled)
 				qs.EarconsEnabled.Set(cfg.UI.EffectiveEarconsEnabled())
+				if qs.ActionMotionMode != nil {
+					qs.ActionMotionMode.Set(cfg.UI.EffectiveActionFeedbackMotion())
+				}
 				qs.CloudConsentActive.Set(len(cfg.Privacy.ConsentedAIProviders) > 0)
 				qs.CloudConsentSummary.Set(consentSummary)
 				qs.SessionBudgetSummary.Set(budgetSummary)
@@ -7872,6 +8457,34 @@ func (a *DesktopApp) Run() error {
 						})
 					}
 				}(seq, v)
+			}
+			qs.OnSetActionMotionMode = func(mode config.ActionMotionMode) {
+				seq := a.actionMotionSeq.Add(1)
+				if a.OverlayManager != nil {
+					a.OverlayManager.SetActionMotionMode(mode)
+				}
+				go func(mySeq uint64, m config.ActionMotionMode) {
+					a.prefSaveMu.Lock()
+					defer a.prefSaveMu.Unlock()
+					if a.actionMotionSeq.Load() != mySeq {
+						return
+					}
+					if err := a.Core.SaveUIPatch(func(u *config.UIConfig) {
+						u.ActionFeedbackMotion = m
+					}); err != nil {
+						a.Logger.Warn("persist action feedback motion failed", "err", err)
+						actual := a.Core.Config().UI.EffectiveActionFeedbackMotion()
+						if a.OverlayManager != nil {
+							a.OverlayManager.SetActionMotionMode(actual)
+						}
+						a.Dispatcher.Post(WindowRoleQuickInput, func() {
+							if a.actionMotionSeq.Load() != mySeq || a.QuickInput == nil || a.QuickInput.QuickSettings == nil || a.QuickInput.QuickSettings.ActionMotionMode == nil {
+								return
+							}
+							a.QuickInput.QuickSettings.ActionMotionMode.Set(actual)
+						})
+					}
+				}(seq, mode)
 			}
 			qs.OnLangChange = func(lang Language) {
 				if a.Settings != nil && a.Settings.LangPref != nil {

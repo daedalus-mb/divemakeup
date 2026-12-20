@@ -19,9 +19,18 @@
 
 ---
 
-## Current Release — `v0.7.3` (Native Linux M1 Capture, Idle Mic Auto-Start, Proxy & Reasoning Fixes)
+## Current Release — `v0.7.4` (Logo-Echoing AI Action Cursor & 270° Guidance Ring)
 
-- **`v0.7.3`**:
+- **`v0.7.4`**:
+  - **Logo-Echoing AI Action Cursor & 270° Guidance Ring**: Unified brand-derived vector cursor dart + 270° open-quadrant guidance ring shared between M1 read-only Tutor / Desktop Skills ghost cues and M1.5 real-time execution visual feedback (`SafetyBroker` → sanitized `uiclient.ActionVisualFeedback` → `OverlayManager`).
+  - **Zero-Plaintext Typing & Localized Micro-Badges**: Action feedback never renders raw typed plaintext or secrets — `type` actions strictly display a localized `Typing` badge; state badges (`Pending`, `Not approved`, `You took over`), action verbs (`Click`, `Double`, `Right`, `Drag`, `Scroll`, `Focus`), and safe hotkey badges localize across all 8 UI languages (`en`, `zh`, `zh-TW`, `ja`, `de`, `ko`, `es`, `fr`).
+  - **4-Level Motion Intensity**: `Follow system` / `Full` / `Subtle` / `Off` selector in Control Center → General and instant-apply cycle control in Quick Settings, plus bounded terminal TTL clearing and immediate `0ms` clear on Stop / emergency stop.
+
+---
+
+## Previous Releases — `v0.7.0` – `v0.7.3`
+
+- **`v0.7.3`** (Native Linux M1 Capture, Idle Mic Auto-Start, Proxy & Reasoning Fixes):
   - **Linux M1 Read-Only Live Tutor (Issue #14, `CGO_ENABLED=0` via `purego`)**: Native Wayland (`org.freedesktop.portal.ScreenCast` + PipeWire + persistent `restore_token` + D-Bus ScreenSaver lock check) and X11 (`libX11` + `libXrandr` + own-window/sensitive-window masking) screen capture. Linux release packages keep the `-preview` suffix; **Linux M1.5 Controlled Execution / Takeover is Preview / Planned** (macOS & Windows have full M1.5 controlled execution).
   - **Full-Platform Idle Mic Auto-Start**: Pressing Mic while idle starts the session cleanly instead of showing misleading `"Sensitive Settings Changed"`.
   - **Proxy, Security & Reasoning-Model Fixes**: `http.ProxyFromEnvironment` on OpenAI / Custom / Doubao HTTP transports; Hangul filler (`U+115F`/`U+1160`/`U+3164`/`U+FFA0`) escaping in `cmd/dive-approval` and rejection in workflow variables; reasoning-model `max_tokens` headroom in `TurnJudge` (`512` when thinking isn't disabled, `128` when disabled) and OpenAI-compat VLM grounding (`512`); UTF-8 BOM tolerance in strict config JSON parsing; Gemini Live `mediaResolution: "MEDIA_RESOLUTION_HIGH"` when screen sharing is allowed; GitHub release check rate-limit detection + unauthenticated HTML redirect fallback; and `cloudflare/circl v1.6.3`.

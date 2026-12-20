@@ -16,7 +16,7 @@ const (
 	QuickSettingsDrawerWidth = 368
 	// MaxCustomInstructionsRunes caps user-entered guidance instructions safely.
 	MaxCustomInstructionsRunes = 2000
-	defaultQuickSettingsVer    = "v0.7.3"
+	defaultQuickSettingsVer    = "v0.7.4"
 )
 
 // QuickSettingsPage identifies the active page inside the inline Quick Settings drawer.
@@ -113,11 +113,13 @@ type QuickSettingsState struct {
 	ShortcutLabel        *ui.Signal[string]
 	OnOpenShortcutEditor func()
 
-	// Row 7: Show in + Open at login
-	ShowIn              *ui.Signal[QuickSettingsShowIn]
-	OpenAtLogin         *ui.Signal[bool]
-	OnShowInChange      func(mode QuickSettingsShowIn)
-	OnOpenAtLoginChange func(enabled bool)
+	// Row 7: Show in + Open at login + AI Cursor & Motion
+	ShowIn                *ui.Signal[QuickSettingsShowIn]
+	OpenAtLogin           *ui.Signal[bool]
+	ActionMotionMode      *ui.Signal[config.ActionMotionMode]
+	OnShowInChange        func(mode QuickSettingsShowIn)
+	OnOpenAtLoginChange   func(enabled bool)
+	OnSetActionMotionMode func(mode config.ActionMotionMode)
 
 	// Row 8: More
 	CustomInstructions         *ui.Signal[string]
@@ -166,6 +168,7 @@ func NewQuickSettingsStateWithLang(langSig *ui.Signal[Language]) *QuickSettingsS
 		ShortcutLabel:        ui.NewSignal(defaultShortcutForOS(runtime.GOOS)),
 		ShowIn:               ui.NewSignal(ShowInBoth),
 		OpenAtLogin:          ui.NewSignal(false),
+		ActionMotionMode:     ui.NewSignal(config.ActionMotionFollowSystem),
 		CustomInstructions:   ui.NewSignal(""),
 	}
 }
@@ -307,7 +310,36 @@ func QuickSettingsDesiredHeight(page QuickSettingsPage) int {
 	case QSMore:
 		return 440
 	default:
-		return 486 // 8 crisp rows matching ~/jietu/002.png with >= 13px typography.
+		return 524 // 8 crisp rows matching ~/jietu/002.png + compact motion cycle control with >= 13px typography.
+	}
+}
+
+func nextActionMotionMode(mode config.ActionMotionMode) config.ActionMotionMode {
+	switch mode {
+	case config.ActionMotionFollowSystem:
+		return config.ActionMotionFull
+	case config.ActionMotionFull:
+		return config.ActionMotionSubtle
+	case config.ActionMotionSubtle:
+		return config.ActionMotionOff
+	case config.ActionMotionOff:
+		return config.ActionMotionFollowSystem
+	default:
+		return config.ActionMotionFull
+	}
+}
+
+func actionMotionModeLabel(lang Language, mode config.ActionMotionMode) string {
+	c := copyFor(lang)
+	switch mode {
+	case config.ActionMotionFull:
+		return c.ActionMotionFull
+	case config.ActionMotionSubtle:
+		return c.ActionMotionSubtle
+	case config.ActionMotionOff:
+		return c.ActionMotionOff
+	default:
+		return c.ActionMotionFollowSystem
 	}
 }
 
@@ -324,35 +356,37 @@ func RenderQuickSettings(state *QuickSettingsState) {
 		return
 	}
 	rad := ActiveRadiusSpec()
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Padding(s.Pad(4, 6, 8, 6)),
-		s.Gap(2),
-		s.Radius(rad.Card),
-	).Children(func() {
-		ui.Dynamic(func() {
-			page := QSRoot
-			if state.Page != nil {
-				page = state.Page.Get()
-			}
-			switch page {
-			case QSYourAI:
-				renderQSYourAI(state, rad)
-			case QSSkills:
-				renderQSSkills(state, rad)
-			case QSVoice:
-				renderQSVoice(state, rad)
-			case QSSafety:
-				renderQSSafety(state, rad)
-			case QSAccess:
-				renderQSAccess(state, rad)
-			case QSShortcut:
-				renderQSShortcut(state, rad)
-			case QSMore:
-				renderQSMore(state, rad)
-			default:
-				renderQSRoot(state, rad)
-			}
+	ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(QuickSettingsDesiredHeight(QSRoot))).Children(func() {
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Padding(s.Pad(4, 6, 8, 6)),
+			s.Gap(2),
+			s.Radius(rad.Card),
+		).Children(func() {
+			ui.Dynamic(func() {
+				page := QSRoot
+				if state.Page != nil {
+					page = state.Page.Get()
+				}
+				switch page {
+				case QSYourAI:
+					renderQSYourAI(state, rad)
+				case QSSkills:
+					renderQSSkills(state, rad)
+				case QSVoice:
+					renderQSVoice(state, rad)
+				case QSSafety:
+					renderQSSafety(state, rad)
+				case QSAccess:
+					renderQSAccess(state, rad)
+				case QSShortcut:
+					renderQSShortcut(state, rad)
+				case QSMore:
+					renderQSMore(state, rad)
+				default:
+					renderQSRoot(state, rad)
+				}
+			})
 		})
 	})
 }
@@ -554,6 +588,23 @@ func renderQSRoot(state *QuickSettingsState, rad RadiusSpec) {
 				})
 			}
 		})
+		if state.ActionMotionMode != nil {
+			motionCopy := copyFor(lang)
+			curMode := state.ActionMotionMode.Get()
+			curModeLbl := actionMotionModeLabel(lang, curMode)
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text(motionCopy.SettingsActionMotion).Style(s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.Grow(1))
+				ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(4, 10)), s.Radius(rad.Button)).Label(motionCopy.SettingsActionMotion + ": " + curModeLbl).OnClick(func() {
+					next := nextActionMotionMode(state.ActionMotionMode.Get())
+					state.ActionMotionMode.Set(next)
+					if state.OnSetActionMotionMode != nil {
+						state.OnSetActionMotionMode(next)
+					}
+				}).Children(func() {
+					ui.Text(curModeLbl).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+				})
+			})
+		}
 	})
 	renderGlacierDivider()
 

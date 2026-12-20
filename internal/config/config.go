@@ -464,25 +464,52 @@ const (
 	LiveBarDockTopLeft      LiveBarDock = "top_left"
 )
 
+// ActionMotionMode controls the motion intensity for action visual feedback overlays.
+type ActionMotionMode string
+
+const (
+	ActionMotionFollowSystem ActionMotionMode = "follow_system"
+	ActionMotionFull         ActionMotionMode = "full"
+	ActionMotionSubtle       ActionMotionMode = "subtle"
+	ActionMotionOff          ActionMotionMode = "off"
+)
+
 // UIConfig holds non-sensitive interface preferences, global hotkey bindings, and TCC restart flags.
 type UIConfig struct {
-	Language              string      `json:"language"`
-	Theme                 string      `json:"theme,omitempty"` // "light" (default), "dark", or "system"
-	ReduceMotion          bool        `json:"reduce_motion"`
-	OnboardingCompleted   bool        `json:"onboarding_completed"`
-	PendingTCCRestart     bool        `json:"pending_tcc_restart"`
-	TogglePTTHotkey       string      `json:"toggle_ptt_hotkey,omitempty"`
-	EmergencyStopHotkey   string      `json:"emergency_stop_hotkey,omitempty"`
-	GentleMouseDeadZonePx int         `json:"gentle_mouse_dead_zone_px,omitempty"`
-	LiveBarDock           LiveBarDock `json:"live_bar_dock,omitempty"`
-	LiveBarAnchorX        float64     `json:"livebar_anchor_x,omitempty"`
-	LiveBarAnchorY        float64     `json:"livebar_anchor_y,omitempty"`
-	LiveBarAnchorSet      bool        `json:"livebar_anchor_set,omitempty"`
-	LiveBarAnchorEdge     string      `json:"livebar_anchor_edge,omitempty"`
-	LiveBarCollapsed      bool        `json:"livebar_collapsed,omitempty"`
-	EarconsEnabled        *bool       `json:"earcons_enabled,omitempty"`
-	CustomInstructions    string      `json:"custom_instructions,omitempty"`
-	ShowInMode            string      `json:"show_in_mode,omitempty"`
+	Language              string           `json:"language"`
+	Theme                 string           `json:"theme,omitempty"` // "light" (default), "dark", or "system"
+	ReduceMotion          bool             `json:"reduce_motion"`
+	ActionFeedbackMotion  ActionMotionMode `json:"action_feedback_motion,omitempty"`
+	OnboardingCompleted   bool             `json:"onboarding_completed"`
+	PendingTCCRestart     bool             `json:"pending_tcc_restart"`
+	TogglePTTHotkey       string           `json:"toggle_ptt_hotkey,omitempty"`
+	EmergencyStopHotkey   string           `json:"emergency_stop_hotkey,omitempty"`
+	GentleMouseDeadZonePx int              `json:"gentle_mouse_dead_zone_px,omitempty"`
+	LiveBarDock           LiveBarDock      `json:"live_bar_dock,omitempty"`
+	LiveBarAnchorX        float64          `json:"livebar_anchor_x,omitempty"`
+	LiveBarAnchorY        float64          `json:"livebar_anchor_y,omitempty"`
+	LiveBarAnchorSet      bool             `json:"livebar_anchor_set,omitempty"`
+	LiveBarAnchorEdge     string           `json:"livebar_anchor_edge,omitempty"`
+	LiveBarCollapsed      bool             `json:"livebar_collapsed,omitempty"`
+	EarconsEnabled        *bool            `json:"earcons_enabled,omitempty"`
+	CustomInstructions    string           `json:"custom_instructions,omitempty"`
+	ShowInMode            string           `json:"show_in_mode,omitempty"`
+}
+
+// EffectiveActionFeedbackMotion returns the normalized action feedback motion mode.
+// Empty or unknown values fall back to ActionMotionFollowSystem on read; Config.Validate()
+// rejects unknown values strictly.
+func (u UIConfig) EffectiveActionFeedbackMotion() ActionMotionMode {
+	switch ActionMotionMode(strings.ToLower(strings.TrimSpace(string(u.ActionFeedbackMotion)))) {
+	case ActionMotionFull:
+		return ActionMotionFull
+	case ActionMotionSubtle:
+		return ActionMotionSubtle
+	case ActionMotionOff:
+		return ActionMotionOff
+	default:
+		return ActionMotionFollowSystem
+	}
 }
 
 // EffectiveEarconsEnabled returns whether subtle UI sound cues are enabled (nil defaults to true).
@@ -1027,6 +1054,11 @@ func (c Config) Validate() error {
 	case "", "light", "dark", "system":
 	default:
 		return fmt.Errorf("%w: unsupported theme %q", ErrInvalidConfig, c.UI.Theme)
+	}
+	switch ActionMotionMode(strings.ToLower(strings.TrimSpace(string(c.UI.ActionFeedbackMotion)))) {
+	case "", ActionMotionFollowSystem, ActionMotionFull, ActionMotionSubtle, ActionMotionOff:
+	default:
+		return fmt.Errorf("%w: unsupported action_feedback_motion %q", ErrInvalidConfig, c.UI.ActionFeedbackMotion)
 	}
 	if err := ValidateHotkeyPair(c.UI.TogglePTTHotkey, c.UI.EmergencyStopHotkey); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidConfig, err)

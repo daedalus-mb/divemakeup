@@ -807,6 +807,7 @@ func (d *Daemon) handleIPC(ctx context.Context, vp ipc.VerifiedPrincipal, msgTyp
 		}, nil
 
 	case ipc.MsgBrokerStatus:
+		actionVisual := d.broker.LastActionVisual()
 		d.broker.mu.Lock()
 		owner := d.broker.writeOwnerID
 		d.broker.mu.Unlock()
@@ -819,6 +820,7 @@ func (d *Daemon) handleIPC(ctx context.Context, vp ipc.VerifiedPrincipal, msgTyp
 			Draining:        d.broker.IsDraining(),
 			WriteOwnerID:    owner,
 			LedgerHasOwned:  d.broker.ledger.HasOwned(),
+			ActionVisual:    actionVisual,
 		}, nil
 
 	default:

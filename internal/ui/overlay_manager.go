@@ -1,19 +1,37 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
 	"sort"
 	"strings"
 	"sync"
+	"time"
+	"unicode/utf8"
 
+	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/dsl"
 	"github.com/web-casa/divemakeup/internal/engine/tutor"
 )
 
-const targetMoveClearThresholdDIP = 6.0
+const (
+	targetMoveClearThresholdDIP = 6.0
+	ghostLocalReuseMaxDistDIP   = 600.0
+	ghostLocalOffsetDIP         = 28.0
+	ghostGlideDuration          = 260 * time.Millisecond
+	ghostRippleDuration         = 450 * time.Millisecond
+	ghostPillHoldDuration       = 4 * time.Second
+	ghostPillFadeDuration       = 350 * time.Millisecond
+	execPulseDuration           = 450 * time.Millisecond
+	completedFadeDuration       = 350 * time.Millisecond
+	deniedHoldDuration          = 800 * time.Millisecond
+	deniedFadeDuration          = 250 * time.Millisecond
+	overlayAnimTickInterval     = 16 * time.Millisecond
+	ghostMaxLabelRunes          = 28
+)
 
 var (
 	// ErrOverlayDisplayNotBound reports an annotation targeted at an unbound display ID.
@@ -35,22 +53,32 @@ type displayBinding struct {
 }
 
 // OverlayManager coordinates per-display OverlayStore instances and one authoritative monotonic
-// display/target geometry revision. All commits and invalidations run atomically under lock order
-// (OverlayManager.mu -> OverlayStore.mu), while subscriber notifications ALWAYS run lock-free
-// (Codex P1-10, P1-11, P1-12).
+// display/target geometry revision. All commits and invalidations run atomically under strict acyclic
+// lock order (OverlayManager.mu -> animMu / OverlayStore.mu), while subscriber notifications and
+// animation WaitGroup waits ALWAYS run lock-free (Codex P1-10, P1-11, P1-12).
 type OverlayManager struct {
 	mu               sync.RWMutex
 	epoch            uint64
+	execEpoch        uint64
+	execEventToken   uint64
 	displayRevision  uint64
 	targetRevision   uint64
 	enableMarker     bool
 	sharingActive    bool
 	authorizedIDs    map[string]struct{}
 	reduceMotion     bool
+	actionMotionMode config.ActionMotionMode
 	revealDetails    bool
 	lastAnnouncement string
 	bindings         map[string]*displayBinding
+	lastTargetByDisp map[string]domain.Point
 	onBatchApplied   func(displayID string, inset domain.Point, cmds []dsl.AnnotationCommand)
+
+	animMu     sync.Mutex
+	animCancel context.CancelFunc
+	animGen    uint64
+	animWG     sync.WaitGroup
+	closed     bool
 }
 
 // SetOnBatchApplied registers an optional visual notification hook invoked lock-free after
@@ -78,12 +106,121 @@ func NewOverlayManager(initialEpoch uint64, enableMarker bool) *OverlayManager {
 		initialEpoch = 1
 	}
 	return &OverlayManager{
-		epoch:           initialEpoch,
-		displayRevision: 1,
-		targetRevision:  1,
-		enableMarker:    enableMarker,
-		bindings:        make(map[string]*displayBinding),
+		epoch:            initialEpoch,
+		displayRevision:  1,
+		targetRevision:   1,
+		enableMarker:     enableMarker,
+		bindings:         make(map[string]*displayBinding),
+		lastTargetByDisp: make(map[string]domain.Point),
 	}
+}
+
+// Close cancels any active ghost-cursor or execution-feedback animation goroutine and waits for
+// it to exit so zero goroutines or timers leak.
+func (m *OverlayManager) Close() {
+	m.animMu.Lock()
+	m.closed = true
+	m.animGen++
+	cancel := m.animCancel
+	m.animCancel = nil
+	m.animMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	m.animWG.Wait()
+}
+
+func (m *OverlayManager) cancelAnimLocked() {
+	m.animMu.Lock()
+	m.animGen++
+	cancel := m.animCancel
+	m.animCancel = nil
+	m.animMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (m *OverlayManager) startAnimLocked() (ctx context.Context, cancel context.CancelFunc, gen uint64, ok bool) {
+	m.animMu.Lock()
+	if m.closed {
+		m.animMu.Unlock()
+		return nil, nil, 0, false
+	}
+	prev := m.animCancel
+	m.animGen++
+	gen = m.animGen
+	ctx, cancel = context.WithCancel(context.Background())
+	m.animCancel = cancel
+	m.animWG.Add(1)
+	m.animMu.Unlock()
+
+	if prev != nil {
+		prev()
+	}
+	return ctx, cancel, gen, true
+}
+
+func (m *OverlayManager) spawnAnim(cancel context.CancelFunc, fn func()) {
+	go func() {
+		defer m.animWG.Done()
+		defer cancel()
+		fn()
+	}()
+}
+
+func (m *OverlayManager) applyGhostFrame(gen, epoch, targetRev uint64, displayID string, gc *GhostCursorVisual, ripples []ClickRippleVisual) bool {
+	m.mu.Lock()
+	if m.epoch != epoch || m.targetRevision != targetRev {
+		m.mu.Unlock()
+		return false
+	}
+	m.animMu.Lock()
+	active := !m.closed && m.animGen == gen
+	m.animMu.Unlock()
+	if !active {
+		m.mu.Unlock()
+		return false
+	}
+	b, ok := m.bindings[displayID]
+	if !ok {
+		m.mu.Unlock()
+		return false
+	}
+	st := b.store
+	st.setGhostCursorAndRipplesQuiet(gc, ripples)
+	m.mu.Unlock()
+	st.notifySubscribers()
+	return true
+}
+
+func (m *OverlayManager) applyExecFrame(gen, execEpoch, execToken uint64, displayID string, fb *ActionFeedbackVisual) bool {
+	m.mu.Lock()
+	if m.execEpoch != execEpoch || m.execEventToken != execToken {
+		m.mu.Unlock()
+		return false
+	}
+	m.animMu.Lock()
+	active := !m.closed && m.animGen == gen
+	m.animMu.Unlock()
+	if !active {
+		m.mu.Unlock()
+		return false
+	}
+	b, ok := m.bindings[displayID]
+	if !ok {
+		m.mu.Unlock()
+		return false
+	}
+	st := b.store
+	changed := st.setActionFeedbackQuiet(fb)
+	m.mu.Unlock()
+	if changed {
+		st.notifySubscribers()
+	}
+	return true
 }
 
 // BindDisplay registers or updates one display's overlay surface and returns its OverlayStore.
@@ -124,6 +261,9 @@ func (m *OverlayManager) BindDisplay(displayID string, logicalSize domain.Size, 
 			b.geom.GeometryRevision = m.displayRevision
 		}
 		if changed {
+			m.execEventToken++
+			m.cancelAnimLocked()
+			clear(m.lastTargetByDisp)
 			toNotify = m.clearAllStoresQuietLocked(m.epoch)
 		}
 		retStore = existing.store
@@ -137,6 +277,9 @@ func (m *OverlayManager) BindDisplay(displayID string, logicalSize domain.Size, 
 		store := NewOverlayStore(m.epoch, m.enableMarker)
 		if m.reduceMotion {
 			store.SetReduceMotion(true)
+		}
+		if m.actionMotionMode != "" {
+			store.setActionMotionModeQuiet(m.actionMotionMode)
 		}
 		if m.isDisplaySharingLocked(id) {
 			store.SetSharingActive(true)
@@ -238,6 +381,9 @@ func (m *OverlayManager) UpdateDisplays(displays []tutor.OverlayGeometry, newEpo
 			if m.reduceMotion {
 				store.SetReduceMotion(true)
 			}
+			if m.actionMotionMode != "" {
+				store.setActionMotionModeQuiet(m.actionMotionMode)
+			}
 			if m.isDisplaySharingLocked(id) {
 				store.SetSharingActive(true)
 			}
@@ -249,6 +395,9 @@ func (m *OverlayManager) UpdateDisplays(displays []tutor.OverlayGeometry, newEpo
 	}
 
 	if changed || epochAdvanced {
+		m.execEventToken++
+		m.cancelAnimLocked()
+		clear(m.lastTargetByDisp)
 		toNotify = append(toNotify, m.clearAllStoresQuietLocked(curEpoch)...)
 	}
 	m.mu.Unlock()
@@ -265,6 +414,9 @@ func (m *OverlayManager) SetTargetRevision(rev uint64) {
 	m.mu.Lock()
 	var toNotify []*OverlayStore
 	if rev > m.targetRevision {
+		m.execEventToken++
+		m.cancelAnimLocked()
+		clear(m.lastTargetByDisp)
 		m.targetRevision = rev
 		toNotify = m.clearAllStoresQuietLocked(m.epoch)
 	}
@@ -396,8 +548,87 @@ func (m *OverlayManager) ApplyBatch(epoch, expectedDisplayRev, expectedTargetRev
 	for _, st := range lockedStores {
 		st.setAnnouncementQuiet(announcement)
 	}
+
+	// M1 Tutor & Desktop Skills Ghost Cursor arrival wiring.
+	var (
+		launchAnim     func()
+		animCancelFunc context.CancelFunc
+		sawClear       bool
+		ghostDispID    string
+		ghostStore     *OverlayStore
+		ghostOrigin    domain.Point
+		ghostTarget    domain.Point
+		ghostLabel     string
+		hasGhostTarget bool
+	)
+	for _, id := range displayIDs {
+		cmds := perDisplay[id]
+		if batchHasClear(cmds) {
+			sawClear = true
+		}
+		pt, lbl, ok := extractBatchGhostTarget(cmds)
+		if !ok {
+			continue
+		}
+		b, bound := m.bindings[id]
+		if !bound {
+			continue
+		}
+		hasGhostTarget = true
+		ghostDispID = id
+		ghostStore = b.store
+		ghostTarget = pt
+		ghostLabel = lbl
+		if prev, hasPrev := m.lastTargetByDisp[id]; hasPrev && math.Hypot(pt.X-prev.X, pt.Y-prev.Y) <= ghostLocalReuseMaxDistDIP {
+			ghostOrigin = prev
+		} else {
+			ghostOrigin = clampGhostOrigin(domain.Point{X: pt.X + ghostLocalOffsetDIP, Y: pt.Y + ghostLocalOffsetDIP}, b.geom)
+		}
+		m.lastTargetByDisp[id] = pt
+		break
+	}
+
+	if hasGhostTarget {
+		effMotion := resolveEffectiveActionMotion(m.actionMotionMode, m.reduceMotion)
+		switch effMotion {
+		case "off":
+			m.cancelAnimLocked()
+			ghostStore.setGhostCursorAndRipplesQuiet(nil, nil)
+		case "subtle":
+			m.cancelAnimLocked()
+			gc := &GhostCursorVisual{
+				Waypoints: []domain.Point{ghostOrigin, ghostTarget},
+				Progress:  1.0,
+				Color:     LogoCursorMidHex,
+				Label:     ghostLabel,
+			}
+			ghostStore.setGhostCursorAndRipplesQuiet(gc, nil)
+		default: // "full"
+			if ctx, cancel, gen, ok := m.startAnimLocked(); ok {
+				gc := &GhostCursorVisual{
+					Waypoints: []domain.Point{ghostOrigin, ghostTarget},
+					Progress:  0.0,
+					Color:     LogoCursorMidHex,
+					Label:     ghostLabel,
+				}
+				ghostStore.setGhostCursorAndRipplesQuiet(gc, nil)
+				ep, tRev, dID := epoch, expectedTargetRev, ghostDispID
+				animCancelFunc = cancel
+				launchAnim = func() {
+					m.runGhostArrivalAnim(ctx, gen, ep, tRev, dID, ghostOrigin, ghostTarget, ghostLabel)
+				}
+			}
+		}
+	} else if sawClear {
+		m.cancelAnimLocked()
+	}
 	m.mu.Unlock()
 
+	// Spawn animation goroutine BEFORE notifying subscribers so a subscriber synchronously
+	// calling Close() never deadlocks waiting on an unstarted animWG.Add(1) entry.
+	if launchAnim != nil && animCancelFunc != nil {
+		m.spawnAnim(animCancelFunc, launchAnim)
+	}
 	for _, st := range lockedStores {
 		st.notifySubscribers()
 	}
@@ -428,7 +659,10 @@ func (m *OverlayManager) ClearAll(newEpoch uint64) {
 	}
 	if newEpoch > m.epoch {
 		m.epoch = newEpoch
+		clear(m.lastTargetByDisp)
 	}
+	m.execEventToken++
+	m.cancelAnimLocked()
 	toNotify := m.clearAllStoresQuietLocked(m.epoch)
 	m.mu.Unlock()
 
@@ -507,6 +741,9 @@ func (m *OverlayManager) NotifyTargetWindowMoved(prev, next domain.Rect) bool {
 		}
 	}
 	m.mu.Lock()
+	m.execEventToken++
+	m.cancelAnimLocked()
+	clear(m.lastTargetByDisp)
 	m.targetRevision++
 	toNotify := m.clearAllStoresQuietLocked(m.epoch)
 	m.mu.Unlock()
@@ -521,6 +758,9 @@ func (m *OverlayManager) NotifyTargetWindowMoved(prev, next domain.Rect) bool {
 // and advances targetRevision so in-flight stale batches from the stopped session fail fencing.
 func (m *OverlayManager) NotifySessionStopped() {
 	m.mu.Lock()
+	m.execEventToken++
+	m.cancelAnimLocked()
+	clear(m.lastTargetByDisp)
 	m.targetRevision++
 	toNotify := m.clearAllStoresQuietLocked(m.epoch)
 	m.mu.Unlock()
@@ -534,6 +774,8 @@ func (m *OverlayManager) NotifySessionStopped() {
 // and advances targetRevision so in-flight stale batches from the previous turn fail fencing.
 func (m *OverlayManager) NotifyNewTurnStarted() {
 	m.mu.Lock()
+	m.execEventToken++
+	m.cancelAnimLocked()
 	m.targetRevision++
 	toNotify := m.clearAllStoresQuietLocked(m.epoch)
 	m.mu.Unlock()
@@ -581,6 +823,9 @@ func (m *OverlayManager) SetSharingActiveDisplays(active bool, authorizedIDs []s
 func (m *OverlayManager) SetReduceMotion(reduce bool) {
 	m.mu.Lock()
 	m.reduceMotion = reduce
+	if resolveEffectiveActionMotion(m.actionMotionMode, reduce) != "full" {
+		m.cancelAnimLocked()
+	}
 	stores := make([]*OverlayStore, 0, len(m.bindings))
 	for _, b := range m.bindings {
 		stores = append(stores, b.store)
@@ -588,6 +833,522 @@ func (m *OverlayManager) SetReduceMotion(reduce bool) {
 	m.mu.Unlock()
 	for _, st := range stores {
 		st.SetReduceMotion(reduce)
+	}
+}
+
+// SetActionMotionMode propagates the user's action motion preference to all bound and future overlays.
+func (m *OverlayManager) SetActionMotionMode(mode config.ActionMotionMode) {
+	m.mu.Lock()
+	m.actionMotionMode = mode
+	if mode == config.ActionMotionOff {
+		m.execEventToken++
+		m.cancelAnimLocked()
+		stores := make([]*OverlayStore, 0, len(m.bindings))
+		for _, b := range m.bindings {
+			b.store.setActionMotionModeQuiet(mode)
+			b.store.setGhostCursorAndRipplesQuiet(nil, nil)
+			b.store.setActionFeedbackQuiet(nil)
+			stores = append(stores, b.store)
+		}
+		m.mu.Unlock()
+		for _, st := range stores {
+			st.notifySubscribers()
+		}
+		return
+	}
+	if resolveEffectiveActionMotion(mode, m.reduceMotion) != "full" {
+		m.cancelAnimLocked()
+	}
+	stores := make([]*OverlayStore, 0, len(m.bindings))
+	for _, b := range m.bindings {
+		if b.store.setActionMotionModeQuiet(mode) {
+			stores = append(stores, b.store)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, st := range stores {
+		st.notifySubscribers()
+	}
+}
+
+// BoundDisplayIDs returns the sorted list of currently bound display IDs.
+func (m *OverlayManager) BoundDisplayIDs() []string {
+	m.mu.RLock()
+	ids := make([]string, 0, len(m.bindings))
+	for id := range m.bindings {
+		ids = append(ids, id)
+	}
+	m.mu.RUnlock()
+	sort.Strings(ids)
+	return ids
+}
+
+// ApplyExecutionVisual updates the M1.5 action execution visual feedback strictly in the broker
+// epoch domain (brokerEpoch >= m.execEpoch), never mutating UI m.epoch or clearing M1 Tutor
+// annotations. Returns the monotonic execution event token (0 when rejected as stale) so TTL
+// callbacks can clear strictly their own event via ClearExecutionVisualIfToken.
+func (m *OverlayManager) ApplyExecutionVisual(brokerEpoch uint64, displayID string, fb *ActionFeedbackVisual) uint64 {
+	m.mu.Lock()
+	if brokerEpoch == 0 || brokerEpoch < m.execEpoch {
+		m.mu.Unlock()
+		return 0
+	}
+	if brokerEpoch > m.execEpoch {
+		m.execEpoch = brokerEpoch
+	}
+	m.execEventToken++
+	tok := m.execEventToken
+	// Always cancel any prior execution animation and clear old actionFeedback across ALL bound
+	// displays first — even if fb is nil/idle or displayID is unbound.
+	m.cancelAnimLocked()
+	var toNotify []*OverlayStore
+
+	if fb == nil || !isActiveActionPhase(fb.Phase) {
+		for _, b := range m.bindings {
+			if b.store.setActionFeedbackQuiet(nil) {
+				toNotify = append(toNotify, b.store)
+			}
+		}
+		m.mu.Unlock()
+		for _, st := range uniqueStores(toNotify) {
+			st.notifySubscribers()
+		}
+		return tok
+	}
+
+	targetID := strings.TrimSpace(displayID)
+	if targetID == "" {
+		ids := make([]string, 0, len(m.bindings))
+		for id := range m.bindings {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		if len(ids) > 0 {
+			targetID = ids[0]
+		}
+	}
+	if _, ok := m.bindings[targetID]; !ok {
+		for _, b := range m.bindings {
+			if b.store.setActionFeedbackQuiet(nil) {
+				toNotify = append(toNotify, b.store)
+			}
+		}
+		m.mu.Unlock()
+		for _, st := range uniqueStores(toNotify) {
+			st.notifySubscribers()
+		}
+		return tok
+	}
+
+	cloned := cloneActionFeedback(fb)
+	for id, b := range m.bindings {
+		// Clear blue ghost cursor / ripples whenever an active M1.5 phase takes over so no dart overlaps executing or takeover.
+		b.store.setGhostCursorAndRipplesQuiet(nil, nil)
+		if id == targetID {
+			b.store.setActionFeedbackQuiet(cloned)
+		} else {
+			b.store.setActionFeedbackQuiet(nil)
+		}
+		toNotify = append(toNotify, b.store)
+	}
+
+	effMotion := resolveEffectiveActionMotion(m.actionMotionMode, m.reduceMotion)
+	var (
+		launchAnim     func()
+		animCancelFunc context.CancelFunc
+	)
+	if effMotion == "full" && (cloned.Phase == "executing" || cloned.Phase == "completed" || cloned.Phase == "denied") {
+		if ctx, cancel, gen, started := m.startAnimLocked(); started {
+			execEp, execTok, dID := m.execEpoch, tok, targetID
+			baseFB := cloneActionFeedback(cloned)
+			animCancelFunc = cancel
+			launchAnim = func() {
+				m.runActionFeedbackAnim(ctx, gen, execEp, execTok, dID, baseFB)
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	// Spawn animation goroutine BEFORE notifying subscribers so a subscriber synchronously
+	// calling Close() never deadlocks waiting on an unstarted animWG.Add(1) entry.
+	if launchAnim != nil && animCancelFunc != nil {
+		m.spawnAnim(animCancelFunc, launchAnim)
+	}
+	for _, st := range uniqueStores(toNotify) {
+		st.notifySubscribers()
+	}
+	return tok
+}
+
+// ClearExecutionVisual unconditionally clears M1.5 actionFeedback across all bound stores,
+// cancels any running execution animation, and advances execEventToken for 0ms Stop/Esc clearing.
+func (m *OverlayManager) ClearExecutionVisual() {
+	m.mu.Lock()
+	m.execEventToken++
+	m.cancelAnimLocked()
+	var toNotify []*OverlayStore
+	for _, b := range m.bindings {
+		if b.store.setActionFeedbackQuiet(nil) {
+			toNotify = append(toNotify, b.store)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, st := range toNotify {
+		st.notifySubscribers()
+	}
+}
+
+// ClearExecutionVisualIfToken atomically clears M1.5 actionFeedback across all bound stores
+// strictly when token is non-zero and still matches the latest execEventToken.
+func (m *OverlayManager) ClearExecutionVisualIfToken(token uint64) bool {
+	if token == 0 {
+		return false
+	}
+	m.mu.Lock()
+	if m.execEventToken != token {
+		m.mu.Unlock()
+		return false
+	}
+	m.execEventToken++
+	m.cancelAnimLocked()
+	var toNotify []*OverlayStore
+	for _, b := range m.bindings {
+		if b.store.setActionFeedbackQuiet(nil) {
+			toNotify = append(toNotify, b.store)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, st := range toNotify {
+		st.notifySubscribers()
+	}
+	return true
+}
+
+func uniqueStores(in []*OverlayStore) []*OverlayStore {
+	if len(in) <= 1 {
+		return in
+	}
+	seen := make(map[*OverlayStore]struct{}, len(in))
+	out := make([]*OverlayStore, 0, len(in))
+	for _, st := range in {
+		if _, dup := seen[st]; dup {
+			continue
+		}
+		seen[st] = struct{}{}
+		out = append(out, st)
+	}
+	return out
+}
+
+func batchHasClear(cmds []dsl.AnnotationCommand) bool {
+	for _, cmd := range cmds {
+		if cmd.Op == dsl.AnnotClear {
+			return true
+		}
+	}
+	return false
+}
+
+func truncateGhostLabel(raw string) string {
+	cleaned := strings.Join(strings.Fields(raw), " ")
+	if cleaned == "" {
+		return ""
+	}
+	if utf8.RuneCountInString(cleaned) <= ghostMaxLabelRunes {
+		return cleaned
+	}
+	runes := []rune(cleaned)
+	return string(runes[:ghostMaxLabelRunes-1]) + "…"
+}
+
+func extractBatchGhostTarget(cmds []dsl.AnnotationCommand) (domain.Point, string, bool) {
+	start := 0
+	for i, cmd := range cmds {
+		if cmd.Op == dsl.AnnotClear {
+			start = i + 1
+		}
+	}
+	var (
+		hasPointer bool
+		pointerPt  domain.Point
+		hasCircle  bool
+		circlePt   domain.Point
+		hasRect    bool
+		rectPt     domain.Point
+		label      string
+	)
+	for _, cmd := range cmds[start:] {
+		switch cmd.Op {
+		case dsl.AnnotPointer:
+			if !hasPointer && len(cmd.Points) >= 1 && cmd.Points[0].Valid() {
+				hasPointer = true
+				pointerPt = cmd.Points[0]
+				if label == "" && cmd.Text != "" {
+					label = truncateGhostLabel(cmd.Text)
+				}
+			}
+		case dsl.AnnotCircle:
+			if !hasCircle && len(cmd.Points) >= 1 && cmd.Points[0].Valid() {
+				hasCircle = true
+				circlePt = cmd.Points[0]
+				if label == "" && cmd.Text != "" {
+					label = truncateGhostLabel(cmd.Text)
+				}
+			}
+		case dsl.AnnotRect:
+			if !hasRect && len(cmd.Points) >= 2 && cmd.Points[0].Valid() && cmd.Points[1].Valid() {
+				hasRect = true
+				rectPt = domain.Point{
+					X: (cmd.Points[0].X + cmd.Points[1].X) / 2.0,
+					Y: (cmd.Points[0].Y + cmd.Points[1].Y) / 2.0,
+				}
+				if label == "" && cmd.Text != "" {
+					label = truncateGhostLabel(cmd.Text)
+				}
+			}
+		case dsl.AnnotLabel, dsl.AnnotPlatter:
+			if label == "" && cmd.Text != "" {
+				label = truncateGhostLabel(cmd.Text)
+			}
+		}
+	}
+	switch {
+	case hasPointer:
+		return pointerPt, label, true
+	case hasCircle:
+		return circlePt, label, true
+	case hasRect:
+		return rectPt, label, true
+	default:
+		return domain.Point{}, "", false
+	}
+}
+
+func clampGhostOrigin(origin domain.Point, geom tutor.OverlayGeometry) domain.Point {
+	w := geom.LogicalSize.Width - geom.OverlayInset.X
+	h := geom.LogicalSize.Height - geom.OverlayInset.Y
+	x, y := origin.X, origin.Y
+	if w > 1 {
+		if x < 0 {
+			x = 0
+		} else if x > w-1 {
+			x = w - 1
+		}
+	}
+	if h > 1 {
+		if y < 0 {
+			y = 0
+		} else if y > h-1 {
+			y = h - 1
+		}
+	}
+	return domain.Point{X: x, Y: y}
+}
+
+func (m *OverlayManager) runGhostArrivalAnim(ctx context.Context, gen, epoch, targetRev uint64, displayID string, origin, target domain.Point, label string) {
+	ticker := time.NewTicker(overlayAnimTickInterval)
+	defer ticker.Stop()
+
+	start := time.Now()
+	totalGlideAndRipple := ghostGlideDuration + ghostRippleDuration
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			elapsed := now.Sub(start)
+			if elapsed < ghostGlideDuration {
+				t := float64(elapsed) / float64(ghostGlideDuration)
+				if t < 0 {
+					t = 0
+				} else if t > 1 {
+					t = 1
+				}
+				eased := 1.0 - math.Pow(1.0-t, 3.0)
+				gc := &GhostCursorVisual{
+					Waypoints: []domain.Point{origin, target},
+					Progress:  eased,
+					Color:     LogoCursorMidHex,
+					Label:     label,
+				}
+				if !m.applyGhostFrame(gen, epoch, targetRev, displayID, gc, nil) {
+					return
+				}
+				continue
+			}
+			if elapsed < totalGlideAndRipple {
+				rp := float64(elapsed-ghostGlideDuration) / float64(ghostRippleDuration)
+				if rp < 0 {
+					rp = 0
+				} else if rp > 1 {
+					rp = 1
+				}
+				gc := &GhostCursorVisual{
+					Waypoints: []domain.Point{origin, target},
+					Progress:  1.0,
+					Color:     LogoCursorMidHex,
+					Label:     label,
+				}
+				ripples := []ClickRippleVisual{{
+					X:        target.X,
+					Y:        target.Y,
+					Progress: rp,
+					Color:    LogoRingMidHex,
+				}}
+				if !m.applyGhostFrame(gen, epoch, targetRev, displayID, gc, ripples) {
+					return
+				}
+				continue
+			}
+			// Clear ripple cleanly; exit immediately if there is no pill to fade out.
+			gc := &GhostCursorVisual{
+				Waypoints: []domain.Point{origin, target},
+				Progress:  1.0,
+				Color:     LogoCursorMidHex,
+				Label:     label,
+			}
+			if !m.applyGhostFrame(gen, epoch, targetRev, displayID, gc, nil) {
+				return
+			}
+			if label == "" {
+				return
+			}
+			ticker.Stop()
+			m.runPillHoldAndFade(ctx, gen, epoch, targetRev, displayID, origin, target, label)
+			return
+		}
+	}
+}
+
+func (m *OverlayManager) runPillHoldAndFade(ctx context.Context, gen, epoch, targetRev uint64, displayID string, origin, target domain.Point, label string) {
+	holdTimer := time.NewTimer(ghostPillHoldDuration)
+	defer holdTimer.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-holdTimer.C:
+	}
+
+	ticker := time.NewTicker(overlayAnimTickInterval)
+	defer ticker.Stop()
+	fadeStart := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			t := float64(now.Sub(fadeStart)) / float64(ghostPillFadeDuration)
+			if t >= 1.0 {
+				zero := 0.0
+				gc := &GhostCursorVisual{
+					Waypoints:   []domain.Point{origin, target},
+					Progress:    1.0,
+					Color:       LogoCursorMidHex,
+					Label:       "",
+					PillOpacity: &zero,
+				}
+				m.applyGhostFrame(gen, epoch, targetRev, displayID, gc, nil)
+				return
+			}
+			op := 1.0 - t
+			gc := &GhostCursorVisual{
+				Waypoints:   []domain.Point{origin, target},
+				Progress:    1.0,
+				Color:       LogoCursorMidHex,
+				Label:       label,
+				PillOpacity: &op,
+			}
+			if !m.applyGhostFrame(gen, epoch, targetRev, displayID, gc, nil) {
+				return
+			}
+		}
+	}
+}
+
+func (m *OverlayManager) runActionFeedbackAnim(ctx context.Context, gen, execEpoch, execToken uint64, displayID string, base *ActionFeedbackVisual) {
+	if base == nil {
+		return
+	}
+	baseAlpha := float64(effectiveActionPillAlpha(base.PillAlpha))
+	switch base.Phase {
+	case "executing":
+		ticker := time.NewTicker(overlayAnimTickInterval)
+		defer ticker.Stop()
+		start := time.Now()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				t := float64(now.Sub(start)) / float64(execPulseDuration)
+				if t >= 1.0 {
+					frame := cloneActionFeedback(base)
+					frame.Progress = 1.0
+					m.applyExecFrame(gen, execEpoch, execToken, displayID, frame)
+					return
+				}
+				frame := cloneActionFeedback(base)
+				frame.Progress = t
+				if !m.applyExecFrame(gen, execEpoch, execToken, displayID, frame) {
+					return
+				}
+			}
+		}
+
+	case "completed":
+		ticker := time.NewTicker(overlayAnimTickInterval)
+		defer ticker.Stop()
+		start := time.Now()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				t := float64(now.Sub(start)) / float64(completedFadeDuration)
+				if t >= 1.0 {
+					m.applyExecFrame(gen, execEpoch, execToken, displayID, nil)
+					return
+				}
+				frame := cloneActionFeedback(base)
+				frame.Progress = t
+				frame.PillAlpha = math.Max(0.02, baseAlpha*(1.0-t))
+				if !m.applyExecFrame(gen, execEpoch, execToken, displayID, frame) {
+					return
+				}
+			}
+		}
+
+	case "denied":
+		holdTimer := time.NewTimer(deniedHoldDuration)
+		defer holdTimer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-holdTimer.C:
+		}
+		ticker := time.NewTicker(overlayAnimTickInterval)
+		defer ticker.Stop()
+		start := time.Now()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				t := float64(now.Sub(start)) / float64(deniedFadeDuration)
+				if t >= 1.0 {
+					m.applyExecFrame(gen, execEpoch, execToken, displayID, nil)
+					return
+				}
+				frame := cloneActionFeedback(base)
+				frame.PillAlpha = math.Max(0.02, baseAlpha*(1.0-t))
+				if !m.applyExecFrame(gen, execEpoch, execToken, displayID, frame) {
+					return
+				}
+			}
+		}
 	}
 }
 

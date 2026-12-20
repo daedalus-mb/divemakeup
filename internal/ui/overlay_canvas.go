@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/dsl"
 )
@@ -45,13 +46,14 @@ type NumberedBadge struct {
 
 // GhostCursorVisual renders a smoothly interpolated virtual pointer dart and subtle trail along waypoints.
 type GhostCursorVisual struct {
-	Waypoints []domain.Point
-	Progress  float64
-	Color     string
-	Label     string
+	Waypoints   []domain.Point
+	Progress    float64
+	Color       string
+	Label       string
+	PillOpacity *float64 // nil means 1.0 (fully opaque); explicit [0,1] modulates pill fade-out
 }
 
-// ClickRippleVisual renders expanding concentric click ripple rings (static single ring under ReduceMotion).
+// ClickRippleVisual renders expanding 270-degree open guidance ring ripples (static single arc under subtle/ReduceMotion).
 type ClickRippleVisual struct {
 	X        float64
 	Y        float64
@@ -59,24 +61,94 @@ type ClickRippleVisual struct {
 	Color    string
 }
 
-// OverlayPaintOptions configures spotlight scrim, numbered badges, ghost cursor, ripples, progressive
-// polyline drawing, and accessibility contrast/transparency overrides for PaintAnnotationsWithOptions.
+// ActionFeedbackVisual renders M1.5 action-execution lifecycle cues without replacing the OS cursor.
+type ActionFeedbackVisual struct {
+	Phase      string       // "idle", "pending_approval", "executing", "completed", "denied", "takeover"
+	ActionKind string       // "click", "double_click", "right_click", "drag", "scroll", "hotkey", "type", "focus_window"
+	From       domain.Point // Optional drag origin
+	Target     domain.Point // Target point in overlay DIP coordinates
+	TargetRect *domain.Rect // Optional target bounding box
+	Progress   float64      // [0,1] animation progress
+	PillAlpha  float64      // [0,1] pill opacity for calm fade-out (0 defaults to 1.0; <0 hides)
+	BadgeText  string       // Sanitized micro-label (NEVER plaintext typing/secrets)
+	Lang       Language
+}
+
+// OverlayPaintOptions configures spotlight scrim, numbered badges, ghost cursor, ripples, action feedback,
+// progressive polyline drawing, and accessibility contrast/transparency overrides for PaintAnnotationsWithOptions.
 type OverlayPaintOptions struct {
 	ReduceMotion        bool
 	HighContrast        bool
 	ReducedTransparency bool
+	ActionMotionMode    config.ActionMotionMode
 	Progress            float64 // [0,1]; <=0 or >=1 or ReduceMotion renders full 1.0
 	SpotlightRect       *ui.Rect
 	Badges              []NumberedBadge
 	GhostCursor         *GhostCursorVisual
 	ClickRipples        []ClickRippleVisual
+	ActionFeedback      *ActionFeedbackVisual
+}
+
+func resolveEffectiveActionMotion(mode config.ActionMotionMode, reduceMotion bool) string {
+	switch mode {
+	case config.ActionMotionOff:
+		return "off"
+	case config.ActionMotionSubtle:
+		return "subtle"
+	case config.ActionMotionFull:
+		return "full"
+	default: // "" or config.ActionMotionFollowSystem
+		if reduceMotion {
+			return "subtle"
+		}
+		return "full"
+	}
+}
+
+func isActiveActionPhase(phase string) bool {
+	switch phase {
+	case "pending_approval", "executing", "completed", "denied", "takeover":
+		return true
+	default:
+		return false
+	}
+}
+
+func clamp01Finite(v, fallback float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return fallback
+	}
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func effectiveActionPillAlpha(alpha float64) float32 {
+	if math.IsNaN(alpha) || math.IsInf(alpha, 0) || alpha == 0 {
+		return 1.0
+	}
+	if alpha < 0 {
+		return 0
+	}
+	if alpha > 1 {
+		return 1.0
+	}
+	return float32(alpha)
 }
 
 func (o OverlayPaintOptions) hasVisualEffects() bool {
+	effMotion := resolveEffectiveActionMotion(o.ActionMotionMode, o.ReduceMotion)
+	hasMotion := effMotion != "off" &&
+		((o.GhostCursor != nil && len(o.GhostCursor.Waypoints) > 0) ||
+			len(o.ClickRipples) > 0 ||
+			(o.ActionFeedback != nil && isActiveActionPhase(o.ActionFeedback.Phase)))
 	return (o.SpotlightRect != nil && !o.SpotlightRect.Empty()) ||
 		len(o.Badges) > 0 ||
-		(o.GhostCursor != nil && len(o.GhostCursor.Waypoints) > 0) ||
-		len(o.ClickRipples) > 0
+		hasMotion
 }
 
 type overlayContrastPalette struct {
@@ -272,17 +344,25 @@ func PaintAnnotationsWithOptions(p *ui.Painter, bounds ui.Rect, items []dsl.Anno
 		}
 	}
 
-	// 3. Expanding concentric click ripples (static ring when ReduceMotion is true).
-	for _, ripple := range opts.ClickRipples {
-		paintClickRipple(p, bounds, ripple, opts, pal)
+	// 3. Expanding 270-degree open guidance ring ripples (suppressed when action motion is "off").
+	effMotion := resolveEffectiveActionMotion(opts.ActionMotionMode, opts.ReduceMotion)
+	if effMotion != "off" {
+		for _, ripple := range opts.ClickRipples {
+			paintClickRipple(p, bounds, ripple, opts, pal)
+		}
+
+		// 4. Smoothly interpolated Dive Logo ghost cursor dart + trail along waypoints.
+		if opts.GhostCursor != nil {
+			paintGhostCursor(p, bounds, opts.GhostCursor, opts, pal)
+		}
+
+		// 5. M1.5 action execution feedback (pending_approval / executing / completed / denied / takeover).
+		if opts.ActionFeedback != nil {
+			paintActionFeedback(p, bounds, opts.ActionFeedback, opts, pal, effMotion)
+		}
 	}
 
-	// 4. Smoothly interpolated ghost cursor dart + trail along waypoints.
-	if opts.GhostCursor != nil {
-		paintGhostCursor(p, bounds, opts.GhostCursor, opts, pal)
-	}
-
-	// 5. Numbered badges ALWAYS paint last so step digits stay crisp and unobscured.
+	// 6. Numbered badges ALWAYS paint last so step digits stay crisp and unobscured.
 	for _, badge := range opts.Badges {
 		paintBadge(p, bounds, badge, opts.HighContrast)
 	}
@@ -393,32 +473,41 @@ func strokeDualContrastPolyline(p *ui.Painter, pts [][2]float32, col s.Color, pa
 	p.StrokePolyline(pts, pal.strokeW, col.Alpha(0.96))
 }
 
+func paintLogoCursorDart(p *ui.Painter, tipX, tipY, sizeDIP float32, fillCol s.Color, pal overlayContrastPalette, alpha float32) {
+	if p == nil || alpha <= 0.01 {
+		return
+	}
+	dart := BuildLogoCursorDartPath(tipX, tipY, sizeDIP)
+	if dart == nil {
+		return
+	}
+	darkCol := s.RGBA(pal.darkRim.R, pal.darkRim.G, pal.darkRim.B, (float32(pal.darkRim.A)/255.0)*alpha)
+	haloCol := s.RGBA(pal.whiteHalo.R, pal.whiteHalo.G, pal.whiteHalo.B, (float32(pal.whiteHalo.A)/255.0)*alpha)
+	p.StrokePath(dart, 5.4, darkCol)
+	p.StrokePath(dart, 3.6, haloCol)
+	p.FillPath(dart, fillCol.Alpha(0.96*alpha))
+	p.StrokePath(dart, 1.3, haloCol)
+}
+
 func paintPointer(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.Color, reduceMotion bool, pal overlayContrastPalette) {
 	if len(item.Points) < 1 {
 		return
 	}
 	tx := bounds.X + float32(item.Points[0].X)
 	ty := bounds.Y + float32(item.Points[0].Y)
-	// Crisp target pulse ring at pointer tip (static when reduceMotion is active).
-	ring := (&ui.Path{}).Circle(tx, ty, 10)
-	if !reduceMotion {
-		p.StrokePath(ring, 7, col.Alpha(0.24))
-	}
-	p.StrokePath(ring, 5.5, pal.darkRim)
-	p.StrokePath(ring, 3.8, pal.whiteHalo)
-	p.StrokePath(ring, 2, col.Alpha(0.94))
 
-	// High-contrast pointer dart whose tip anchors directly at (tx, ty).
-	dart := (&ui.Path{}).
-		MoveTo(tx, ty).
-		LineTo(tx+18, ty+12).
-		LineTo(tx+10, ty+14).
-		LineTo(tx+6, ty+22).
-		Close()
-	p.StrokePath(dart, 6.2, pal.darkRim)
-	p.StrokePath(dart, 4.2, pal.whiteHalo)
-	p.FillPath(dart, col.Alpha(0.96))
-	p.StrokePath(dart, 1.6, pal.whiteHalo)
+	// Canonical 270-degree open guidance ring centered at (tx, ty) leaving bottom-right quadrant open for the dart.
+	if ring := BuildLogoGuidanceArcPath(tx, ty, 11, 48); ring != nil {
+		if !reduceMotion {
+			p.StrokePath(ring, 7, col.Alpha(0.24))
+		}
+		p.StrokePath(ring, 5.5, pal.darkRim)
+		p.StrokePath(ring, 3.8, pal.whiteHalo)
+		p.StrokePath(ring, 2.2, col.Alpha(0.94))
+	}
+
+	// Dive Logo rounded cursor dart anchored cleanly at (tx, ty).
+	paintLogoCursorDart(p, tx, ty, 22, col, pal, 1.0)
 }
 
 func paintCircle(p *ui.Painter, bounds ui.Rect, item dsl.AnnotationCommand, col s.Color, reduceMotion bool, pal overlayContrastPalette) {
@@ -620,99 +709,261 @@ func paintClickRipple(p *ui.Painter, bounds ui.Rect, cr ClickRippleVisual, opts 
 	if p == nil || !isFiniteFloat64(cr.X) || !isFiniteFloat64(cr.Y) {
 		return
 	}
-	cx := bounds.X + float32(cr.X)
-	cy := bounds.Y + float32(cr.Y)
-	col := s.Hex("#2563EB")
-	if strings.TrimSpace(cr.Color) != "" {
-		col = ParseAnnotationColor(cr.Color)
-	}
-	if opts.ReduceMotion {
-		ring := (&ui.Path{}).Circle(cx, cy, 16)
-		p.StrokePath(ring, 5.5, pal.darkRim)
-		p.StrokePath(ring, 3.8, pal.whiteHalo)
-		p.StrokePath(ring, 2.2, col.Alpha(0.94))
+	effMotion := resolveEffectiveActionMotion(opts.ActionMotionMode, opts.ReduceMotion)
+	if effMotion == "off" {
 		return
 	}
-	prog := cr.Progress
-	if math.IsNaN(prog) || math.IsInf(prog, 0) {
-		prog = 0.4
+	cx := bounds.X + float32(cr.X)
+	cy := bounds.Y + float32(cr.Y)
+	col := s.Hex(LogoRingMidHex)
+	innerCol := s.Hex(LogoRingStartHex)
+	if strings.TrimSpace(cr.Color) != "" {
+		col = ParseAnnotationColor(cr.Color)
+		innerCol = col
 	}
-	if prog < 0 {
-		prog = 0
-	} else if prog > 1 {
-		prog = 1
+	if effMotion == "subtle" {
+		arc := BuildLogoGuidanceArcPath(cx, cy, 16, 48)
+		if arc == nil {
+			return
+		}
+		p.StrokePath(arc, 5.5, pal.darkRim)
+		p.StrokePath(arc, 3.8, pal.whiteHalo)
+		p.StrokePath(arc, 2.4, col.Alpha(0.94))
+		return
 	}
+	prog := clamp01Finite(cr.Progress, 0.4)
 	alpha := float32(1.0 - 0.65*prog)
 	outerR := float32(10.0 + 26.0*prog)
 	innerR := float32(5.0 + 14.0*prog)
-	outer := (&ui.Path{}).Circle(cx, cy, outerR)
-	inner := (&ui.Path{}).Circle(cx, cy, innerR)
-	p.StrokePath(outer, 4.2, s.RGBA(255, 255, 255, alpha*0.85))
-	p.StrokePath(outer, 2.2, col.Alpha(alpha))
-	p.StrokePath(inner, 1.8, col.Alpha(alpha*0.72))
+	outer := BuildLogoGuidanceArcPath(cx, cy, outerR, 56)
+	inner := BuildLogoGuidanceArcPath(cx, cy, innerR, 44)
+	if outer != nil {
+		p.StrokePath(outer, 5.2, s.RGBA(pal.darkRim.R, pal.darkRim.G, pal.darkRim.B, (float32(pal.darkRim.A)/255.0)*alpha*0.75))
+		p.StrokePath(outer, 3.8, s.RGBA(255, 255, 255, alpha*0.85))
+		p.StrokePath(outer, 2.4, col.Alpha(alpha))
+	}
+	if inner != nil {
+		p.StrokePath(inner, 1.9, innerCol.Alpha(alpha*0.72))
+	}
 }
 
 func paintGhostCursor(p *ui.Painter, bounds ui.Rect, gc *GhostCursorVisual, opts OverlayPaintOptions, pal overlayContrastPalette) {
 	if p == nil || gc == nil || len(gc.Waypoints) == 0 {
 		return
 	}
-	prog := gc.Progress
-	if opts.ReduceMotion || math.IsNaN(prog) || math.IsInf(prog, 0) {
-		prog = 1.0
-	} else if prog < 0 {
-		prog = 0
-	} else if prog > 1 {
-		prog = 1
+	effMotion := resolveEffectiveActionMotion(opts.ActionMotionMode, opts.ReduceMotion)
+	if effMotion == "off" {
+		return
 	}
-	trail := InterpolatePolylineProgress(gc.Waypoints, prog, opts.ReduceMotion)
+	reduce := effMotion != "full"
+	prog := 1.0
+	if !reduce {
+		prog = clamp01Finite(gc.Progress, 1.0)
+	}
+	trail := InterpolatePolylineProgress(gc.Waypoints, prog, reduce)
 	if len(trail) == 0 {
 		return
 	}
-	col := s.Hex("#2563EB")
+	col := s.Hex(LogoCursorMidHex)
 	if strings.TrimSpace(gc.Color) != "" {
 		col = ParseAnnotationColor(gc.Color)
 	}
-	if len(trail) >= 2 {
+	if effMotion == "full" && len(trail) >= 2 {
 		pts := make([][2]float32, len(trail))
 		for i, pt := range trail {
 			pts[i] = [2]float32{bounds.X + float32(pt.X), bounds.Y + float32(pt.Y)}
 		}
 		p.StrokePolyline(pts, 5.5, s.RGBA(255, 255, 255, 0.72))
-		p.StrokePolyline(pts, 2.5, col.Alpha(0.60))
+		p.StrokePolyline(pts, 2.5, col.Alpha(0.55))
 	}
 
 	tip := trail[len(trail)-1]
 	tx := bounds.X + float32(tip.X)
 	ty := bounds.Y + float32(tip.Y)
-	dart := (&ui.Path{}).
-		MoveTo(tx, ty).
-		LineTo(tx+18, ty+12).
-		LineTo(tx+10, ty+14).
-		LineTo(tx+6, ty+22).
-		Close()
-	p.StrokePath(dart, 6, pal.darkRim)
-	p.StrokePath(dart, 4, pal.whiteHalo)
-	p.FillPath(dart, col.Alpha(0.96))
-	p.StrokePath(dart, 1.5, pal.whiteHalo)
+	paintLogoCursorDart(p, tx, ty, 22, col, pal, 1.0)
 
-	if strings.TrimSpace(gc.Label) != "" {
-		layout := p.ShapeText(gc.Label, overlayLabelTextAttr, 220)
-		if layout != nil {
-			cardW := layout.Width + 16
-			cardH := layout.Height + 8
-			lx := tx + 20
-			ly := ty + 18
-			if bounds.W > cardW+8 {
-				lx = clampFloat32(lx, bounds.X+4, bounds.X+bounds.W-cardW-4)
-			}
-			if bounds.H > cardH+8 {
-				ly = clampFloat32(ly, bounds.Y+4, bounds.Y+bounds.H-cardH-4)
-			}
-			pill := ui.Rect{X: lx, Y: ly, W: cardW, H: cardH}
-			p.Fill(pill, s.RGBA(17, 24, 39, pal.tokens.Opacity), 6)
-			p.Border(pill, col.Alpha(0.92), pal.tokens.BorderWidthPx, 6)
-			p.Text(layout, lx+8, ly+4, overlayCardTextColor)
+	pillAlpha := float32(1.0)
+	if gc.PillOpacity != nil {
+		pillAlpha = float32(clamp01Finite(*gc.PillOpacity, 1.0))
+	}
+	if pillAlpha > 0.01 && strings.TrimSpace(gc.Label) != "" {
+		paintActionBadgePill(p, bounds, tx+20, ty+18, gc.Label, col, pal, pillAlpha, false, col)
+	}
+}
+
+func paintTargetRectOutline(p *ui.Painter, bounds ui.Rect, tr *domain.Rect, col s.Color, pal overlayContrastPalette, alpha float32) {
+	if p == nil || tr == nil || !tr.Valid() || alpha <= 0.01 {
+		return
+	}
+	rect := ui.Rect{
+		X: bounds.X + float32(tr.X),
+		Y: bounds.Y + float32(tr.Y),
+		W: float32(tr.Width),
+		H: float32(tr.Height),
+	}
+	if rect.Empty() || !isFiniteRect(rect) {
+		return
+	}
+	p.Fill(rect, col.Alpha(0.10*alpha), 6)
+	darkRect := ui.Rect{X: rect.X - 3.5, Y: rect.Y - 3.5, W: rect.W + 7, H: rect.H + 7}
+	haloRect := ui.Rect{X: rect.X - 2, Y: rect.Y - 2, W: rect.W + 4, H: rect.H + 4}
+	darkAlpha := (float32(pal.darkRim.A) / 255.0) * alpha
+	haloAlpha := (float32(pal.whiteHalo.A) / 255.0) * alpha
+	p.Border(darkRect, s.RGBA(pal.darkRim.R, pal.darkRim.G, pal.darkRim.B, darkAlpha), 1.8, 9)
+	p.Border(haloRect, s.RGBA(pal.whiteHalo.R, pal.whiteHalo.G, pal.whiteHalo.B, haloAlpha), 2, 8)
+	p.Border(rect, col.Alpha(0.96*alpha), pal.rectStroke, 6)
+}
+
+func paintActionBadgePill(p *ui.Painter, bounds ui.Rect, rawX, rawY float32, text string, borderCol s.Color, pal overlayContrastPalette, alpha float32, withLogoGlyph bool, glyphCol s.Color) {
+	label := strings.TrimSpace(text)
+	if p == nil || label == "" || alpha <= 0.01 {
+		return
+	}
+	layout := p.ShapeText(label, overlayLabelTextAttr, 220)
+	if layout == nil {
+		return
+	}
+	padX := float32(8)
+	padY := float32(4)
+	glyphW := float32(0)
+	if withLogoGlyph {
+		glyphW = 14
+	}
+	cardW := layout.Width + padX*2 + glyphW
+	cardH := layout.Height + padY*2
+	lx, ly := rawX, rawY
+	if bounds.W > cardW+8 {
+		lx = clampFloat32(lx, bounds.X+4, bounds.X+bounds.W-cardW-4)
+	} else if bounds.W > 0 {
+		lx = bounds.X + 2
+	}
+	if bounds.H > cardH+8 {
+		ly = clampFloat32(ly, bounds.Y+4, bounds.Y+bounds.H-cardH-4)
+	} else if bounds.H > 0 {
+		ly = bounds.Y + 2
+	}
+	pill := ui.Rect{X: lx, Y: ly, W: cardW, H: cardH}
+	p.Fill(pill, s.RGBA(17, 24, 39, pal.tokens.Opacity*alpha), 6)
+	p.Border(pill, borderCol.Alpha(0.92*alpha), pal.tokens.BorderWidthPx, 6)
+	if withLogoGlyph {
+		if glyph := BuildLogoCursorDartPath(lx+padX, ly+(cardH-10)/2+0.5, 11); glyph != nil {
+			p.FillPath(glyph, glyphCol.Alpha(0.96*alpha))
 		}
+	}
+	p.Text(layout, lx+padX+glyphW, ly+padY, overlayCardTextColor.Alpha(alpha))
+}
+
+func actionFeedbackDefaultLabel(phase string, lang Language) string {
+	c := copyFor(lang)
+	switch phase {
+	case "pending_approval":
+		return c.ActionBadgePending
+	case "executing":
+		return c.ActionBadgeClick
+	case "denied":
+		return c.ActionBadgeNotApproved
+	case "takeover":
+		return c.ActionBadgeTookOver
+	default:
+		return ""
+	}
+}
+
+func paintActionFeedback(p *ui.Painter, bounds ui.Rect, fb *ActionFeedbackVisual, opts OverlayPaintOptions, pal overlayContrastPalette, effMotion string) {
+	if p == nil || effMotion == "off" || fb == nil || !isActiveActionPhase(fb.Phase) || !fb.Target.Valid() {
+		return
+	}
+	tx := bounds.X + float32(fb.Target.X)
+	ty := bounds.Y + float32(fb.Target.Y)
+	pillAlpha := effectiveActionPillAlpha(fb.PillAlpha)
+	prog := clamp01Finite(fb.Progress, 0.5)
+	if effMotion == "subtle" {
+		prog = clamp01Finite(fb.Progress, 1.0)
+	}
+	badge := strings.TrimSpace(fb.BadgeText)
+	if badge == "" {
+		badge = actionFeedbackDefaultLabel(fb.Phase, fb.Lang)
+	}
+
+	switch fb.Phase {
+	case "pending_approval":
+		amber := s.Hex(ActionPendingAmberHex)
+		paintTargetRectOutline(p, bounds, fb.TargetRect, amber, pal, 1.0)
+		// Amber Dive Logo rounded cursor dart at target; strictly NO click ripple.
+		paintLogoCursorDart(p, tx, ty, 22, amber, pal, 1.0)
+		paintActionBadgePill(p, bounds, tx+20, ty+18, badge, amber, pal, pillAlpha, false, amber)
+
+	case "executing":
+		ringCol := s.Hex(LogoRingMidHex)
+		ringStart := s.Hex(LogoRingStartHex)
+		// Optional drag trajectory line before guidance ring.
+		if fb.ActionKind == "drag" && fb.From.Valid() {
+			dragPts := []domain.Point{fb.From, fb.Target}
+			if effMotion == "full" {
+				dragPts = InterpolatePolylineProgress(dragPts, prog, false)
+			}
+			if len(dragPts) >= 2 {
+				pts := make([][2]float32, len(dragPts))
+				for i, pt := range dragPts {
+					pts[i] = [2]float32{bounds.X + float32(pt.X), bounds.Y + float32(pt.Y)}
+				}
+				strokeDualContrastPolyline(p, pts, ringCol, pal)
+			}
+		}
+		// Strictly NO overlapping cursor dart at target: draw 270-degree open guidance ring halo only.
+		if halo := BuildLogoGuidanceArcPath(tx, ty, 14, 48); halo != nil {
+			p.StrokePath(halo, 5.5, pal.darkRim)
+			p.StrokePath(halo, 3.8, pal.whiteHalo)
+			p.StrokePath(halo, 2.4, ringCol.Alpha(0.95))
+			if effMotion == "full" {
+				p.StrokePath(halo, 1.4, ringStart.Alpha(0.65))
+			}
+		}
+		if effMotion == "full" && (fb.ActionKind == "click" || fb.ActionKind == "double_click" || fb.ActionKind == "right_click") {
+			paintClickRipple(p, bounds, ClickRippleVisual{
+				X:        fb.Target.X,
+				Y:        fb.Target.Y,
+				Progress: prog,
+				Color:    LogoRingMidHex,
+			}, opts, pal)
+		}
+		paintActionBadgePill(p, bounds, tx+20, ty+18, badge, ringCol, pal, pillAlpha, true, s.Hex(LogoCursorMidHex))
+
+	case "completed":
+		fade := float32(1.0 - prog)
+		if effMotion == "subtle" && prog >= 1.0 {
+			fade = 0
+		}
+		if fade > 0.02 {
+			r := float32(12.0 + 12.0*prog)
+			if effMotion == "subtle" {
+				r = 14
+			}
+			if arc := BuildLogoGuidanceArcPath(tx, ty, r, 48); arc != nil {
+				p.StrokePath(arc, 4.0, s.RGBA(255, 255, 255, fade*0.75))
+				p.StrokePath(arc, 2.2, s.Hex(LogoRingMidHex).Alpha(fade))
+			}
+		}
+		if strings.TrimSpace(fb.BadgeText) != "" && pillAlpha > 0.02 {
+			paintActionBadgePill(p, bounds, tx+20, ty+18, fb.BadgeText, s.Hex(LogoRingMidHex), pal, pillAlpha, false, s.Hex(LogoCursorMidHex))
+		}
+
+	case "denied":
+		red := s.Hex(ActionDeniedRedHex)
+		if fb.TargetRect != nil && fb.TargetRect.Valid() {
+			paintTargetRectOutline(p, bounds, fb.TargetRect, red, pal, pillAlpha)
+		} else if ring := BuildLogoGuidanceArcPath(tx, ty, 14, 48); ring != nil {
+			p.StrokePath(ring, 5.2, s.RGBA(pal.darkRim.R, pal.darkRim.G, pal.darkRim.B, (float32(pal.darkRim.A)/255.0)*pillAlpha))
+			p.StrokePath(ring, 3.6, s.RGBA(pal.whiteHalo.R, pal.whiteHalo.G, pal.whiteHalo.B, (float32(pal.whiteHalo.A)/255.0)*pillAlpha))
+			p.StrokePath(ring, 2.2, red.Alpha(0.95*pillAlpha))
+		}
+		// Strictly NO click ripple on denied.
+		paintActionBadgePill(p, bounds, tx+20, ty+18, badge, red, pal, pillAlpha, false, red)
+
+	case "takeover":
+		// Strictly NO blue halo, NO trail, NO overlapping cursor dart — calm amber pill only.
+		calmAmber := s.Hex(ActionTakeoverAmberHex)
+		paintActionBadgePill(p, bounds, tx+12, ty+12, badge, calmAmber, pal, pillAlpha, true, calmAmber)
 	}
 }
 

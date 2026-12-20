@@ -36,3 +36,32 @@ func TestCanonicalKeyAliasesV071(t *testing.T) {
 		})
 	}
 }
+
+func TestIsKnownActionKeyToken(t *testing.T) {
+	allowed := []string{
+		"cmd", "CMD", "ctrl", "alt", "shift", "super", "meta", "win", "opt", "option", "control", "command",
+		"a", "z", "A", "0", "9",
+		"f1", "f9", "f10", "f12", "f13", "F24",
+		"enter", "return", "tab", "space", "esc", "escape", "backspace", "delete", "del",
+		"insert", "home", "end", "pageup", "pagedown", "pgup", "pgdn",
+		"up", "down", "left", "right", "capslock", "printscreen", "pause", "menu",
+		"plus", "minus", "comma", "period", "slash", "backslash", "semicolon", "quote",
+		"backtick", "bracketleft", "bracketright", "equal",
+	}
+	for _, tok := range allowed {
+		if !IsKnownActionKeyToken(tok) {
+			t.Errorf("IsKnownActionKeyToken(%q) = false, want true", tok)
+		}
+	}
+	rejected := []string{
+		"", " ", " cmd", "cmd ", "cmd\n",
+		"hunter2", "SomePassword123", "secret", "password",
+		"f-", "f0", "f01", "f25", "f99", "fa",
+		"ctrl+c", "ab", "12", "!", "↵",
+	}
+	for _, tok := range rejected {
+		if IsKnownActionKeyToken(tok) {
+			t.Errorf("IsKnownActionKeyToken(%q) = true, want false", tok)
+		}
+	}
+}

@@ -270,16 +270,35 @@ type EmergencyStopResponse struct {
 	CleanupErr string `json:"cleanup_err,omitempty"`
 }
 
+// ActionVisualFeedback carries a zero-secret, sanitized action lifecycle snapshot for
+// read-only overlay rendering in RoleUI. BadgeText must never contain typed plaintext,
+// passwords, approval challenges, or nonces.
+type ActionVisualFeedback struct {
+	Seq             uint64       `json:"seq"`
+	Epoch           uint64       `json:"epoch"`
+	Phase           string       `json:"phase"`       // "idle", "pending_approval", "executing", "completed", "denied", "takeover"
+	ActionKind      string       `json:"action_kind"` // "click", "double_click", "right_click", "drag", "scroll", "hotkey", "type", "focus_window"
+	DisplayID       string       `json:"display_id,omitempty"`
+	FromX           float64      `json:"from_x,omitempty"`
+	FromY           float64      `json:"from_y,omitempty"`
+	TargetX         float64      `json:"target_x,omitempty"`
+	TargetY         float64      `json:"target_y,omitempty"`
+	TargetRect      *domain.Rect `json:"target_rect,omitempty"`
+	BadgeText       string       `json:"badge_text,omitempty"`
+	UpdatedAtUnixMs int64        `json:"updated_at_unix_ms"`
+}
+
 // BrokerStatusResponse reports sanitized broker liveness without secrets.
 type BrokerStatusResponse struct {
-	SessionID       string `json:"session_id"`
-	Epoch           uint64 `json:"epoch"`
-	MonitorHealthy  bool   `json:"monitor_healthy"`
-	ApprovalReady   bool   `json:"approval_ready"`
-	SupervisorReady bool   `json:"supervisor_ready"`
-	Draining        bool   `json:"draining,omitempty"`
-	WriteOwnerID    string `json:"write_owner_id,omitempty"`
-	LedgerHasOwned  bool   `json:"ledger_has_owned"`
+	SessionID       string                `json:"session_id"`
+	Epoch           uint64                `json:"epoch"`
+	MonitorHealthy  bool                  `json:"monitor_healthy"`
+	ApprovalReady   bool                  `json:"approval_ready"`
+	SupervisorReady bool                  `json:"supervisor_ready"`
+	Draining        bool                  `json:"draining,omitempty"`
+	WriteOwnerID    string                `json:"write_owner_id,omitempty"`
+	LedgerHasOwned  bool                  `json:"ledger_has_owned"`
+	ActionVisual    *ActionVisualFeedback `json:"action_visual,omitempty"`
 }
 
 // ProvisionPeerRequest is sent ONLY by the sole authenticated RoleLauncher to register a verified

@@ -24,7 +24,7 @@
 <p>
   <a href="#為什麼選擇-dive-makeup-作為-skydive-開源替代">Skydive 替代對比</a> ·
   <a href="#產品真實截圖">產品截圖</a> ·
-  <a href="#v073-核心升級">v0.7.3 升級亮點</a> ·
+  <a href="#v074-核心升級">v0.7.4 升級亮點</a> ·
   <a href="https://dive.makeup/zh-tw/skills">技能目錄</a> ·
   <a href="#下載與平台支援">下載安裝</a> ·
   <a href="#快速上手">快速上手</a> ·
@@ -42,7 +42,7 @@
 
 如果您喜歡 **OpenAI Skydive** 的即時螢幕畫圈指引與語音桌面協作體驗，但希望在 **Windows 10/11**、**macOS 14+** 與 **Linux** 上開箱即用，或需要 **完全開源可稽核**、**自帶 API Key（BYOK）自由選模型** 與 **$0 內嵌本地模型教學**，**Dive Makeup** 正是為此潔淨室從零打造的 **Skydive 開源替代方案**：
 
-| 對比維度 | OpenAI Skydive（閉源商業版） | Dive Makeup v0.7.3（開源跨平台替代方案） |
+| 對比維度 | OpenAI Skydive（閉源商業版） | Dive Makeup v0.7.4（開源跨平台替代方案） |
 | :--- | :--- | :--- |
 | **系統支援** | 首發僅限 macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **開源與架構** | ChatGPT 內嵌閉源用戶端 | **100% 潔淨室 Apache-2.0** 純 Go + MyGo `v1.0.0-beta.14` 原生 GPU（約 30 MB 記憶體，零 Electron / WebView） |
@@ -55,7 +55,7 @@
 
 ## 產品真實截圖
 
-以下截圖全部擷取自 Dive Makeup `v0.7.3` 在真實 macOS（2× Retina CoreText 原生字體）與 Windows 11 24H2（Direct3D 11）上的實際運作畫面：
+以下截圖全部擷取自 Dive Makeup `v0.7.4` 在真實 macOS（2× Retina CoreText 原生字體）與 Windows 11 24H2（Direct3D 11）上的實際運作畫面：
 
 <table>
   <tr>
@@ -150,7 +150,18 @@
 
 ---
 
-## v0.7.3 核心升級
+## v0.7.4 核心升級
+
+`v0.7.4` 推出 **呼應品牌 Logo 的 AI 操作游標與 270° 引導環**，統一 M1 唯讀教學 / 桌面技能幽靈游標與 M1.5 受控執行即時視覺回饋，並提供零明文輸入徽章與 8 語系 4 檔動效控制：
+
+| 支柱 | v0.7.4 亮點 |
+| :--- | :--- |
+| **Logo 呼應 AI 游標與 270° 引導環** | 統一品牌向量游標箭與 270° 引導環，涵蓋 M1 唯讀教學 / 桌面技能幽靈游標與 M1.5 即時執行回饋（`SafetyBroker` → 脫敏 `uiclient.ActionVisualFeedback` → `OverlayManager`）。 |
+| **零明文輸入與 8 語系徽章** | 文字輸入動作固定顯示 `輸入中`（絕不顯示明文或金鑰）；狀態徽章（`待確認`、`未核准`、`已由你接管`）、動作標籤與安全快速鍵晶片完整支援 8 種語言。 |
+| **4 檔動效強度與安全清除** | 提供 `跟隨系統` / `完整` / `克制` / `關閉` 四檔控制（控制中心與快速設定即時切換），具備過期 Epoch 過濾、終態 TTL 自動清除與停止/急停 `0ms` 瞬清。 |
+
+<details>
+<summary><strong>v0.7.3 回顧（Linux M1 原生唯讀擷取與推理模型修復）</strong></summary>
 
 `v0.7.3` 帶來 **Linux M1 原生唯讀螢幕擷取（Issue #14，`purego` 純 Go `CGO_ENABLED=0`）**、**全平台閒置麥克風自動啟動** 與 **代理/安全/推理模型修復**（Linux M1.5 受控執行仍為 Preview / 規劃中，macOS 與 Windows 支援完整 M1.5）：
 
@@ -173,6 +184,8 @@
 | **10 平台 OS 金鑰庫** | 統一原生系統鑰匙圈憑證庫涵蓋 10 大平台（含 **智譜 BigModel**、**魔搭 ModelScope**、**Vercel AI Gateway**、**AMD Lemonade**、**Apple oMLX**），並支援持久化自訂 **Ollama / LM Studio 回環連接埠**。 |
 | **13 套官方桌面技能（8 語系介面）** | 統一 **「技能與練習」** 面板內全部 13 套官方簽章技能支援 **8 種介面語言**，保留 **規範英文 `SKILL.md` 定義** 與嚴格 **官方來源隔離**。 |
 | **安全與穩定性強化** | Broker 即時同步 **`460×280` 安全角獨立審批窗**（`MsgApprovalWindowBounds`）、**探針前啟用 Windows `WDA_EXCLUDEFROMCAPTURE`**、**AB-BA 死鎖消除**、**8 語系 UAC 與系統錨定 Polkit 隱私硬下限**、無正則全串 **`RedactUserHomePath`** 脫敏與標準 **`Apache-2.0` `LICENSE`**。 |
+
+</details>
 
 <details>
 <summary><strong>v0.7.0 基礎里程碑回顧（靈動島架構、10 平台註冊表與 Issues #11 / #12）</strong></summary>
@@ -292,9 +305,9 @@ go build -o bin/ ./cmd/...
 ./scripts/check_third_party_licenses.sh
 
 # 本地建置可重現桌面安裝包
-VERSION=0.7.3 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.3 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.3 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.4 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.4 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.4 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -343,7 +356,8 @@ make visual-offline
 | **`v0.6.0`** | 已發佈 | **桌面技能生態**（`dive.makeup/zh-tw/skills`，13 套簽章 Apache-2.0 視覺技能、`SKILL.md` 相容、錄製技能）與 **雙商店合規打包**（雲端 AI 同意門禁、MAS 0-SPI 與 Microsoft Store WACK 24/24） |
 | **`v0.7.0`** | 已發佈 | **靈動島懸浮列（`260×44` + `368px` IslandSheet）與 8 列快捷設定**、四步引導與 1+3 AI 設定、10 平台金鑰註冊表、唯讀 CLI 橋接（`!mas && !msstore`）、音訊 RMS 吉祥物與疊加動效、8 語系強化 `dive-approval`，以及 **Issues #11 &amp; #12** 修復 |
 | **`v0.7.1` – `v0.7.2`** | 已發佈 | **Windows 11 真透明懸浮靈動島與 `44×44` MiniOrb 合成**、**對稱 2+2 模型設定**、**10 平台 OS 金鑰庫** + 持久化自訂回環連接埠、**13 套官方桌面技能（8 語系介面）**、Broker 同步 `460×280` 安全角審批（`MsgApprovalWindowBounds`）、探針前 `WDA_EXCLUDEFROMCAPTURE`、AB-BA 死鎖消除、8 語系 UAC/Polkit 隱私底線、無正則 `RedactUserHomePath` 與標準 `Apache-2.0` `LICENSE` |
-| **`v0.7.3`** | **已發佈（目前版本）** | **Linux M1 原生唯讀擷取（Issue #14，Wayland Portal/PipeWire + X11 `purego`，`CGO_ENABLED=0`；M1.5 為 Preview/規劃中）**、**全平台閒置麥克風自動啟動**、`ProxyFromEnvironment`（OpenAI/Custom/Doubao）、韓文填充字元防護、推理模型 `max_tokens` 餘量、UTF-8 BOM 容錯、Gemini Live `mediaResolution`、GitHub 403/429 回退與 `cloudflare/circl v1.6.3` |
+| **`v0.7.3`** | 已發佈 | **Linux M1 原生唯讀擷取（Issue #14，Wayland Portal/PipeWire + X11 `purego`，`CGO_ENABLED=0`；M1.5 為 Preview/規劃中）**、**全平台閒置麥克風自動啟動**、`ProxyFromEnvironment`（OpenAI/Custom/Doubao）、韓文填充字元防護、推理模型 `max_tokens` 餘量、UTF-8 BOM 容錯、Gemini Live `mediaResolution`、GitHub 403/429 回退與 `cloudflare/circl v1.6.3` |
+| **`v0.7.4`** | **已發佈（目前版本）** | **Logo 呼應 AI 操作游標與 270° 引導環**（M1 教學/技能幽靈游標 + M1.5 即時執行回饋）、零明文 `輸入中` 徽章與安全快速鍵晶片、4 檔動效強度與 8 語系徽章 |
 | **`v0.8` – `v0.9`** | 規劃中 | 任務級加密上下文記憶、**`Dive Runtime`** 無頭 Go SDK 與 **`Dive Benchmark`** 可重現公開評測基準 |
 | **`v1.0`** | 規劃中 | 全平台穩定性認證、第三方安全稽核與全通路商店/套件管理器分發 |
 
@@ -357,7 +371,7 @@ Dive Makeup 為 **100% 潔淨室（Clean-Room）** Apache-2.0 開源實作，不
 - [隱私政策（`dive.makeup/privacy`）](https://dive.makeup/privacy)
 - [支援中心（`dive.makeup/support`）](https://dive.makeup/support)
 - [Glacier 陶瓷與液態玻璃介面設計規範](docs/DESIGN.md)
-- [產品演進路線圖 Roadmap（`v0.7.3` – `v1.0`）](docs/ROADMAP.md)
+- [產品演進路線圖 Roadmap（`v0.7.4` – `v1.0`）](docs/ROADMAP.md)
 - [ADR-0001：架構基線](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002：M1 唯讀隔離邊界](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003：M1.5 受控執行與 SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

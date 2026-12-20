@@ -112,13 +112,14 @@ func DecisionStructuredPresets(c Copy) []CustomModelPreset {
 // API key drafts are strictly write-only: TextInput uses Password(true), Save copies into a
 // temporary []byte zeroed by config.ZeroBytes, and KeyDraft.Set("") immediately drops UI reference.
 type SettingsState struct {
-	Lang         *ui.Signal[Language] // Always concrete resolved language (zh/en/zh-TW/ja/de/ko/es/fr).
-	LangPref     *ui.Signal[Language] // User preference ("system" or one of the 8 concrete languages).
-	Theme        *ui.Signal[ThemeMode]
-	ActiveTab    *ui.Signal[SettingsTab]
-	ModelsSub    *ui.Signal[ModelsSubTab]
-	ReduceMotion *ui.Signal[bool]
-	LiveBarDock  *ui.Signal[string]
+	Lang                 *ui.Signal[Language] // Always concrete resolved language (zh/en/zh-TW/ja/de/ko/es/fr).
+	LangPref             *ui.Signal[Language] // User preference ("system" or one of the 8 concrete languages).
+	Theme                *ui.Signal[ThemeMode]
+	ActiveTab            *ui.Signal[SettingsTab]
+	ModelsSub            *ui.Signal[ModelsSubTab]
+	ReduceMotion         *ui.Signal[bool]
+	ActionFeedbackMotion *ui.Signal[config.ActionMotionMode]
+	LiveBarDock          *ui.Signal[string]
 
 	// Tier 1: Realtime / Primary Tutor Model
 	Provider                *ui.Signal[string]
@@ -415,6 +416,7 @@ func NewSettingsState(langSig *ui.Signal[Language], initialCfg config.Config, ke
 		SoftCostUSD:             ui.NewSignal(fmt.Sprintf("%.2f", cfg.Budget.SoftCostWarningUSD)),
 		HardCostUSD:             ui.NewSignal(fmt.Sprintf("%.2f", cfg.Budget.HardCostLimitUSD)),
 		ReduceMotion:            ui.NewSignal(cfg.UI.ReduceMotion),
+		ActionFeedbackMotion:    ui.NewSignal(cfg.UI.EffectiveActionFeedbackMotion()),
 		LiveBarDock:             ui.NewSignal(string(cfg.UI.EffectiveLiveBarDock())),
 		FeedbackText:            ui.NewSignal(""),
 		FeedbackError:           ui.NewSignal(false),
@@ -879,6 +881,9 @@ func (st *SettingsState) syncFromConfigCore(cfg config.Config, keyConfigured boo
 	st.SoftCostUSD.Set(fmt.Sprintf("%.2f", clean.Budget.SoftCostWarningUSD))
 	st.HardCostUSD.Set(fmt.Sprintf("%.2f", clean.Budget.HardCostLimitUSD))
 	st.ReduceMotion.Set(clean.UI.ReduceMotion)
+	if st.ActionFeedbackMotion != nil {
+		st.ActionFeedbackMotion.Set(clean.UI.EffectiveActionFeedbackMotion())
+	}
 	if st.LiveBarDock != nil {
 		st.LiveBarDock.Set(string(clean.UI.EffectiveLiveBarDock()))
 	}
@@ -1478,6 +1483,9 @@ func (st *SettingsState) BuildConfig() (config.Config, error) {
 		cfg.UI.Theme = string(NormalizeThemeMode(string(st.Theme.Get())))
 	}
 	cfg.UI.ReduceMotion = st.ReduceMotion.Get()
+	if st.ActionFeedbackMotion != nil {
+		cfg.UI.ActionFeedbackMotion = st.ActionFeedbackMotion.Get()
+	}
 	if st.LiveBarDock != nil {
 		cfg.UI.LiveBarDock = config.LiveBarDock(strings.TrimSpace(st.LiveBarDock.Get()))
 	}
@@ -2394,6 +2402,22 @@ func renderGeneralTab(state *SettingsState, c Copy) {
 			ui.Spacer()
 			ui.Switch(state.ReduceMotion, "").Label(c.SettingsReduceMotion)
 		})
+
+		// AI Cursor & Action Feedback Motion (4-level intensity selector)
+		if state.ActionFeedbackMotion != nil {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
+				ui.Text(c.SettingsActionMotion).Style(styleBodyLabel)
+				ui.Spacer()
+				renderSegmentedControl([]struct{ Value, Label string }{
+					{string(config.ActionMotionFollowSystem), c.ActionMotionFollowSystem},
+					{string(config.ActionMotionFull), c.ActionMotionFull},
+					{string(config.ActionMotionSubtle), c.ActionMotionSubtle},
+					{string(config.ActionMotionOff), c.ActionMotionOff},
+				}, string(state.ActionFeedbackMotion.Get()), func(val string) {
+					state.ActionFeedbackMotion.Set(config.ActionMotionMode(val))
+				})
+			})
+		}
 	})
 
 	// Global Shortcuts Card (MyGo beta.14 interactive ShortcutRecorder + conflict guard)
