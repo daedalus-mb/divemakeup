@@ -38,6 +38,13 @@
 
 ---
 
+> [!WARNING]
+> **Avis de domaine officiel et sécurité**
+>
+> **[https://dive.makeup](https://dive.makeup)** est le **SEUL** site officiel de Dive Makeup, et **[https://github.com/web-casa/divemakeup](https://github.com/web-casa/divemakeup)** est le **SEUL** dépôt officiel et canal de publication.
+>
+> Les domaines similaires tels que `divemakeup.cn`, `divemakeup.com` ou tout autre domaine imitant le nom du projet ne sont **PAS** affiliés à Dive Makeup et peuvent contenir des logiciels malveillants, des installateurs modifiés ou des escroqueries. Téléchargez les binaires uniquement depuis [GitHub Releases](https://github.com/web-casa/divemakeup/releases) ou [https://dive.makeup](https://dive.makeup) et vérifiez `SHA256SUMS.txt`.
+
 ## Vous cherchez une alternative open-source à Skydive ?
 
 Si vous appréciez l'annotation d'écran en direct et le guidage vocal initiés par **OpenAI Skydive**, mais que vous avez besoin de **Windows 10/11 et Linux**, de la **compatibilité macOS 14+**, d'une **auditabilité open-source totale** ou de **vos propres clés API (BYOK) et d'un tutorat local à 0 €**, **Dive Makeup** a été conçu from scratch en clean-room exactement pour cela :

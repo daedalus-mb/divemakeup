@@ -38,6 +38,13 @@
 
 ---
 
+> [!WARNING]
+> **공식 도메인 및 사칭 사이트 주의 안내**
+>
+> **[https://dive.makeup](https://dive.makeup)** 은 Dive Makeup의 **유일한** 공식 웹사이트이며, **[https://github.com/web-casa/divemakeup](https://github.com/web-casa/divemakeup)** 이 **유일한** 공식 소스 저장소 및 배포 채널입니다.
+>
+> `divemakeup.cn`, `divemakeup.com` 및 기타 유사 도메인은 **본 프로젝트와 전혀 무관**하며 악성코드, 변조된 설치 파일 또는 사기 위험이 있을 수 있습니다. 반드시 [GitHub Releases](https://github.com/web-casa/divemakeup/releases) 또는 공식 사이트 [https://dive.makeup](https://dive.makeup) 에서만 다운로드하고 `SHA256SUMS.txt`를 확인하세요.
+
 ## 오픈소스 Skydive 대안을 찾고 계신가요?
 
 **OpenAI Skydive**가 선보인 실시간 화면 주석과 음성 데스크톱 가이드 워크플로를 좋아하지만 **Windows 10/11 및 Linux 지원**, **macOS 14+ 호환성**, **완전한 오픈소스 감사 가능성**, 또는 **BYOK(개인 API 키 사용) 및 내장 로컬 모델 기반 $0 튜터링**이 필요하다면 **Dive Makeup**이 바로 그 목적을 위해 클린룸 방식으로 처음부터 설계된 대안입니다.

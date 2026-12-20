@@ -38,6 +38,13 @@
 
 ---
 
+> [!WARNING]
+> **官方網域與安全風險聲明**
+>
+> **[https://dive.makeup](https://dive.makeup)** 是 Dive Makeup **唯一**的官方網站，**[https://github.com/web-casa/divemakeup](https://github.com/web-casa/divemakeup)** 是**唯一**官方原始碼倉庫與發佈管道。
+>
+> `divemakeup.cn`、`divemakeup.com` 及其他任何近似網域均**非本專案網域**，與本專案無任何關聯，可能存在**惡意程式碼、竄改安裝包或詐騙風險**。請務必僅透過 [GitHub Releases](https://github.com/web-casa/divemakeup/releases) 或官方網站 [https://dive.makeup](https://dive.makeup) 下載，並核對 `SHA256SUMS.txt` 校驗值。
+
 ## 為什麼選擇 Dive Makeup 作為 Skydive 開源替代？
 
 如果您喜歡 **OpenAI Skydive** 的即時螢幕畫圈指引與語音桌面協作體驗，但希望在 **Windows 10/11**、**macOS 14+** 與 **Linux** 上開箱即用，或需要 **完全開源可稽核**、**自帶 API Key（BYOK）自由選模型** 與 **$0 內嵌本地模型教學**，**Dive Makeup** 正是為此潔淨室從零打造的 **Skydive 開源替代方案**：
