@@ -397,7 +397,7 @@ func TestV074_ExecutionVisualCoordinateProjectionAndConcurrentLifecycle(t *testi
 		Epochs:           domain.NewEpochController(),
 		primaryDisplayID: "main",
 		displayMetas: map[string]overlayDisplayMeta{
-			"main": {Origin: domain.Point{X: 0, Y: 0}, Size: domain.Size{Width: 1440, Height: 900}, Scale: 2.0, Inset: domain.Point{X: 0, Y: 25}},
+			"main": {Origin: domain.Point{X: 0, Y: 0}, Size: domain.Size{Width: 1440, Height: 900}, Scale: 1.0, Inset: domain.Point{X: 0, Y: 25}},
 			"sec":  {Origin: domain.Point{X: 1440, Y: 0}, Size: domain.Size{Width: 1920, Height: 1080}, Scale: 1.0, Inset: domain.Point{X: 0, Y: 0}},
 		},
 	}

@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +16,25 @@ import (
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/ipc"
 )
+
+func shortActionVisualSockPath(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "dv-av-")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	sock := filepath.Join(dir, "b.sock")
+	if runtime.GOOS != "windows" && ipc.ValidateSocketPath(sock) != nil {
+		_ = os.RemoveAll(dir)
+		dir, err = os.MkdirTemp("/tmp", "dv-av-")
+		if err != nil {
+			t.Fatalf("MkdirTemp(/tmp): %v", err)
+		}
+		sock = filepath.Join(dir, "b.sock")
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return sock
+}
 
 type hookExecutor struct {
 	mu      sync.Mutex
@@ -336,8 +358,7 @@ func TestSanitizeActionVisualBadgeAndConcurrentReads(t *testing.T) {
 
 	// Verify IPC MsgBrokerStatus returns ActionVisual without race or secret leak.
 	obs := v051ValidObs("sess-ipc-av", 0)
-	dir := t.TempDir()
-	sock := dir + "/b.sock"
+	sock := shortActionVisualSockPath(t)
 	d, err := NewDaemon(DaemonConfig{
 		SocketPath: sock,
 		PeerInspector: func(_ net.Conn) (ipc.PeerIdentity, error) {
@@ -392,8 +413,7 @@ func TestSanitizeActionVisualBadgeAndConcurrentReads(t *testing.T) {
 func TestActionVisualUnknownHotkeyNeverEchoedOverBrokerStatus(t *testing.T) {
 	obs := v051ValidObs("sess-hk-sec", 0)
 	obs.ActiveWindow.Bounds = domain.Rect{X: 100, Y: 100, Width: 800, Height: 600}
-	dir := t.TempDir()
-	sock := dir + "/b.sock"
+	sock := shortActionVisualSockPath(t)
 	d, err := NewDaemon(DaemonConfig{
 		SocketPath: sock,
 		PeerInspector: func(_ net.Conn) (ipc.PeerIdentity, error) {
@@ -625,9 +645,8 @@ func TestActionVisualPostApprovalFailCancelAndExpiryTransitionToDenied(t *testin
 	}
 
 	// 4. Verify MsgBrokerStatus IPC path also prunes expired pending challenge on poll.
-	dir := t.TempDir()
 	d, err := NewDaemon(DaemonConfig{
-		SocketPath: dir + "/b.sock",
+		SocketPath: shortActionVisualSockPath(t),
 		PeerInspector: func(_ net.Conn) (ipc.PeerIdentity, error) {
 			return ipc.PeerIdentity{PID: 1234, BinaryPath: "/test/dive"}, nil
 		},

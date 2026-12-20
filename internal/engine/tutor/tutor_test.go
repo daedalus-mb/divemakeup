@@ -1082,3 +1082,76 @@ func TestTutorEngineShareFollowActiveBudgetReservationSessionExpiryAndAnisotropy
 		t.Fatal("hard session duration expiry timer did not fire without new turns")
 	}
 }
+
+func TestCloseAfterStopSessionDoesNotDoubleRevokeSharedEpochs(t *testing.T) {
+	// Case 1: StopSession followed by Close MUST NOT increment shared epochs a second time.
+	cfg := config.DefaultConfig()
+	cfg.Provider.Active = config.ProviderMock
+	epochs := domain.NewEpochController()
+	pol, err := config.BuildSessionPolicy(config.SessionPolicyInput{
+		Config:          cfg,
+		SessionID:       "sess-close-after-stop",
+		Epoch:           epochs.Current(),
+		PinnedDisplayID: SandboxFlyerDisplayID,
+		CreatedAt:       time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("BuildSessionPolicy failed: %v", err)
+	}
+	eng, err := NewTutorEngine(Options{
+		Policy:   pol,
+		Provider: newStubProvider(nil),
+		Epochs:   epochs,
+	})
+	if err != nil {
+		t.Fatalf("NewTutorEngine failed: %v", err)
+	}
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	rep := eng.StopSession(control.StopSourceLiveBarButton, "user stopped")
+	if rep.ResultPhase != control.SessionPhaseStopped {
+		t.Fatalf("StopSession phase = %v, want stopped", rep.ResultPhase)
+	}
+	epochAfterStop := epochs.Current()
+	if err := eng.Close(); err != nil {
+		t.Fatalf("Close after StopSession failed: %v", err)
+	}
+	if got := epochs.Current(); got != epochAfterStop {
+		t.Fatalf("Close after StopSession bumped shared epoch from %d to %d", epochAfterStop, got)
+	}
+
+	// Case 2: Close directly on an active engine MUST still revoke epochs and transition to stopped.
+	epochs2 := domain.NewEpochController()
+	pol2, err := config.BuildSessionPolicy(config.SessionPolicyInput{
+		Config:          cfg,
+		SessionID:       "sess-close-active",
+		Epoch:           epochs2.Current(),
+		PinnedDisplayID: SandboxFlyerDisplayID,
+		CreatedAt:       time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("BuildSessionPolicy(2) failed: %v", err)
+	}
+	eng2, err := NewTutorEngine(Options{
+		Policy:   pol2,
+		Provider: newStubProvider(nil),
+		Epochs:   epochs2,
+	})
+	if err != nil {
+		t.Fatalf("NewTutorEngine(2) failed: %v", err)
+	}
+	if err := eng2.Start(context.Background()); err != nil {
+		t.Fatalf("Start(2) failed: %v", err)
+	}
+	epochBeforeClose := epochs2.Current()
+	if err := eng2.Close(); err != nil {
+		t.Fatalf("Close active failed: %v", err)
+	}
+	if got := epochs2.Current(); got <= epochBeforeClose {
+		t.Fatalf("Close on active engine did not revoke epoch: before=%d after=%d", epochBeforeClose, got)
+	}
+	if got := eng2.stop.Phase(); got != control.SessionPhaseStopped {
+		t.Fatalf("Close on active engine phase = %v, want stopped", got)
+	}
+}

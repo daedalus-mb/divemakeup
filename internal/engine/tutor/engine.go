@@ -987,11 +987,19 @@ func (e *TutorEngine) Close() error {
 		unsub()
 	}
 
-	e.dispatchStop(control.StopRequest{
-		Source: control.StopSourceTrayQuit,
-		Mode:   control.StopModeEndSession,
-		Detail: "tutor engine closed",
-	})
+	phase := e.stop.Phase()
+	if phase == control.SessionPhaseStopped || phase == control.SessionPhaseStoppedForSafety {
+		// Already stopped/revoked via StopSession/SafetyStop; close local admission gate only
+		// so an asynchronously closing retired engine never re-revokes a shared EpochController
+		// and aborts a replacement session starting concurrently.
+		e.closeAdmissionGate()
+	} else {
+		e.dispatchStop(control.StopRequest{
+			Source: control.StopSourceTrayQuit,
+			Mode:   control.StopModeEndSession,
+			Detail: "tutor engine closed",
+		})
+	}
 
 	close(e.stopCh)
 	err := e.provider.Close()
