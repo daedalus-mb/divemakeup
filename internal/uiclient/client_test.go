@@ -562,3 +562,122 @@ func TestBrokerReadClientActionVisualRoundTripAndSanitization(t *testing.T) {
 		t.Fatalf("unexpected TargetRect: %+v", st.ActionVisual.TargetRect)
 	}
 }
+
+func TestLauncherClientExecTaskIntentsRoundTrip(t *testing.T) {
+	dir, err := os.MkdirTemp("", "dv-uic-exec-")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	peer := ipc.PeerIdentity{PID: os.Getpid(), BinaryPath: "/test/dive"}
+	auth := ipc.NewAuthenticator(30 * time.Second)
+	secLauncher, err := auth.RegisterPrincipal("ui-exec-1", domain.RoleUI, peer)
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	var gotAction string
+	var gotPrompt string
+	var gotShareMode string
+	var gotJobID string
+	sock := filepath.Join(dir, "exec.sock")
+	srv, err := ipc.NewServer(ipc.ServerConfig{
+		SocketPath:    sock,
+		Authenticator: auth,
+		PeerInspector: func(_ net.Conn) (ipc.PeerIdentity, error) { return peer, nil },
+		Handler: func(_ context.Context, _ ipc.VerifiedPrincipal, msgType string, payload []byte) (any, error) {
+			if msgType != ipc.MsgUserIntent {
+				return nil, ipc.ErrForbiddenRole
+			}
+			var req ipc.UserIntentRequest
+			_ = json.Unmarshal(payload, &req)
+			gotAction = req.Action
+			switch req.Action {
+			case "run_exec_task":
+				gotPrompt = req.Prompt
+				gotShareMode = req.ShareMode
+				return ipc.UserIntentResponse{
+					Mode:        "controlled_exec",
+					BrokerReady: true,
+					ExecTask: &ipc.ExecTaskStatusPayload{
+						TaskID:          "task-1",
+						JobID:           "job-1",
+						State:           "running",
+						MaxSteps:        req.MaxSteps,
+						Summary:         "Starting\u200B task",
+						Detail:          "Step 1\x00",
+						UpdatedAtUnixMs: 1700000001000,
+					},
+				}, nil
+			case "exec_task_status":
+				gotJobID = req.JobID
+				return ipc.UserIntentResponse{
+					Mode:        "controlled_exec",
+					BrokerReady: true,
+					ExecTask: &ipc.ExecTaskStatusPayload{
+						TaskID:    "task-1",
+						JobID:     req.JobID,
+						State:     "awaiting_approval",
+						StepCount: 1,
+						MaxSteps:  8,
+						Summary:   "Waiting approval",
+					},
+				}, nil
+			case "cancel_exec_task":
+				gotJobID = req.JobID
+				return ipc.UserIntentResponse{
+					Mode:        "controlled_exec",
+					BrokerReady: true,
+					ExecTask: &ipc.ExecTaskStatusPayload{
+						TaskID: "task-1",
+						JobID:  req.JobID,
+						State:  "cancelled",
+					},
+				}, nil
+			default:
+				return nil, ipc.ErrForbiddenRole
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	ticket := filepath.Join(dir, "ui-exec.ticket")
+	if err := ipc.WriteTicketFileExclusive(ticket, ipc.Ticket{
+		PrincipalID: "ui-exec-1",
+		Role:        domain.RoleUI,
+		SocketPath:  sock,
+		SecretHex:   hex.EncodeToString(secLauncher),
+	}); err != nil {
+		t.Fatalf("write ticket: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	lc, err := DialLauncherTicket(ctx, ticket)
+	if err != nil {
+		t.Fatalf("DialLauncherTicket: %v", err)
+	}
+	defer func() { _ = lc.Close() }()
+
+	if _, err := lc.RunExecTask(ctx, "   ", "follow_active", nil, 5); err == nil {
+		t.Fatal("expected empty prompt rejected fail-closed")
+	}
+	runSt, err := lc.RunExecTask(ctx, "Open Notes", "follow_active", nil, 6)
+	if err != nil || gotAction != "run_exec_task" || gotPrompt != "Open Notes" || gotShareMode != "follow_active" {
+		t.Fatalf("RunExecTask unexpected: st=%+v action=%q err=%v", runSt, gotAction, err)
+	}
+	if runSt.JobID != "job-1" || runSt.Summary != "Starting task" || runSt.Detail != "Step 1" || runSt.MaxSteps != 6 {
+		t.Fatalf("expected sanitized ExecTaskStatus, got %+v", runSt)
+	}
+	pollSt, err := lc.ExecTaskStatus(ctx, "job-1")
+	if err != nil || gotJobID != "job-1" || pollSt.State != "awaiting_approval" || pollSt.StepCount != 1 {
+		t.Fatalf("ExecTaskStatus unexpected: st=%+v err=%v", pollSt, err)
+	}
+	canSt, err := lc.CancelExecTask(ctx, "job-1")
+	if err != nil || canSt.State != "cancelled" {
+		t.Fatalf("CancelExecTask unexpected: st=%+v err=%v", canSt, err)
+	}
+}

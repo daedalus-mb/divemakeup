@@ -24,7 +24,7 @@
 <p>
   <a href="#オープンソースの-skydive-代替をお探しですか">Skydive 比較</a> ·
   <a href="#スクリーンショット">スクリーンショット</a> ·
-  <a href="#v074-の主な新機能">v0.7.4 新機能</a> ·
+  <a href="#v075-の主な新機能">v0.7.5 新機能</a> ·
   <a href="https://dive.makeup/ja/skills">スキルカタログ</a> ·
   <a href="#ダウンロードと対応プラットフォーム">ダウンロード</a> ·
   <a href="#クイックスタート">クイックスタート</a> ·
@@ -49,7 +49,7 @@
 
 **OpenAI Skydive** が切り開いたリアルタイム画面注釈と音声デスクトップ案内ワークフローが気に入っているものの、**Windows 10/11 や Linux 対応**、**macOS 14+ 互換性**、**完全なオープンソース監査性**、あるいは **BYOK（自分の API キー持ち込み）や内蔵ローカルモデルによる $0 指導** を求める方のために、**Dive Makeup** はゼロからクリーンルーム設計で開発されました。
 
-| 比較項目 | OpenAI Skydive（プロプライエタリ） | Dive Makeup v0.7.4（オープンソース代替） |
+| 比較項目 | OpenAI Skydive（プロプライエタリ） | Dive Makeup v0.7.5（オープンソース代替） |
 | :--- | :--- | :--- |
 | **対応 OS** | ローンチ時は macOS 26+ 限定 | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **ライセンス・基盤** | ChatGPT 付属のクローズドクライアント | **100% クリーンルーム Apache-2.0** 純 Go + MyGo `v1.0.0-beta.14` ネイティブ GPU（約 30 MB RSS、Electron/WebView 不使用） |
@@ -62,7 +62,7 @@
 
 ## スクリーンショット
 
-以下のスクリーンショットはすべて、実機の macOS（2× Retina CoreText）および Windows 11 24H2（Direct3D 11）上で動作する Dive Makeup `v0.7.4` から直接取得したものです。
+以下のスクリーンショットはすべて、実機の macOS（2× Retina CoreText）および Windows 11 24H2（Direct3D 11）上で動作する Dive Makeup `v0.7.5` から直接取得したものです。
 
 <table>
   <tr>
@@ -157,7 +157,19 @@
 
 ---
 
-## v0.7.4 の主な新機能
+## v0.7.5 の主な新機能
+
+`v0.7.5` では **LiveBar 制御実行のエンドツーエンド化**（`dive-runtime -stdin-bootstrap` + 永続 `MsgActionResult` 承認継続 + ベンダー Chat/VL フォールバック）、**Qwen3.8-Omni-Flash-Realtime ツール＆実オーバーレイ確認**、**ローカルモデルの即時ダウンロード中止**、**8 言語オフラインサンドボックス＆macOS 純透過 LiveBar** を提供します。
+
+| 柱 | v0.7.5 の主な改善 |
+| :--- | :--- |
+| **LiveBar 制御実行 E2E** | `dive-runtime -stdin-bootstrap` 起動、`MsgActionResult` 永続承認継続、ベンダー Chat/VL 自動フォールバックを統合。 |
+| **Qwen3.8-Omni-Flash-Realtime ツール改善** | ネストされた `tools` スキーマ整合、実 `ApplyResultCh` オーバーレイ適用確認、ハルシネーション抑止プロンプトを実装。 |
+| **即時ダウンロード中止（`CancelDownload`）** | `LocalLLMManager.CancelDownload` により `downloadGen` 世代管理で即時中断し、チャンク進捗を表示。 |
+| **8 言語サンドボックス＆macOS 純透過 UI** | 全 8 言語サンドボックスで 25px オフセットを解消し、macOS LiveBar / QuickInput を純透過化（グレーのバイブランシー背景ゼロ）、コントロールセンターにクリック可能なモードピルを追加。 |
+
+<details>
+<summary><strong>v0.7.4 の主な改善（ロゴ呼応 AI アクションカーソル＆270° ガイドリング）</strong></summary>
 
 `v0.7.4` では **ロゴに呼応する AI アクションカーソル＆270° ガイドリング** を導入し、M1 読み取り専用チュートリアル/デスクトップスキルのゴーストカーソルと M1.5 制御実行のリアルタイム視覚フィードバックを統一しました。
 
@@ -166,6 +178,8 @@
 | **ロゴ呼応 AI カーソル＆270° リング** | ブランドロゴの幾何形状を反映したベクターカーソルと 270° オープンリングを M1 ゴーストカーソルおよび M1.5 リアルタイム実行フィードバックで共有。 |
 | **ゼロ平文入力＆8 言語バッジ** | 文字入力は常に `入力中` バッジのみ表示（平文・秘密情報は非表示）。`承認待ち` / `未承認` / `手動操作中` やショートカットチップを 8 言語に対応。 |
 | **4 段階モーション強度** | `システムに従う` / `フル` / `控えめ` / `オフ` を設定画面とクイック設定に搭載し、古い Epoch の破棄・終端 TTL 消去・停止時 `0ms` 即時クリアを実装。 |
+
+</details>
 
 <details>
 <summary><strong>v0.7.3 の主な改善（Linux M1 ネイティブキャプチャ・待機時マイク自動開始）</strong></summary>
@@ -307,9 +321,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.4 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.4 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.4 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.5 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.5 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.5 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -357,7 +371,8 @@ make visual-offline
 | **`v0.7.0`** | 提供済み | **フローティングアイランド（`260×44` + `368px` IslandSheet）＆ 8 行クイック設定**、4 ステップオンボーディング＆ 1+3 AI 設定、10 プラットフォームキーレジストリ、読み取り専用 CLI ブリッジ（`!mas && !msstore`）、音声 RMS マスコット＆オーバーレイ演出、8 言語化 `dive-approval`、**Issues #11 &amp; #12** 修正 |
 | **`v0.7.1` – `v0.7.2`** | 提供済み | **Windows 11 真透過フローティングアイランド＆ `44×44` MiniOrb 合成**、**対称 2+2 モデル設定**、**10 プラットフォーム OS キーチェーン** + カスタムループバックポート永続化、**13 種の公式デスクトップスキル（8 言語 UI）**、Broker 同期 `460×280` 承認（`MsgApprovalWindowBounds`）、プローブ前 `WDA_EXCLUDEFROMCAPTURE`、AB-BA デッドロック解消、8 言語 UAC/Polkit フロア、正規表現ゼロ `RedactUserHomePath`、標準 `Apache-2.0` `LICENSE` |
 | **`v0.7.3`** | 提供済み | **Linux M1 ネイティブ読み取り専用キャプチャ（Issue #14、`purego`・`CGO_ENABLED=0`、M1.5 は Preview/計画中）**、待機時マイク自動開始、`ProxyFromEnvironment`、ハングルフィラー防護、推論モデル `max_tokens` 拡張、UTF-8 BOM 対応、Gemini Live `mediaResolution`、GitHub 403/429 フォールバック、`cloudflare/circl v1.6.3` |
-| **`v0.7.4`** | **提供済み（最新）** | **ロゴ呼応 AI アクションカーソル＆270° ガイドリング**（M1 ゴーストカーソル + M1.5 リアルタイム実行フィードバック）、ゼロ平文 `入力中` バッジ、4 段階モーション強度、8 言語バッジ |
+| **`v0.7.4`** | 提供済み | **ロゴ呼応 AI アクションカーソル＆270° ガイドリング**（M1 ゴーストカーソル + M1.5 リアルタイム実行フィードバック）、ゼロ平文 `入力中` バッジ、4 段階モーション強度、8 言語バッジ |
+| **`v0.7.5`** | **提供済み（最新）** | **LiveBar 制御実行 E2E**（`dive-runtime -stdin-bootstrap` + 永続 `MsgActionResult` 継続 + ベンダー Chat/VL フォールバック）、**Qwen3.8-Omni-Flash-Realtime** ネスト `tools` + 実 `ApplyResultCh` 確認 + 反ハルシネーション、`LocalLLMManager.CancelDownload` 即時中止、8 言語オフラインサンドボックス（25px オフセットゼロ）、macOS 純透過 LiveBar / QuickInput、コントロールセンターのモードピル |
 | **`v0.8` – `v0.9`** | 計画中 | タスク単位暗号化コンテキストメモリ、**`Dive Runtime`** ヘッドレス Go SDK ＆ **`Dive Benchmark`** 再現可能な公開評価ベンチマーク |
 | **`v1.0`** | 計画中 | クロスプラットフォーム安定版認定、第三者セキュリティ監査＆各ストア・パッケージマネージャー配信 |
 
@@ -371,7 +386,7 @@ Dive Makeup は AGPL・GPL・未許諾・プロプライエタリコードを一
 - [プライバシーポリシー（`dive.makeup/privacy`）](https://dive.makeup/privacy)
 - [サポートセンター（`dive.makeup/support`）](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass デザイン仕様](docs/DESIGN.md)
-- [プロダクトロードマップ（`v0.7.4` – `v1.0`）](docs/ROADMAP.md)
+- [プロダクトロードマップ（`v0.7.5` – `v1.0`）](docs/ROADMAP.md)
 - [ADR-0001: アーキテクチャベースライン](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 読み取り専用境界](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 制御実行と SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

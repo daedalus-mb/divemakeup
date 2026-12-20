@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"runtime"
 	"strings"
 	"sync"
 
@@ -231,6 +230,8 @@ type LiveBarState struct {
 	LauncherConnected        *ui.Signal[bool]
 	ExecMode                 *ui.Signal[bool]
 	ExecStarting             *ui.Signal[bool]
+	ExecTaskActive           *ui.Signal[bool]
+	ExecTaskStage            *ui.Signal[string]
 	ConsentPending           *ui.Signal[bool]
 	AIConsentPending         *ui.Signal[*[]ThirdPartyAIProviderInfo]
 	ExecStatusHint           *ui.Signal[string]
@@ -252,6 +253,8 @@ type LiveBarState struct {
 	OnDesiredHeight          func(height int)
 	OnDesiredSize            func(w, h int)
 	OnConfirmEnableExec      func()
+	OnRequestEnableExec      func()
+	OnCancelExecTask         func()
 	OnDisableExec            func()
 	OnAgreeAIConsent         func(providerIDs []string)
 	OnCancelAIConsent        func()
@@ -330,6 +333,8 @@ func NewLiveBarStateWithLang(langSig *ui.Signal[Language], initialEpoch uint64) 
 		LauncherConnected: ui.NewSignal(false),
 		ExecMode:          ui.NewSignal(false),
 		ExecStarting:      ui.NewSignal(false),
+		ExecTaskActive:    ui.NewSignal(false),
+		ExecTaskStage:     ui.NewSignal(""),
 		ConsentPending:    ui.NewSignal(false),
 		AIConsentPending:  ui.NewSignal[*[]ThirdPartyAIProviderInfo](nil),
 		ExecStatusHint:    ui.NewSignal(""),
@@ -637,8 +642,8 @@ func LiveBarWindowOptions(state *LiveBarState) mygo.WindowOptions {
 		DisableResize:  true,
 		DisableFocus:   true,
 		Panel:          true,
-		Vibrancy:       PlatformVibrancyForOS(runtime.GOOS, true),
-		CornerRadius:   PlatformFloatingCornerRadius(runtime.GOOS),
+		Vibrancy:       mygo.VibrancyNone,
+		CornerRadius:   0,
 		Content:        ui.View(func() { RenderLiveBar(state) }),
 	}
 }
@@ -802,6 +807,9 @@ func RenderLiveBar(state *LiveBarState) {
 		if state.Listening != nil && state.Listening.Get() {
 			return true
 		}
+		if state.ExecTaskActive != nil && state.ExecTaskActive.Get() {
+			return true
+		}
 		if state.Busy != nil && state.Busy.Get() {
 			return true
 		}
@@ -898,6 +906,13 @@ func RenderLiveBar(state *LiveBarState) {
 				promptTextFn := func() string {
 					if state.Listening != nil && state.Listening.Get() {
 						return copyFor(state.Lang.Get()).PTTListening
+					}
+					if state.ExecTaskActive != nil && state.ExecTaskActive.Get() {
+						if state.ExecTaskStage != nil {
+							if stage := strings.TrimSpace(state.ExecTaskStage.Get()); stage != "" {
+								return stage
+							}
+						}
 					}
 					phase := state.Phase.Get()
 					if phase == control.SessionPhasePaused || phase == control.SessionPhaseStopped || phase == control.SessionPhaseStoppedForSafety {
@@ -1068,6 +1083,9 @@ func RenderLiveBar(state *LiveBarState) {
 									state.MenuOpen.Set(false)
 								}
 								state.AbortListening()
+								if state.ExecTaskActive != nil && state.ExecTaskActive.Get() && state.OnCancelExecTask != nil {
+									state.OnCancelExecTask()
+								}
 								if state.OnStop != nil {
 									state.OnStop()
 								}
@@ -1226,6 +1244,9 @@ func RenderLiveBar(state *LiveBarState) {
 							state.MenuOpen.Set(false)
 						}
 						state.AbortListening()
+						if state.ExecTaskActive != nil && state.ExecTaskActive.Get() && state.OnCancelExecTask != nil {
+							state.OnCancelExecTask()
+						}
 						if state.OnStop != nil {
 							state.OnStop()
 						}
@@ -1532,21 +1553,28 @@ func RenderLiveBar(state *LiveBarState) {
 							menuItem(iconZap, c.ExecStarting, tokInkMuted, nil)
 						} else {
 							menuItem(iconZap, c.SwitchToExec, tokStatusWarnFg, func() {
+								if state.OnRequestEnableExec != nil {
+									state.OnRequestEnableExec()
+									return
+								}
 								state.ConsentPending.Set(true)
 							})
 						}
 					}
 					renderGlacierDivider()
-					menuItem(iconSparkles, c.MenuSwitchLang, tokInkSecondary, func() {
-						next := LangEN
-						if state.Lang.Get() == LangEN {
-							next = LangZH
-						}
-						state.Lang.Set(next)
-						state.StatusText.Set(state.effectiveStatusText(next, state.Phase.Get()))
+					curLang := state.Lang.Get()
+					nextLang := nextLiveBarLanguage(curLang)
+					langSwitchLabel := fmt.Sprintf("%s → %s", liveBarLangNativeLabel(curLang), liveBarLangNativeLabel(nextLang))
+					ui.Row().Style(liveBarMenuRow).Label(c.MenuSwitchLang).OnClick(func() {
+						closeMenu()
+						state.Lang.Set(nextLang)
+						state.StatusText.Set(state.effectiveStatusText(nextLang, state.Phase.Get()))
 						if state.OnLangChange != nil {
-							state.OnLangChange(next)
+							state.OnLangChange(nextLang)
 						}
+					}).Children(func() {
+						ui.Icon(iconSparkles).Style(s.Width(15), s.Height(15), s.TextColor(tokInkSecondary))
+						ui.Text(langSwitchLabel).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary))
 					})
 					menuItem(iconEyeOff, c.MenuHide, tokInkMuted, state.OnHide)
 					if state.OnQuit != nil {
@@ -1556,4 +1584,41 @@ func RenderLiveBar(state *LiveBarState) {
 			})
 		})
 	})
+}
+
+func nextLiveBarLanguage(cur Language) Language {
+	langs := AllConcreteLanguages()
+	if len(langs) == 0 {
+		return LangEN
+	}
+	norm := NormalizeLanguage(string(cur))
+	for i, l := range langs {
+		if l == norm {
+			return langs[(i+1)%len(langs)]
+		}
+	}
+	return langs[0]
+}
+
+func liveBarLangNativeLabel(lang Language) string {
+	switch NormalizeLanguage(string(lang)) {
+	case LangZH:
+		return "简体中文"
+	case LangZHTW:
+		return "繁體中文"
+	case LangEN:
+		return "English"
+	case LangJA:
+		return "日本語"
+	case LangKO:
+		return "한국어"
+	case LangDE:
+		return "Deutsch"
+	case LangES:
+		return "Español"
+	case LangFR:
+		return "Français"
+	default:
+		return "English"
+	}
 }

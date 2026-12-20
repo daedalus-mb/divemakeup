@@ -216,6 +216,82 @@ func resolveClassicPlannerSettings(opts classicPlannerResolveOpts) (resolvedClas
 		}, cfg, nil
 	}
 
+	// 4. Planner disabled -> auto-resolve official verified vendor Chat/VL fallback (or local loopback).
+	// Strictly enforces VendorFallbackSecretKeyForURL / ResolveLocalTokenForURL so SecretKeyPlannerAPIKey
+	// is NEVER sent across hosts and Doubao Voice keys are NEVER reused on Volcengine Ark.
+	switch cfg.Provider.Active {
+	case config.ProviderQwen:
+		var baseURL string
+		switch cfg.Provider.QwenRegion {
+		case "", config.QwenRegionCN:
+			baseURL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+		case config.QwenRegionIntl:
+			baseURL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+		default:
+			return resolvedClassicPlanner{}, cfg, fmt.Errorf(
+				"classic planner: no verified DashScope OpenAI-compatible fallback endpoint for qwen region %q; enable L3 General LLM in Settings -> Models & Keys",
+				cfg.Provider.QwenRegion,
+			)
+		}
+		ep := normalizeClassicEndpoint(baseURL, config.CustomProtocolOpenAI)
+		fbSlot := config.VendorFallbackSecretKeyForURL(ep)
+		if fbSlot != config.SecretKeyQwenAPIKey {
+			return resolvedClassicPlanner{}, cfg, errors.New("classic planner: qwen vendor fallback endpoint failed origin key check")
+		}
+		key, err := readKeyWithFallback(fbSlot, ep)
+		if err != nil {
+			return resolvedClassicPlanner{}, cfg, err
+		}
+		return resolvedClassicPlanner{
+			Protocol: config.CustomProtocolOpenAI,
+			Endpoint: ep,
+			Model:    "qwen3.5-plus",
+			APIKey:   key,
+			Source:   "vendor_fallback",
+		}, cfg, nil
+
+	case config.ProviderOpenAI:
+		ep := normalizeClassicEndpoint("https://api.openai.com/v1", config.CustomProtocolOpenAI)
+		fbSlot := config.VendorFallbackSecretKeyForURL(ep)
+		if fbSlot != config.SecretKeyOpenAIAPIKey {
+			return resolvedClassicPlanner{}, cfg, errors.New("classic planner: openai vendor fallback endpoint failed origin key check")
+		}
+		key, err := readKeyWithFallback(fbSlot, ep)
+		if err != nil {
+			return resolvedClassicPlanner{}, cfg, err
+		}
+		return resolvedClassicPlanner{
+			Protocol: config.CustomProtocolOpenAI,
+			Endpoint: ep,
+			Model:    "gpt-4o",
+			APIKey:   key,
+			Source:   "vendor_fallback",
+		}, cfg, nil
+
+	case config.ProviderGemini:
+		ep := normalizeClassicEndpoint("https://generativelanguage.googleapis.com/v1beta/openai", config.CustomProtocolOpenAI)
+		fbSlot := config.VendorFallbackSecretKeyForURL(ep)
+		if fbSlot != config.SecretKeyGeminiAPIKey {
+			return resolvedClassicPlanner{}, cfg, errors.New("classic planner: gemini vendor fallback endpoint failed origin key check")
+		}
+		key, err := readKeyWithFallback(fbSlot, ep)
+		if err != nil {
+			return resolvedClassicPlanner{}, cfg, err
+		}
+		return resolvedClassicPlanner{
+			Protocol: config.CustomProtocolOpenAI,
+			Endpoint: ep,
+			Model:    "gemini-2.5-flash",
+			APIKey:   key,
+			Source:   "vendor_fallback",
+		}, cfg, nil
+
+	case config.ProviderDoubao:
+		return resolvedClassicPlanner{}, cfg, errors.New(
+			"classic planner: Doubao Voice Realtime (openspeech.bytedance.com) has no default Chat/VL fallback; enable L3 General LLM in Settings -> Models & Keys with your Volcengine Ark endpoint/model and separate Volcengine Ark API key",
+		)
+	}
+
 	return resolvedClassicPlanner{}, cfg, fmt.Errorf(
 		"classic planner: independent L3 Planner is disabled and primary provider %q is a Realtime WebSocket tutor; enable L3 General LLM in Settings -> Models & Keys or pass -classic-endpoint/-classic-model",
 		cfg.Provider.Active,
@@ -451,12 +527,27 @@ func buildRuntimeVLMGrounderWithPolicy(cfg config.GroundingConfig, localCfg conf
 	return res
 }
 
-// shouldSendPlannerImages enforces strict origin binding for opt-in Classic Planner screenshot
-// uploads (v0.5.3 / Codex P1-9, Pi Shard A P2-4): never upload in ax_only mode and never inherit
-// SendImage=true when a CLI override points to a different host than the persisted Planner.BaseURL.
+// shouldSendPlannerImages enforces strict origin binding and explicit opt-in for Classic Planner
+// screenshot uploads (v0.5.3 / Codex P1-9, P1 #2, P2 #3; Pi P0-1): never upload in ax_only mode,
+// always require Planner.SendImage=true, permit remote cloud vendor_fallback ONLY with the
+// capability-scoped "<provider>:screen" consent token (never legacy unscoped provider IDs), and
+// never inherit SendImage=true when a CLI override points to a different host than Planner.BaseURL.
 func shouldSendPlannerImages(persistedCfg config.Config, resolved resolvedClassicPlanner, groundingMode string) bool {
-	if !persistedCfg.Planner.SendImage || groundingMode == string(config.GroundingModeAXOnly) {
+	if groundingMode == string(config.GroundingModeAXOnly) {
 		return false
+	}
+	if !persistedCfg.Planner.SendImage {
+		return false
+	}
+	if resolved.Source == "vendor_fallback" {
+		if config.IsLoopbackEndpoint(resolved.Endpoint) {
+			return true
+		}
+		base := config.NormalizeAIProviderConsentID(string(persistedCfg.Provider.Active))
+		if base == "" {
+			return false
+		}
+		return persistedCfg.Privacy.HasConsentedAIProvider(base + ":screen")
 	}
 	if resolved.Source == "config.planner" {
 		return true

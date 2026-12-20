@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -27,6 +28,7 @@ const (
 	defaultWriteTimeout         = 10 * time.Second
 	defaultCommitTimeout        = 10 * time.Second
 	defaultEmitTimeout          = 5 * time.Second
+	defaultOverlayAckTimeout    = 500 * time.Millisecond
 	defaultMaxToolContinuations = 4
 	maxRetiredResponses         = 64
 	maxRespBillingEntries       = 64
@@ -76,6 +78,7 @@ type Options struct {
 	WriteTimeout         time.Duration
 	CommitTimeout        time.Duration
 	EmitTimeout          time.Duration
+	OverlayAckTimeout    time.Duration
 	MaxToolContinuations int
 }
 
@@ -112,6 +115,7 @@ type handshakeWaiter struct {
 	mu              sync.Mutex
 	phase           handshakePhase
 	serverSessionID string
+	toolsDropped    bool
 	createdCh       chan struct{}
 	updatedCh       chan struct{}
 	errCh           chan error
@@ -160,9 +164,44 @@ func (h *handshakeWaiter) onSessionUpdated(sess *serverSessionObj) {
 			h.failLocked(errors.New("qwen: server rejected manual turn_detection: null"))
 			return
 		}
+		// Inspect echoed tools array (when present and non-null) so silently dropped
+		// annotate_screen declarations are immediately observable without failing servers that omit tools.
+		rawTools := bytes.TrimSpace(sess.Tools)
+		if len(rawTools) > 0 && !bytes.Equal(rawTools, []byte("null")) {
+			if !sessionToolsContainsAnnotate(rawTools) {
+				h.toolsDropped = true
+			}
+		}
 	}
 	h.phase = hsDone
 	close(h.updatedCh)
+}
+
+func (h *handshakeWaiter) didDropTools() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.toolsDropped
+}
+
+func sessionToolsContainsAnnotate(raw []byte) bool {
+	var entries []struct {
+		Name     string `json:"name"`
+		Function *struct {
+			Name string `json:"name"`
+		} `json:"function"`
+	}
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.Name == AnnotateScreenToolName {
+			return true
+		}
+		if e.Function != nil && e.Function.Name == AnnotateScreenToolName {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *handshakeWaiter) fail(err error) {
@@ -194,6 +233,8 @@ type bufferedToolOutput struct {
 	turnSeq uint64
 	respID  string
 	epoch   uint64
+	callID  string
+	ackCh   <-chan realtime.AnnotationApplyResult
 	payload []byte
 }
 
@@ -236,6 +277,7 @@ type qwenTurnState struct {
 	deferredRejects     map[string]string
 	deferredRejectOrder []string
 	pendingToolOutputs  []bufferedToolOutput
+	ctx                 context.Context
 	cancel              context.CancelFunc
 }
 
@@ -336,6 +378,9 @@ func NewProvider(opts Options) (*Provider, error) {
 	}
 	if opts.EmitTimeout <= 0 {
 		opts.EmitTimeout = defaultEmitTimeout
+	}
+	if opts.OverlayAckTimeout <= 0 {
+		opts.OverlayAckTimeout = defaultOverlayAckTimeout
 	}
 	if opts.MaxToolContinuations <= 0 {
 		opts.MaxToolContinuations = defaultMaxToolContinuations
@@ -609,6 +654,9 @@ func (p *Provider) Connect(ctx context.Context, policy config.SessionPolicy) err
 		abortConnect()
 		return ErrProviderClosed
 	}
+	if hw.didDropTools() {
+		p.emitWarning("session_tools_missing_annotate", "session.updated did not include annotate_screen tool")
+	}
 	return nil
 }
 
@@ -750,6 +798,7 @@ func (p *Provider) SubmitTurn(ctx context.Context, in realtime.TurnInput) error 
 		committedCh:   make(chan struct{}),
 		commitErrCh:   make(chan error, 1),
 		seenCalls:     make(map[string]struct{}),
+		ctx:           turnCtx,
 		cancel:        turnCancel,
 	}
 	p.activeTurn = turn
@@ -1777,7 +1826,8 @@ func (p *Provider) handleOutputItemAdded(ev serverEvent) {
 		return
 	}
 	if pc := p.ensurePendingCallLocked(t, callID); pc != nil {
-		if name := strings.TrimSpace(ev.Item.Name); name != "" && len(name) <= MaxServerIDBytes {
+		itemName, _ := ev.Item.resolvedFunction()
+		if name := strings.TrimSpace(itemName); name != "" && len(name) <= MaxServerIDBytes {
 			pc.name = name
 		}
 	}
@@ -1851,7 +1901,8 @@ func (p *Provider) handleOutputItemDone(connCtx context.Context, ev serverEvent)
 	if !ok {
 		return
 	}
-	p.tryDispatchToolCall(connCtx, respID, callID, ev.Item.Name, ev.Item.Arguments)
+	itemName, itemArgs := ev.Item.resolvedFunction()
+	p.tryDispatchToolCall(connCtx, respID, callID, itemName, itemArgs)
 }
 
 func (p *Provider) tryDispatchToolCall(connCtx context.Context, respID, callID, rawName, rawArgs string) {
@@ -1952,7 +2003,7 @@ func (p *Provider) tryDispatchToolCall(connCtx context.Context, respID, callID, 
 		if isDefinitiveDisallowed {
 			errCode = "disallowed_tool"
 		}
-		outPayload, mErr := buildFunctionCallOutputPayload(p.nextEventID("fco"), callID, false, 0, errCode)
+		outPayload, mErr := buildFunctionCallOutputPayload(p.nextEventID("fco"), callID, false, "rejected", 0, errCode)
 		p.mu.Lock()
 		if p.connGen != gen || p.activeTurn != t || t.phase != phaseGenerating ||
 			t.activeResponseID != respID || t.epoch <= p.maxRevokedEpoch || t.seq <= p.invalidatedTurnSeq {
@@ -2002,8 +2053,8 @@ func (p *Provider) tryDispatchToolCall(connCtx context.Context, respID, callID, 
 		return
 	}
 
-	// Valid parsed call: atomically claim seenCalls[callID], verify caps, and buffer output under p.mu.
-	outPayload, mErr := buildFunctionCallOutputPayload(p.nextEventID("fco"), callID, true, len(cmds), "")
+	// Valid parsed call: atomically claim seenCalls[callID], verify caps, and buffer pending ack under p.mu.
+	ackCh := make(chan realtime.AnnotationApplyResult, 1)
 	p.mu.Lock()
 	if p.connGen != gen || p.activeTurn != t || t.phase != phaseGenerating ||
 		t.activeResponseID != respID || t.epoch <= p.maxRevokedEpoch || t.seq <= p.invalidatedTurnSeq {
@@ -2039,13 +2090,14 @@ func (p *Provider) tryDispatchToolCall(connCtx context.Context, respID, callID, 
 	t.callsInResponse++
 	t.callsInTurn++
 	t.responseHadTools = true
-	if mErr == nil && len(t.pendingToolOutputs) < MaxToolCallsPerResponse {
+	if len(t.pendingToolOutputs) < MaxToolCallsPerResponse {
 		t.pendingToolOutputs = append(t.pendingToolOutputs, bufferedToolOutput{
 			connGen: gen,
 			turnSeq: tSeq,
 			respID:  respID,
 			epoch:   tctx.Epoch,
-			payload: outPayload,
+			callID:  callID,
+			ackCh:   ackCh,
 		})
 	}
 	p.mu.Unlock()
@@ -2056,8 +2108,10 @@ func (p *Provider) tryDispatchToolCall(connCtx context.Context, respID, callID, 
 		Epoch:         tctx.Epoch,
 		TurnID:        tctx.TurnID,
 		ResponseID:    respID,
+		ToolCallID:    callID,
 		AnnotationEnv: env,
 		Annotations:   cmds,
+		ApplyResultCh: ackCh,
 	})
 }
 
@@ -2128,34 +2182,39 @@ func (p *Provider) reconcileResponseToolsLocked(gen uint64, t *qwenTurnState, re
 				errCode = "disallowed_tool"
 			}
 			appendWarning(errCode, "rejected model tool call")
-			if outPayload, mErr := buildFunctionCallOutputPayload(p.nextEventID("fco"), callID, false, 0, errCode); mErr == nil && len(t.pendingToolOutputs) < MaxToolCallsPerResponse {
+			if outPayload, mErr := buildFunctionCallOutputPayload(p.nextEventID("fco"), callID, false, "rejected", 0, errCode); mErr == nil && len(t.pendingToolOutputs) < MaxToolCallsPerResponse {
 				t.pendingToolOutputs = append(t.pendingToolOutputs, bufferedToolOutput{
 					connGen: gen,
 					turnSeq: t.seq,
 					respID:  respID,
 					epoch:   tctx.Epoch,
+					callID:  callID,
 					payload: outPayload,
 				})
 			}
 			return true
 		}
 
+		ackCh := make(chan realtime.AnnotationApplyResult, 1)
 		batches = append(batches, realtime.Event{
 			Kind:          realtime.EventAnnotationBatch,
 			SessionID:     tctx.SessionID,
 			Epoch:         tctx.Epoch,
 			TurnID:        tctx.TurnID,
 			ResponseID:    respID,
+			ToolCallID:    callID,
 			AnnotationEnv: env,
 			Annotations:   cmds,
+			ApplyResultCh: ackCh,
 		})
-		if outPayload, mErr := buildFunctionCallOutputPayload(p.nextEventID("fco"), callID, true, len(cmds), ""); mErr == nil && len(t.pendingToolOutputs) < MaxToolCallsPerResponse {
+		if len(t.pendingToolOutputs) < MaxToolCallsPerResponse {
 			t.pendingToolOutputs = append(t.pendingToolOutputs, bufferedToolOutput{
 				connGen: gen,
 				turnSeq: t.seq,
 				respID:  respID,
 				epoch:   tctx.Epoch,
-				payload: outPayload,
+				callID:  callID,
+				ackCh:   ackCh,
 			})
 		}
 		return true
@@ -2176,7 +2235,8 @@ func (p *Provider) reconcileResponseToolsLocked(gen uint64, t *qwenTurnState, re
 			}
 			continue
 		}
-		if !admitOne(callID, item.Name, item.Arguments) {
+		itemName, itemArgs := item.resolvedFunction()
+		if !admitOne(callID, itemName, itemArgs) {
 			return nil, nil, true
 		}
 	}
@@ -2202,7 +2262,7 @@ func (p *Provider) reconcileResponseToolsLocked(gen uint64, t *qwenTurnState, re
 			t.callsInTurn++
 			t.responseHadTools = true
 			appendWarning("invalid_arguments", "tool call arguments exceeded byte limit")
-			if outPayload, mErr := buildFunctionCallOutputPayload(p.nextEventID("fco"), callID, false, 0, "invalid_arguments"); mErr == nil && len(t.pendingToolOutputs) < MaxToolCallsPerResponse {
+			if outPayload, mErr := buildFunctionCallOutputPayload(p.nextEventID("fco"), callID, false, "rejected", 0, "invalid_arguments"); mErr == nil && len(t.pendingToolOutputs) < MaxToolCallsPerResponse {
 				t.pendingToolOutputs = append(t.pendingToolOutputs, bufferedToolOutput{
 					connGen: gen,
 					turnSeq: t.seq,
@@ -2238,12 +2298,13 @@ func (p *Provider) reconcileResponseToolsLocked(gen uint64, t *qwenTurnState, re
 		t.callsInTurn++
 		t.responseHadTools = true
 		appendWarning(errCode, "rejected model tool call")
-		if outPayload, mErr := buildFunctionCallOutputPayload(p.nextEventID("fco"), callID, false, 0, errCode); mErr == nil && len(t.pendingToolOutputs) < MaxToolCallsPerResponse {
+		if outPayload, mErr := buildFunctionCallOutputPayload(p.nextEventID("fco"), callID, false, "rejected", 0, errCode); mErr == nil && len(t.pendingToolOutputs) < MaxToolCallsPerResponse {
 			t.pendingToolOutputs = append(t.pendingToolOutputs, bufferedToolOutput{
 				connGen: gen,
 				turnSeq: t.seq,
 				respID:  respID,
 				epoch:   tctx.Epoch,
+				callID:  callID,
 				payload: outPayload,
 			})
 		}
@@ -2283,6 +2344,7 @@ func (p *Provider) handleResponseDone(connCtx context.Context, ev serverEvent) {
 	var sid, tid string
 	var ep uint64
 	var tSeq uint64
+	var turnCtx context.Context
 	var emitAudioDone bool
 	var emitTurnComplete bool
 	var emitTurnError bool
@@ -2298,6 +2360,7 @@ func (p *Provider) handleResponseDone(connCtx context.Context, ev serverEvent) {
 		tid = t.turnID
 		ep = t.epoch
 		tSeq = t.seq
+		turnCtx = t.ctx
 
 		// Single-transaction tool-call reconciliation BEFORE retiring respID (Codex P1-8).
 		var reconcileCapExceeded bool
@@ -2463,18 +2526,125 @@ func (p *Provider) handleResponseDone(connCtx context.Context, ev serverEvent) {
 			p.abortContinuationTurn(connCtx, t, contRes, budget, sid, ep, tid, respID, "continuation_marshal_failed")
 			return
 		}
-		// v0.5.1 Batch 1.5: Flush ALL buffered function_call_output frames strictly in order BEFORE
-		// response.create, checking every enqueueMedia error fail-closed.
+		// Wait boundedly for real overlay-commit acknowledgements WITHOUT holding p.mu, then
+		// re-verify turn validity before flushing ALL buffered function_call_output frames strictly
+		// in order BEFORE response.create (Codex P1).
+		ackDeadline := time.Now().Add(p.opts.OverlayAckTimeout)
+		var turnDoneCh <-chan struct{}
+		if turnCtx != nil {
+			turnDoneCh = turnCtx.Done()
+		}
+		builtPayloads := make([][]byte, 0, len(pendingOutputs))
 		for _, item := range pendingOutputs {
 			if item.connGen != gen || item.turnSeq != tSeq || item.respID != respID {
 				continue
 			}
+			if item.payload != nil {
+				builtPayloads = append(builtPayloads, item.payload)
+				continue
+			}
+			if item.ackCh == nil {
+				continue
+			}
+			var ok bool
+			var status, errCode string
+			var count int
+			applyAck := func(ack realtime.AnnotationApplyResult) {
+				if ack.Applied {
+					ok = true
+					status = "applied_to_overlay"
+					count = ack.Count
+				} else {
+					status = "rejected"
+					errCode = ack.ReasonCode
+					if errCode == "" {
+						errCode = "overlay_rejected"
+					}
+				}
+			}
+			// Always check for an already-delivered ack before consulting ackDeadline so an earlier
+			// timed-out call never causes a completed subsequent overlay commit to be reported timed out.
+			select {
+			case ack := <-item.ackCh:
+				applyAck(ack)
+			default:
+				rem := time.Until(ackDeadline)
+				if rem <= 0 {
+					status = "timeout"
+					errCode = "overlay_ack_timeout"
+				} else {
+					timer := time.NewTimer(rem)
+					select {
+					case ack := <-item.ackCh:
+						timer.Stop()
+						applyAck(ack)
+					case <-timer.C:
+						status = "timeout"
+						errCode = "overlay_ack_timeout"
+					case <-turnDoneCh:
+						timer.Stop()
+						p.mu.Lock()
+						if p.activeTurn == t && t.contReservation == contRes {
+							t.contReservation = nil
+						}
+						p.mu.Unlock()
+						if contRes != nil && budget != nil {
+							budget.ReleaseReservation(*contRes)
+						}
+						return
+					case <-connCtx.Done():
+						timer.Stop()
+						p.mu.Lock()
+						if p.activeTurn == t && t.contReservation == contRes {
+							t.contReservation = nil
+						}
+						p.mu.Unlock()
+						if contRes != nil && budget != nil {
+							budget.ReleaseReservation(*contRes)
+						}
+						return
+					case <-p.closeCh:
+						timer.Stop()
+						p.mu.Lock()
+						if p.activeTurn == t && t.contReservation == contRes {
+							t.contReservation = nil
+						}
+						p.mu.Unlock()
+						if contRes != nil && budget != nil {
+							budget.ReleaseReservation(*contRes)
+						}
+						return
+					}
+				}
+			}
+			outPayload, mErr := buildFunctionCallOutputPayload(p.nextEventID("fco"), item.callID, ok, status, count, errCode)
+			if mErr != nil {
+				p.abortContinuationTurn(connCtx, t, contRes, budget, sid, ep, tid, respID, "tool_output_marshal_failed")
+				return
+			}
+			builtPayloads = append(builtPayloads, outPayload)
+		}
+
+		p.mu.Lock()
+		stillAfterAck := p.activeTurn == t && t.phase == phaseAwaitingResponse && ep > p.maxRevokedEpoch && tSeq > p.invalidatedTurnSeq
+		if !stillAfterAck && contRes != nil && t.contReservation == contRes {
+			t.contReservation = nil
+		}
+		p.mu.Unlock()
+		if !stillAfterAck {
+			if contRes != nil && budget != nil {
+				budget.ReleaseReservation(*contRes)
+			}
+			return
+		}
+
+		for _, payload := range builtPayloads {
 			if enqErr := p.enqueueMedia(connCtx, outboundFrame{
 				connGen: gen,
 				turnSeq: tSeq,
 				epoch:   ep,
 				kind:    frameTurnData,
-				payload: item.payload,
+				payload: payload,
 			}); enqErr != nil {
 				p.abortContinuationTurn(connCtx, t, contRes, budget, sid, ep, tid, respID, "tool_output_enqueue_failed")
 				return

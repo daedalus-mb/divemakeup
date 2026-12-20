@@ -367,6 +367,13 @@ func (d *Daemon) handleIPC(ctx context.Context, vp ipc.VerifiedPrincipal, msgTyp
 		}
 		return ipc.ProposalResponse{Result: res}, nil
 
+	case ipc.MsgActionResult:
+		var req ipc.ActionResultRequest
+		if err := decodeStrictPayload(payload, &req); err != nil {
+			return nil, fmt.Errorf("broker: decode action result request: %w", err)
+		}
+		return d.broker.QueryActionResult(vp, req.ActionID)
+
 	case ipc.MsgCancelAction:
 		var req ipc.CancelActionRequest
 		if len(payload) > 0 {

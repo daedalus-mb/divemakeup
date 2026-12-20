@@ -3413,6 +3413,14 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 					})
 					if isDownloading && sec.OnCancelDownload != nil {
 						ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_cancel_btn")).OnClick(func() {
+							sec.StopPolling()
+							sec.StatusError.Set(false)
+							sec.StatusMessage.Set("")
+							prevNow := sec.Snapshot()
+							prevNow.DownloadingID = ""
+							prevNow.DownloadPercent = 0
+							prevNow.DownloadStatus = "cancelled"
+							sec.SetSnapshot(prevNow)
 							go func() {
 								reqCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 								defer cancel()
@@ -3421,10 +3429,7 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 									sec.StopPolling()
 									if err == nil {
 										prev := sec.Snapshot()
-										next.OllamaReachable = prev.OllamaReachable
-										next.OllamaModels = prev.OllamaModels
-										next.LMStudioReachable = prev.LMStudioReachable
-										next.LMStudioModels = prev.LMStudioModels
+										PreserveExternalProbes(&next, prev)
 										sec.SetSnapshot(next)
 										sec.StatusError.Set(false)
 										sec.StatusMessage.Set("")
@@ -3464,10 +3469,7 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 									sec.Busy.Set(false)
 									if err == nil {
 										prev := sec.Snapshot()
-										next.OllamaReachable = prev.OllamaReachable
-										next.OllamaModels = prev.OllamaModels
-										next.LMStudioReachable = prev.LMStudioReachable
-										next.LMStudioModels = prev.LMStudioModels
+										PreserveExternalProbes(&next, prev)
 										sec.SetSnapshot(next)
 										sec.StatusError.Set(false)
 										sec.StatusMessage.Set("")

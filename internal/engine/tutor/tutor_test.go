@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -1037,6 +1038,96 @@ func TestTutorEngineShareFollowActiveBudgetReservationSessionExpiryAndAnisotropy
 	}
 	if len(ovAniso.Items(SandboxFlyerDisplayID)) != 0 {
 		t.Fatal("distorted anisotropic circle must not be drawn")
+	}
+
+	// 2b. Codex P1: ApplyResultCh receives real overlay-commit ack (Applied: true on commit, stale_geometry on revision mismatch).
+	ackAppliedCh := make(chan realtime.AnnotationApplyResult, 1)
+	ackStaleCh := make(chan realtime.AnnotationApplyResult, 1)
+	polAck := testPolicy(t, domain.SharePinnedDisplay, SandboxFlyerDisplayID, false)
+	ovAck := newFakeOverlaySink(1, 1, 1, OverlayGeometry{
+		DisplayID:        SandboxFlyerDisplayID,
+		LogicalSize:      domain.Size{Width: 1280, Height: 720},
+		GeometryRevision: 1,
+	})
+	turnIdx := 0
+	provAck := newStubProvider(func(_ context.Context, in realtime.TurnInput, emit func(realtime.Event)) error {
+		turnIdx++
+		ch := ackAppliedCh
+		if turnIdx == 2 {
+			ch = ackStaleCh
+		}
+		emit(realtime.Event{
+			Kind:       realtime.EventAnnotationBatch,
+			SessionID:  in.SessionID,
+			Epoch:      in.Epoch,
+			TurnID:     in.TurnID,
+			ToolCallID: fmt.Sprintf("ack-call-%d", turnIdx),
+			AnnotationEnv: dsl.AnnotationEnvelope{
+				SessionID:       in.SessionID,
+				Epoch:           in.Epoch,
+				TurnID:          in.TurnID,
+				ObservationID:   in.Observation.ObservationID,
+				DisplayRevision: 1,
+				TargetRevision:  1,
+				TileID:          SandboxFlyerDisplayID,
+				Space:           dsl.SpaceTileNorm,
+			},
+			Annotations: []dsl.AnnotationCommand{
+				{Op: dsl.AnnotCircle, ID: "ack-c", Points: []domain.Point{{X: 500, Y: 500}}, Radius: 30},
+			},
+			ApplyResultCh: ch,
+		})
+		emit(realtime.Event{Kind: realtime.EventTurnComplete, SessionID: in.SessionID, Epoch: in.Epoch, TurnID: in.TurnID})
+		return nil
+	})
+	engAck, err := NewTutorEngine(Options{
+		Policy:   polAck,
+		Provider: provAck,
+		Overlay:  ovAck,
+	})
+	if err != nil {
+		t.Fatalf("NewTutorEngine(ack) failed: %v", err)
+	}
+	defer func() { _ = engAck.Close() }()
+	if err := engAck.Start(context.Background()); err != nil {
+		t.Fatalf("Start(ack) failed: %v", err)
+	}
+	ackObs1, _ := BuildFlyerSyntheticObservation(FlyerObservationOptions{
+		ObservationID:   "obs-ack-1",
+		SessionID:       polAck.SessionID(),
+		Epoch:           1,
+		DisplayRevision: 1,
+		TargetRevision:  1,
+		EncodedWidth:    1280,
+		EncodedHeight:   720,
+	})
+	if _, err := engAck.SubmitTurn(context.Background(), TurnRequest{Text: "ack ok", Observation: &ackObs1, ObservationSource: SourceOfflineSandbox}); err != nil {
+		t.Fatalf("SubmitTurn(ack ok) failed: %v", err)
+	}
+	select {
+	case res := <-ackAppliedCh:
+		if !res.Applied || res.Count != 1 || res.ReasonCode != "" {
+			t.Fatalf("expected Applied=true Count=1, got %+v", res)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Applied ack")
+	}
+	// Bump live display revision so next batch fails with stale_geometry.
+	ovAck.mu.Lock()
+	ovAck.dispRev = 2
+	ovAck.mu.Unlock()
+	ackObs2 := ackObs1
+	ackObs2.ObservationID = "obs-ack-2"
+	if _, err := engAck.SubmitTurn(context.Background(), TurnRequest{Text: "ack stale", Observation: &ackObs2, ObservationSource: SourceOfflineSandbox}); err != nil {
+		t.Fatalf("SubmitTurn(ack stale) failed: %v", err)
+	}
+	select {
+	case res := <-ackStaleCh:
+		if res.Applied || res.ReasonCode != "stale_geometry" {
+			t.Fatalf("expected Applied=false ReasonCode=stale_geometry, got %+v", res)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for stale_geometry ack")
 	}
 
 	// 3. P1-13: Hard session duration expiration fires independently without any new SubmitTurn!

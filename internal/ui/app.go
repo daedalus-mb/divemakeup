@@ -640,16 +640,30 @@ type DesktopApp struct {
 	// M1.5 read-only execution visual feedback poller (broker -> sanitized uiclient -> OverlayManager).
 	// execVisualLifeMu serializes start/stop/close transitions so wg.Add(1) never races wg.Wait()
 	// and poller cannot restart after DesktopApp.Close().
-	execVisualLifeMu                   sync.Mutex
-	execVisualClosed                   bool
-	execVisualMu                       sync.Mutex
-	execVisualCancel                   context.CancelFunc
-	execVisualBrokerEpoch              uint64
-	execVisualSeq                      uint64
-	execVisualClearTimer               *time.Timer
-	execVisualClearGen                 uint64
-	execVisualConsecFailures           int
-	execVisualWg                       sync.WaitGroup
+	execVisualLifeMu         sync.Mutex
+	execVisualClosed         bool
+	execVisualMu             sync.Mutex
+	execVisualCancel         context.CancelFunc
+	execVisualBrokerEpoch    uint64
+	execVisualSeq            uint64
+	execVisualClearTimer     *time.Timer
+	execVisualClearGen       uint64
+	execVisualConsecFailures int
+	execVisualWg             sync.WaitGroup
+	// v0.7.5 controlled-execution task poller (launcher -> sanitized uiclient -> LiveBar/QuickInput).
+	// execTaskLifeMu serializes start/stop/close transitions so wg.Add(1) never races wg.Wait().
+	execModeActive                     atomic.Bool
+	execTaskLifeMu                     sync.Mutex
+	execTaskClosed                     bool
+	execTaskMu                         sync.Mutex
+	execTaskGen                        uint64
+	execTaskSubmitting                 bool
+	execTaskSubmitCancel               context.CancelFunc
+	execTaskCancel                     context.CancelFunc
+	execTaskDone                       chan struct{}
+	execTaskJobID                      string
+	execTaskWg                         sync.WaitGroup
+	execTaskClientOverride             execTaskClient
 	liveBarGlideSeq                    atomic.Uint64
 	startSkillWithCB                   func(skillName string, onStarted func(err error))
 	lastProgrammaticMoveNs             atomic.Int64
@@ -1096,6 +1110,41 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 					app.triggerTrayRefresh()
 				}
 			},
+			OnUserTranscript: func(ep uint64, _ string, text string) {
+				trimmed := strings.TrimSpace(text)
+				if trimmed == "" || !app.isExecModeActive() {
+					return
+				}
+				if app.Core == nil || !app.Core.IsStandaloneSTTSession() {
+					return
+				}
+				if app.isExecTaskActiveOrSubmitting() {
+					if app.Logger != nil {
+						app.Logger.Debug("ignoring standalone STT transcript while controlled execution task is active", "epoch", ep)
+					}
+					return
+				}
+				if !app.turnBusy.CompareAndSwap(false, true) {
+					if app.Logger != nil {
+						app.Logger.Debug("ignoring standalone STT transcript while turn is busy", "epoch", ep)
+					}
+					return
+				}
+				app.setLiveBarOrbThinking()
+				app.triggerTrayRefresh()
+				go func(prompt string) {
+					if _, err := app.submitControlledExecTask(context.Background(), prompt); err != nil {
+						if !errors.Is(err, errExecTaskBusy) && !errors.Is(err, context.Canceled) {
+							app.turnBusy.Store(false)
+							app.resetLiveBarOrb()
+							app.triggerTrayRefresh()
+						}
+						if app.Logger != nil {
+							app.Logger.Warn("controlled execution task from standalone STT rejected", "epoch", ep, "err", err)
+						}
+					}
+				}(trimmed)
+			},
 			OnShortUtterance: func(transcript string) {
 				app.turnBusy.Store(false)
 				app.triggerTrayRefresh()
@@ -1399,12 +1448,16 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 		rep := app.Core.InterruptReply(control.StopSourceLiveBarButton, "user clicked Interrupt in LiveBar")
 		app.Logger.Info("tutor reply interrupted", "epoch", rep.NewEpoch, "phase", rep.ResultPhase)
 	}
+	lb.OnCancelExecTask = func() {
+		app.cancelControlledExecTask()
+	}
 	lb.OnStop = func() {
 		app.playEarcon(EarconStop)
+		app.propagateEmergencyStop("LiveBar Stop button")
+		app.cancelControlledExecTaskIfActive()
 		app.enqueueSessionAction(func() {
 			rep := app.Core.StopSession(control.StopSourceLiveBarButton, "user clicked Stop in LiveBar")
 			app.Logger.Info("tutor session stopped", "epoch", rep.NewEpoch, "phase", rep.ResultPhase)
-			app.propagateEmergencyStop("LiveBar Stop button")
 			app.triggerTrayRefresh()
 		})
 	}
@@ -2761,7 +2814,8 @@ func (a *DesktopApp) StartSandbox(ctx context.Context, sandboxID string) error {
 	return nil
 }
 
-// SubmitSandboxPrompt submits a text prompt paired with a fresh synthetic sandbox observation.
+// SubmitSandboxPrompt submits a text prompt paired with a fresh synthetic sandbox observation
+// using zero overlay inset so standalone sandbox preview annotations stay aligned with the canvas.
 func (a *DesktopApp) SubmitSandboxPrompt(ctx context.Context, text string) (string, error) {
 	sandboxID := a.Core.ActiveSandboxID()
 	if sandboxID == "" {
@@ -2770,22 +2824,25 @@ func (a *DesktopApp) SubmitSandboxPrompt(ctx context.Context, text string) (stri
 	if err := a.StartSandbox(ctx, sandboxID); err != nil {
 		return "", err
 	}
-	a.sandboxMu.RLock()
-	inset := a.sandboxInset
-	a.sandboxMu.RUnlock()
-	return a.Core.SubmitTextTurn(ctx, text, inset)
+	return a.Core.SubmitTextTurn(ctx, text, domain.Point{})
 }
 
-// SubmitActivePrompt routes QuickInput prompts cleanly to whichever session is active:
+// SubmitActivePrompt routes QuickInput prompts cleanly to whichever mode/session is active:
+//   - Controlled Execution Mode -> dive-launcher RunExecTask (strictly via uiclient MsgUserIntent);
 //   - Active live desktop session -> Core.SubmitTextTurn (physical capture + cloud/mock provider);
-//   - Active offline sandbox -> Core.SubmitTextTurn (synthetic sandbox observation);
+//   - Active offline sandbox -> Core.SubmitTextTurn (synthetic sandbox observation, zero inset);
 //   - Stopped session -> starts configured live session if BYOK provider is active, else offline sandbox (Pi P1-3).
 func (a *DesktopApp) SubmitActivePrompt(ctx context.Context, text string) (string, error) {
-	a.sandboxMu.RLock()
-	inset := a.sandboxInset
-	a.sandboxMu.RUnlock()
-
+	if a.isExecModeActive() {
+		return a.submitControlledExecTask(ctx, text)
+	}
 	if _, active := a.Core.ActivePolicy(); active {
+		if a.Core.ActiveSandboxID() != "" {
+			return a.Core.SubmitTextTurn(ctx, text, domain.Point{})
+		}
+		a.sandboxMu.RLock()
+		inset := a.sandboxInset
+		a.sandboxMu.RUnlock()
 		return a.Core.SubmitTextTurn(ctx, text, inset)
 	}
 	cfg := a.Core.Config()
@@ -2793,6 +2850,9 @@ func (a *DesktopApp) SubmitActivePrompt(ctx context.Context, text string) (strin
 		if err := a.Core.StartLiveSession(ctx); err != nil {
 			return "", err
 		}
+		a.sandboxMu.RLock()
+		inset := a.sandboxInset
+		a.sandboxMu.RUnlock()
 		return a.Core.SubmitTextTurn(ctx, text, inset)
 	}
 	return a.SubmitSandboxPrompt(ctx, text)
@@ -2929,6 +2989,7 @@ func (a *DesktopApp) Close() {
 		a.stopSkillRunLoop()
 		a.stopSkillRecordingLoop()
 		a.cancelSkillCatalogFetch()
+		a.closeExecTaskPoller()
 		a.closeExecutionVisualPoller()
 		if a.OverlayManager != nil {
 			a.OverlayManager.ClearExecutionVisual()
@@ -3342,6 +3403,560 @@ func (a *DesktopApp) isExecutionVisualClosed() bool {
 	return closed
 }
 
+type execTaskClient interface {
+	RunExecTask(ctx context.Context, prompt, shareMode string, displayIDs []string, maxSteps int) (uiclient.ExecTaskStatus, error)
+	ExecTaskStatus(ctx context.Context, jobID string) (uiclient.ExecTaskStatus, error)
+	CancelExecTask(ctx context.Context, jobID string) (uiclient.ExecTaskStatus, error)
+	EmergencyStop(ctx context.Context) (uiclient.LauncherState, error)
+}
+
+var (
+	errExecNoLauncher    = errors.New("controlled execution unavailable: launcher not connected")
+	errExecShareDisabled = errors.New("controlled execution unavailable: screen sharing is disabled or no authorized display selected")
+	errExecTaskBusy      = errors.New("controlled execution unavailable: another task is already active")
+)
+
+const (
+	defaultExecTaskMaxSteps = 12
+	execTaskPollInterval    = 350 * time.Millisecond
+)
+
+func (a *DesktopApp) activeExecTaskClient() execTaskClient {
+	if a == nil {
+		return nil
+	}
+	if a.execTaskClientOverride != nil {
+		return a.execTaskClientOverride
+	}
+	a.ipcMu.Lock()
+	lc := a.launcherClient
+	a.ipcMu.Unlock()
+	if lc != nil {
+		return lc
+	}
+	return nil
+}
+
+func (a *DesktopApp) lastLanguageOrDefault() Language {
+	if a == nil {
+		return LangEN
+	}
+	if lang, ok := a.lastLang.Load().(Language); ok && lang != "" {
+		return lang
+	}
+	if a.Core != nil {
+		if lang := a.Core.EffectiveLanguage(); lang != "" {
+			return lang
+		}
+	}
+	return LangEN
+}
+
+func (a *DesktopApp) isExecModeActive() bool {
+	if a == nil || buildflags.DisableControlledExecution {
+		return false
+	}
+	return a.execModeActive.Load()
+}
+
+func (a *DesktopApp) syncExecFlagsToSettings(launcherConnected, execMode *bool) {
+	if a == nil || a.Dispatcher == nil || a.Settings == nil {
+		return
+	}
+	var lcVal, emVal bool
+	hasLC := launcherConnected != nil
+	hasEM := execMode != nil
+	if hasLC {
+		lcVal = *launcherConnected
+	}
+	if hasEM {
+		emVal = *execMode
+	}
+	a.Dispatcher.Post(WindowRoleSettings, func() {
+		if a.Settings == nil {
+			return
+		}
+		if hasLC && a.Settings.LauncherConnected != nil {
+			a.Settings.LauncherConnected.Set(lcVal)
+		}
+		if hasEM && a.Settings.ExecMode != nil {
+			a.Settings.ExecMode.Set(emVal)
+		}
+	})
+}
+
+func (a *DesktopApp) setExecMode(enabled bool, hint string) {
+	if a == nil {
+		return
+	}
+	a.execModeActive.Store(enabled)
+	if a.Dispatcher != nil && a.LiveBar != nil {
+		a.Dispatcher.Post(WindowRoleLiveBar, func() {
+			if a.LiveBar != nil {
+				a.LiveBar.SetExecMode(enabled, hint)
+			}
+		})
+	}
+	a.syncExecFlagsToSettings(nil, &enabled)
+}
+
+func isTerminalExecTaskState(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "idle", "completed", "paused", "cancelled", "failed":
+		return true
+	default:
+		return false
+	}
+}
+
+func formatExecTaskStage(lang Language, st uiclient.ExecTaskStatus) string {
+	c := copyFor(lang)
+	switch strings.ToLower(strings.TrimSpace(st.State)) {
+	case "running":
+		if st.StepCount > 0 {
+			if st.MaxSteps > 0 {
+				return fmt.Sprintf(c.ExecStageExecutingStep, st.StepCount, st.MaxSteps)
+			}
+			return fmt.Sprintf("%s (%d)", c.ExecStageExecuting, st.StepCount)
+		}
+		return c.ExecStagePlanning
+	case "awaiting_approval":
+		return c.ExecStageAwaitingApproval
+	case "completed":
+		if sum := sanitizeDiagDetail(st.Summary); sum != "" {
+			return c.ExecStageCompleted + ": " + sum
+		}
+		return c.ExecStageCompleted
+	case "paused":
+		if q := sanitizeDiagDetail(st.ClarifyQuestion); q != "" {
+			return c.ExecStagePaused + ": " + q
+		}
+		if det := sanitizeDiagDetail(st.Detail); det != "" {
+			return c.ExecStagePaused + ": " + det
+		}
+		if sum := sanitizeDiagDetail(st.Summary); sum != "" {
+			return c.ExecStagePaused + ": " + sum
+		}
+		return c.ExecStagePaused
+	case "cancelled":
+		return c.ExecStageCancelled
+	case "failed":
+		if det := sanitizeDiagDetail(st.Detail); det != "" {
+			return c.ExecStageFailed + ": " + det
+		}
+		return c.ExecStageFailed
+	default:
+		return ""
+	}
+}
+
+func (a *DesktopApp) isExecTaskActiveOrSubmitting() bool {
+	if a == nil {
+		return false
+	}
+	a.execTaskMu.Lock()
+	active := a.execTaskSubmitting || a.execTaskCancel != nil || a.execTaskJobID != ""
+	a.execTaskMu.Unlock()
+	return active
+}
+
+func (a *DesktopApp) isExecTaskGenCurrent(gen uint64, expectedJobID string) bool {
+	if a == nil {
+		return false
+	}
+	a.execTaskMu.Lock()
+	ok := a.execTaskGen == gen
+	if ok && expectedJobID != "" && a.execTaskJobID != "" && expectedJobID != a.execTaskJobID {
+		ok = false
+	}
+	a.execTaskMu.Unlock()
+	return ok
+}
+
+func (a *DesktopApp) stopExecTaskPollerLocked() {
+	a.execTaskMu.Lock()
+	a.execTaskGen++
+	submitCancel := a.execTaskSubmitCancel
+	cancel := a.execTaskCancel
+	a.execTaskSubmitting = false
+	a.execTaskSubmitCancel = nil
+	a.execTaskCancel = nil
+	a.execTaskDone = nil
+	a.execTaskJobID = ""
+	a.execTaskMu.Unlock()
+	if submitCancel != nil {
+		submitCancel()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	a.execTaskWg.Wait()
+}
+
+func (a *DesktopApp) stopExecTaskPoller() {
+	a.execTaskLifeMu.Lock()
+	a.stopExecTaskPollerLocked()
+	a.execTaskLifeMu.Unlock()
+}
+
+func (a *DesktopApp) closeExecTaskPoller() {
+	a.execTaskLifeMu.Lock()
+	a.execTaskClosed = true
+	a.stopExecTaskPollerLocked()
+	a.execTaskLifeMu.Unlock()
+}
+
+func (a *DesktopApp) applyExecTaskStatusForGen(gen uint64, st uiclient.ExecTaskStatus) bool {
+	stJobID := strings.TrimSpace(st.JobID)
+	if !a.isExecTaskGenCurrent(gen, stJobID) {
+		return false
+	}
+	terminal := isTerminalExecTaskState(st.State)
+	if a.Dispatcher != nil {
+		if a.LiveBar != nil {
+			a.Dispatcher.Post(WindowRoleLiveBar, func() {
+				if a.LiveBar == nil || !a.isExecTaskGenCurrent(gen, stJobID) {
+					return
+				}
+				lang := a.LiveBar.Lang.Get()
+				stage := formatExecTaskStage(lang, st)
+				if terminal {
+					if a.LiveBar.ExecTaskActive != nil {
+						a.LiveBar.ExecTaskActive.Set(false)
+					}
+					if a.LiveBar.ExecTaskStage != nil {
+						a.LiveBar.ExecTaskStage.Set("")
+					}
+					if a.LiveBar.Busy != nil {
+						a.LiveBar.Busy.Set(false)
+					}
+				} else {
+					if a.LiveBar.ExecTaskActive != nil {
+						a.LiveBar.ExecTaskActive.Set(true)
+					}
+					if a.LiveBar.ExecTaskStage != nil {
+						a.LiveBar.ExecTaskStage.Set(stage)
+					}
+				}
+				if stage != "" {
+					a.LiveBar.SetTranscript(stage)
+				}
+			})
+		}
+		if a.QuickInput != nil {
+			a.Dispatcher.Post(WindowRoleQuickInput, func() {
+				if a.QuickInput == nil || !a.isExecTaskGenCurrent(gen, stJobID) {
+					return
+				}
+				lang := a.QuickInput.Lang.Get()
+				stage := formatExecTaskStage(lang, st)
+				if stage != "" {
+					a.QuickInput.UpdateStreamingReply(stage)
+				}
+				if terminal && a.QuickInput.Busy != nil {
+					a.QuickInput.Busy.Set(false)
+				}
+			})
+		}
+	}
+	if terminal && a.isExecTaskGenCurrent(gen, stJobID) {
+		a.turnBusy.Store(false)
+		a.resetLiveBarOrb()
+		a.triggerTrayRefresh()
+	}
+	return terminal
+}
+
+func (a *DesktopApp) startExecTaskPoller(client execTaskClient, jobID string, gen uint64) {
+	a.execTaskLifeMu.Lock()
+	defer a.execTaskLifeMu.Unlock()
+	if a.execTaskClosed || client == nil {
+		return
+	}
+	a.execTaskMu.Lock()
+	if a.execTaskGen != gen {
+		a.execTaskMu.Unlock()
+		return
+	}
+	prevCancel := a.execTaskCancel
+	a.execTaskCancel = nil
+	a.execTaskDone = nil
+	a.execTaskMu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
+	a.execTaskWg.Wait()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	a.execTaskMu.Lock()
+	if a.execTaskClosed || a.execTaskGen != gen {
+		a.execTaskMu.Unlock()
+		cancel()
+		return
+	}
+	a.execTaskCancel = cancel
+	a.execTaskDone = done
+	a.execTaskJobID = jobID
+	a.execTaskMu.Unlock()
+	a.execTaskWg.Add(1)
+	go func() {
+		defer a.execTaskWg.Done()
+		defer close(done)
+		ticker := time.NewTicker(execTaskPollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				callCtx, callCancel := context.WithTimeout(ctx, 2*time.Second)
+				st, err := client.ExecTaskStatus(callCtx, jobID)
+				callCancel()
+				if ctx.Err() != nil {
+					return
+				}
+				if err != nil {
+					if a.Logger != nil {
+						a.Logger.Warn("poll controlled execution task status failed", "err", err)
+					}
+					continue
+				}
+				if stJobID := strings.TrimSpace(st.JobID); stJobID != "" && stJobID != jobID {
+					continue
+				}
+				if a.applyExecTaskStatusForGen(gen, st) {
+					a.execTaskMu.Lock()
+					if a.execTaskDone == done && a.execTaskGen == gen {
+						a.execTaskCancel = nil
+						a.execTaskDone = nil
+						a.execTaskJobID = ""
+					}
+					a.execTaskMu.Unlock()
+					return
+				}
+			}
+		}
+	}()
+}
+
+func (a *DesktopApp) submitControlledExecTask(ctx context.Context, text string) (string, error) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return "", errors.New("execution task prompt must not be empty")
+	}
+	client := a.activeExecTaskClient()
+	if client == nil {
+		return "", errExecNoLauncher
+	}
+	if a.Core == nil {
+		return "", errExecShareDisabled
+	}
+	cfg := a.Core.Config()
+	var displayIDs []string
+	for _, id := range cfg.Share.AuthorizedDisplayIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			displayIDs = append(displayIDs, id)
+		}
+	}
+	var shareMode string
+	switch cfg.Share.DefaultShareMode {
+	case domain.ShareFollowActive:
+		shareMode = domain.ShareFollowActive.String()
+	case domain.SharePinnedDisplay, domain.ShareExplicitDisplays:
+		if len(displayIDs) == 0 {
+			return "", errExecShareDisabled
+		}
+		shareMode = cfg.Share.DefaultShareMode.String()
+	default:
+		return "", errExecShareDisabled
+	}
+	callCtx := ctx
+	var callCancel context.CancelFunc
+	if callCtx == nil {
+		callCtx = context.Background()
+	}
+	if _, hasDeadline := callCtx.Deadline(); !hasDeadline {
+		callCtx, callCancel = context.WithTimeout(callCtx, 15*time.Second)
+		defer callCancel()
+	}
+
+	a.execTaskLifeMu.Lock()
+	if a.execTaskClosed {
+		a.execTaskLifeMu.Unlock()
+		return "", context.Canceled
+	}
+	a.execTaskMu.Lock()
+	if a.execTaskSubmitting || a.execTaskCancel != nil || a.execTaskJobID != "" {
+		a.execTaskMu.Unlock()
+		a.execTaskLifeMu.Unlock()
+		return "", errExecTaskBusy
+	}
+	a.execTaskGen++
+	myGen := a.execTaskGen
+	submitCtx, submitCancel := context.WithCancel(callCtx)
+	a.execTaskSubmitting = true
+	a.execTaskSubmitCancel = submitCancel
+	a.execTaskMu.Unlock()
+	a.execTaskLifeMu.Unlock()
+
+	a.applyExecTaskStatusForGen(myGen, uiclient.ExecTaskStatus{State: "running"})
+
+	st, err := client.RunExecTask(submitCtx, trimmed, shareMode, displayIDs, defaultExecTaskMaxSteps)
+
+	a.execTaskMu.Lock()
+	stale := a.execTaskGen != myGen
+	if !stale {
+		a.execTaskSubmitting = false
+		a.execTaskSubmitCancel = nil
+	}
+	if stale || err != nil {
+		a.execTaskMu.Unlock()
+		submitCancel()
+		if stale {
+			if err == nil {
+				if lateJobID := strings.TrimSpace(st.JobID); lateJobID != "" {
+					go func(c execTaskClient, id string) {
+						cancelCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+						defer cancel()
+						if _, cancelErr := c.CancelExecTask(cancelCtx, id); cancelErr != nil && a.Logger != nil {
+							a.Logger.Warn("cancel late controlled execution task failed", "err", cancelErr)
+						}
+					}(client, lateJobID)
+				}
+			}
+			return "", context.Canceled
+		}
+		a.clearExecTaskUIStateForGen(myGen, false)
+		return "", err
+	}
+	jobID := strings.TrimSpace(st.JobID)
+	taskID := strings.TrimSpace(st.TaskID)
+	if taskID == "" {
+		taskID = jobID
+	}
+	terminal := isTerminalExecTaskState(st.State)
+	if !terminal {
+		a.execTaskJobID = jobID
+	}
+	a.execTaskMu.Unlock()
+	submitCancel()
+
+	if !a.applyExecTaskStatusForGen(myGen, st) {
+		a.startExecTaskPoller(client, jobID, myGen)
+	}
+	return taskID, nil
+}
+
+func (a *DesktopApp) clearExecTaskUIState(showCancelled bool) {
+	a.execTaskMu.Lock()
+	gen := a.execTaskGen
+	a.execTaskMu.Unlock()
+	a.clearExecTaskUIStateForGen(gen, showCancelled)
+}
+
+func (a *DesktopApp) clearExecTaskUIStateForGen(gen uint64, showCancelled bool) {
+	if a.Dispatcher != nil {
+		if a.LiveBar != nil {
+			a.Dispatcher.Post(WindowRoleLiveBar, func() {
+				if a.LiveBar == nil || !a.isExecTaskGenCurrent(gen, "") {
+					return
+				}
+				if a.LiveBar.ExecTaskActive != nil {
+					a.LiveBar.ExecTaskActive.Set(false)
+				}
+				if a.LiveBar.ExecTaskStage != nil {
+					a.LiveBar.ExecTaskStage.Set("")
+				}
+				if a.LiveBar.Busy != nil {
+					a.LiveBar.Busy.Set(false)
+				}
+				if showCancelled {
+					a.LiveBar.SetTranscript(copyFor(a.LiveBar.Lang.Get()).ExecStageCancelled)
+				}
+			})
+		}
+		if a.QuickInput != nil && showCancelled {
+			a.Dispatcher.Post(WindowRoleQuickInput, func() {
+				if a.QuickInput == nil || !a.isExecTaskGenCurrent(gen, "") {
+					return
+				}
+				a.QuickInput.UpdateStreamingReply(copyFor(a.QuickInput.Lang.Get()).ExecStageCancelled)
+				if a.QuickInput.Busy != nil {
+					a.QuickInput.Busy.Set(false)
+				}
+			})
+		}
+	}
+	if showCancelled && a.isExecTaskGenCurrent(gen, "") {
+		a.turnBusy.Store(false)
+		a.resetLiveBarOrb()
+		a.triggerTrayRefresh()
+	}
+}
+
+func (a *DesktopApp) cancelControlledExecTask() {
+	a.cancelControlledExecTaskInternal(true)
+}
+
+func (a *DesktopApp) cancelControlledExecTaskIfActive() {
+	a.cancelControlledExecTaskInternal(false)
+}
+
+func (a *DesktopApp) cancelControlledExecTaskInternal(alwaysNotify bool) {
+	a.execTaskMu.Lock()
+	submitting := a.execTaskSubmitting
+	submitCancel := a.execTaskSubmitCancel
+	cancel := a.execTaskCancel
+	jobID := a.execTaskJobID
+	hadTask := submitting || submitCancel != nil || cancel != nil || jobID != ""
+	var myCancelGen uint64
+	if hadTask || alwaysNotify {
+		a.execTaskGen++
+		myCancelGen = a.execTaskGen
+		a.execTaskSubmitting = false
+		a.execTaskSubmitCancel = nil
+		a.execTaskCancel = nil
+		a.execTaskDone = nil
+		a.execTaskJobID = ""
+	}
+	a.execTaskMu.Unlock()
+	if submitCancel != nil {
+		submitCancel()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	if !hadTask && !alwaysNotify {
+		return
+	}
+	a.clearExecTaskUIStateForGen(myCancelGen, hadTask)
+	client := a.activeExecTaskClient()
+	if client == nil || !hadTask || jobID == "" {
+		return
+	}
+	go func(c execTaskClient, id string, gen uint64) {
+		callCtx, callCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer callCancel()
+		st, err := c.CancelExecTask(callCtx, id)
+		if err != nil {
+			if a.Logger != nil {
+				a.Logger.Warn("cancel controlled execution task failed", "err", err)
+			}
+			return
+		}
+		if isTerminalExecTaskState(st.State) {
+			if !a.isExecTaskGenCurrent(gen, id) {
+				return
+			}
+			if stJobID := strings.TrimSpace(st.JobID); stJobID != "" && stJobID != id {
+				return
+			}
+			a.applyExecTaskStatusForGen(gen, st)
+		}
+	}(client, jobID, myCancelGen)
+}
+
 func (a *DesktopApp) attachBrokerReadClient(bc *uiclient.BrokerReadClient) {
 	if bc == nil {
 		return
@@ -3367,13 +3982,13 @@ func (a *DesktopApp) attachBrokerReadClient(bc *uiclient.BrokerReadClient) {
 		}
 		a.ipcMu.Unlock()
 		if stillMine {
+			a.stopExecTaskPoller()
+			a.clearExecTaskUIState(false)
 			a.stopExecutionVisualPoller()
 			if a.OverlayManager != nil {
 				a.OverlayManager.ClearExecutionVisual()
 			}
-			a.Dispatcher.Post(WindowRoleLiveBar, func() {
-				a.LiveBar.SetExecMode(false, copyFor(a.LiveBar.Lang.Get()).ExecErrClosed)
-			})
+			a.setExecMode(false, copyFor(a.lastLanguageOrDefault()).ExecErrClosed)
 		}
 	}(bc)
 }
@@ -3609,7 +4224,8 @@ func (a *DesktopApp) propagateEmergencyStop(detail string) {
 	bc := a.brokerClient
 	lc := a.launcherClient
 	a.ipcMu.Unlock()
-	if bc == nil && lc == nil {
+	override := a.execTaskClientOverride
+	if bc == nil && lc == nil && override == nil {
 		return
 	}
 	go func() {
@@ -3630,6 +4246,12 @@ func (a *DesktopApp) propagateEmergencyStop(detail string) {
 				confirmed = true
 			} else {
 				a.Logger.Warn("launcher fallback emergency stop failed", "err", err)
+			}
+		} else if !confirmed && override != nil {
+			if _, err := override.EmergencyStop(ctx); err == nil {
+				confirmed = true
+			} else if a.Logger != nil {
+				a.Logger.Warn("test exec client emergency stop failed", "err", err)
 			}
 		}
 		if !confirmed {
@@ -7005,7 +7627,13 @@ func (a *DesktopApp) Run() error {
 			overlayWins[did] = w
 
 			var shown atomic.Bool
-			shown.Store(st.ShouldShow())
+			if st.ShouldShow() {
+				applyOverlayWindowProtection(w, a.hideFromScreenShare.Load())
+				w.SetVisibleOnAllWorkspaces(true)
+				w.SetIgnoreMouseEvents(true)
+				w.Show()
+				shown.Store(true)
+			}
 			var syncQueued atomic.Bool
 			var scheduleSync func()
 			scheduleSync = func() {
@@ -7043,6 +7671,9 @@ func (a *DesktopApp) Run() error {
 			}
 			unsub := st.Subscribe(scheduleSync)
 			overlayUnsubs = append(overlayUnsubs, unsub)
+			if shown.Load() {
+				st.notifySubscribers()
+			}
 			return w
 		}
 
@@ -7169,7 +7800,7 @@ func (a *DesktopApp) Run() error {
 				geoms = append(geoms, tutor.OverlayGeometry{
 					DisplayID:    sb.DisplayID,
 					LogicalSize:  sb.LogicalSize,
-					OverlayInset: primaryInset,
+					OverlayInset: domain.Point{},
 				})
 			}
 
@@ -7550,9 +8181,10 @@ func (a *DesktopApp) Run() error {
 			case control.ActionRetrySession, control.ActionResumeWhenSafe:
 				a.enqueueSessionAction(func() { _ = a.Core.StartLiveSession(context.Background()) })
 			case control.ActionEndSession:
+				a.propagateEmergencyStop("Issue Banner End Session")
+				a.cancelControlledExecTaskIfActive()
 				a.enqueueSessionAction(func() {
 					a.Core.StopSession(control.StopSourceLiveBarButton, "user clicked issue End Session")
-					a.propagateEmergencyStop("Issue Banner End Session")
 				})
 			case control.ActionContinueTextOnly, control.ActionDismiss:
 				a.LiveBar.SetIssue(nil)
@@ -7581,9 +8213,10 @@ func (a *DesktopApp) Run() error {
 			OnInterrupt: func() { a.Core.InterruptReply(control.StopSourceTrayInterrupt, "tray interrupt") },
 			OnStopSession: func() {
 				a.playEarcon(EarconStop)
+				a.propagateEmergencyStop("Tray Stop Session")
+				a.cancelControlledExecTaskIfActive()
 				a.enqueueSessionAction(func() {
 					a.Core.StopSession(control.StopSourceTrayQuit, "tray end session")
-					a.propagateEmergencyStop("Tray Stop Session")
 					if refreshTray != nil {
 						refreshTray()
 					}
@@ -7865,16 +8498,32 @@ func (a *DesktopApp) Run() error {
 		}
 
 		// Wire two-step user consent mode switching strictly through dive-launcher's local control socket (ADR-0004).
+		requestEnableExec := func() {
+			if buildflags.DisableControlledExecution {
+				return
+			}
+			a.Dispatcher.Post(WindowRoleLiveBar, func() {
+				if a.LiveBar.CollapsedMini != nil {
+					a.LiveBar.CollapsedMini.Set(false)
+				}
+				if a.LiveBar.ExecMode != nil && !a.LiveBar.ExecMode.Get() {
+					a.LiveBar.ConsentPending.Set(true)
+				}
+			})
+			showLiveBar()
+		}
+		a.LiveBar.OnRequestEnableExec = requestEnableExec
+		a.Settings.OnRequestEnableExec = requestEnableExec
 		a.LiveBar.OnConfirmEnableExec = func() {
 			if buildflags.DisableControlledExecution {
-				a.LiveBar.SetExecMode(false, "")
+				a.setExecMode(false, "")
 				return
 			}
 			a.ipcMu.Lock()
 			lc := a.launcherClient
 			a.ipcMu.Unlock()
 			if lc == nil {
-				a.LiveBar.SetExecMode(false, copyFor(a.LiveBar.Lang.Get()).ExecErrGeneric)
+				a.setExecMode(false, copyFor(a.LiveBar.Lang.Get()).ExecErrGeneric)
 				return
 			}
 			go func(client *uiclient.LauncherClient) {
@@ -7883,9 +8532,7 @@ func (a *DesktopApp) Run() error {
 				st, err := client.EnableExecution(ctx, true)
 				if err != nil {
 					a.Logger.Warn("enable controlled execution failed", "err", err)
-					a.Dispatcher.Post(WindowRoleLiveBar, func() {
-						a.LiveBar.SetExecMode(false, formatExecEnableError(a.LiveBar.Lang.Get(), err))
-					})
+					a.setExecMode(false, formatExecEnableError(a.lastLanguageOrDefault(), err))
 					return
 				}
 				if st.ApprovalPID > 0 {
@@ -7897,9 +8544,7 @@ func (a *DesktopApp) Run() error {
 					if _, dErr := client.DisableExecution(context.Background()); dErr == nil {
 						a.Core.SetExtraExcludePIDs(nil)
 					}
-					a.Dispatcher.Post(WindowRoleLiveBar, func() {
-						a.LiveBar.SetExecMode(false, copyFor(a.LiveBar.Lang.Get()).ExecErrTicketMissing)
-					})
+					a.setExecMode(false, copyFor(a.lastLanguageOrDefault()).ExecErrTicketMissing)
 					return
 				}
 				bc, bErr := uiclient.DialBrokerTicket(ctx, st.BrokerTicketPath)
@@ -7908,18 +8553,15 @@ func (a *DesktopApp) Run() error {
 					if _, dErr := client.DisableExecution(context.Background()); dErr == nil {
 						a.Core.SetExtraExcludePIDs(nil)
 					}
-					a.Dispatcher.Post(WindowRoleLiveBar, func() {
-						a.LiveBar.SetExecMode(false, copyFor(a.LiveBar.Lang.Get()).ExecErrAuth)
-					})
+					a.setExecMode(false, copyFor(a.lastLanguageOrDefault()).ExecErrAuth)
 					return
 				}
 				a.attachBrokerReadClient(bc)
-				a.Dispatcher.Post(WindowRoleLiveBar, func() {
-					a.LiveBar.SetExecMode(true, "")
-				})
+				a.setExecMode(true, "")
 			}(lc)
 		}
 		a.LiveBar.OnDisableExec = func() {
+			a.cancelControlledExecTaskIfActive()
 			a.stopExecutionVisualPoller()
 			if a.OverlayManager != nil {
 				a.OverlayManager.ClearExecutionVisual()
@@ -7930,6 +8572,7 @@ func (a *DesktopApp) Run() error {
 			a.brokerClient = nil
 			a.ipcMu.Unlock()
 			go func() {
+				a.stopExecTaskPoller()
 				if bc != nil {
 					_ = bc.Close()
 				}
@@ -7945,15 +8588,18 @@ func (a *DesktopApp) Run() error {
 				// Codex P1-25: Clear ApprovalPID exclusion ONLY AFTER DisableExecution has confirmed exit!
 				if disableErr == nil {
 					a.Core.SetExtraExcludePIDs(nil)
-					a.Dispatcher.Post(WindowRoleLiveBar, func() {
-						a.LiveBar.SetExecMode(false, "")
-					})
+					a.setExecMode(false, "")
 					return
 				}
 				a.Dispatcher.Post(WindowRoleLiveBar, func() {
 					a.LiveBar.ExecStatusHint.Set(copyFor(a.LiveBar.Lang.Get()).ExecErrCleanup)
 				})
 			}()
+		}
+		a.Settings.OnRequestDisableExec = func() {
+			if a.LiveBar.OnDisableExec != nil {
+				a.LiveBar.OnDisableExec()
+			}
 		}
 
 		// Connect to dive-launcher control socket when spawned under dive-launcher (optional; standalone cmd/dive stays pure M1).
@@ -7985,6 +8631,8 @@ func (a *DesktopApp) Run() error {
 				a.Dispatcher.Post(WindowRoleLiveBar, func() {
 					a.LiveBar.LauncherConnected.Set(true)
 				})
+				lcConnected := true
+				a.syncExecFlagsToSettings(&lcConnected, nil)
 				if st.Mode == "controlled_exec" {
 					if st.ApprovalPID > 0 {
 						a.Core.SetExtraExcludePIDs([]int{st.ApprovalPID})
@@ -8002,9 +8650,7 @@ func (a *DesktopApp) Run() error {
 							}
 						}
 					}
-					a.Dispatcher.Post(WindowRoleLiveBar, func() {
-						a.LiveBar.SetExecMode(true, "")
-					})
+					a.setExecMode(true, "")
 				}
 				<-lc.Done()
 				a.ipcMu.Lock()
@@ -8014,6 +8660,8 @@ func (a *DesktopApp) Run() error {
 				bc := a.brokerClient
 				a.brokerClient = nil
 				a.ipcMu.Unlock()
+				a.stopExecTaskPoller()
+				a.clearExecTaskUIState(false)
 				a.stopExecutionVisualPoller()
 				if a.OverlayManager != nil {
 					a.OverlayManager.ClearExecutionVisual()
@@ -8026,8 +8674,10 @@ func (a *DesktopApp) Run() error {
 				a.Core.StopSession(control.StopSourceDisconnect, "dive-launcher control connection closed")
 				a.Dispatcher.Post(WindowRoleLiveBar, func() {
 					a.LiveBar.LauncherConnected.Set(false)
-					a.LiveBar.SetExecMode(false, "")
 				})
+				lcDisconnected := false
+				a.syncExecFlagsToSettings(&lcDisconnected, nil)
+				a.setExecMode(false, "")
 				if !quitting.Load() {
 					a.Logger.Info("dive-launcher exited; terminating companion UI process cleanly")
 					mygo.App.Quit()
@@ -8041,9 +8691,10 @@ func (a *DesktopApp) Run() error {
 		}
 		a.QuickInput.OnStop = func() {
 			a.playEarcon(EarconStop)
+			a.propagateEmergencyStop("IslandSheet Stop button")
+			a.cancelControlledExecTaskIfActive()
 			a.enqueueSessionAction(func() {
 				a.Core.StopSession(control.StopSourceLiveBarButton, "user clicked Stop in IslandSheet")
-				a.propagateEmergencyStop("IslandSheet Stop button")
 				a.triggerTrayRefresh()
 			})
 		}
@@ -8171,9 +8822,10 @@ func (a *DesktopApp) Run() error {
 				return true
 			case LocalCmdStop:
 				a.playEarcon(EarconStop)
+				a.propagateEmergencyStop("LocalCommand Stop")
+				a.cancelControlledExecTaskIfActive()
 				a.enqueueSessionAction(func() {
 					a.Core.StopSession(control.StopSourceLiveBarButton, "local command stop")
-					a.propagateEmergencyStop("LocalCommand Stop")
 					a.triggerTrayRefresh()
 				})
 				return true
@@ -8195,11 +8847,22 @@ func (a *DesktopApp) Run() error {
 			go func(prompt string) {
 				turnID, err := a.SubmitActivePrompt(context.Background(), prompt)
 				if err != nil {
+					if errors.Is(err, errExecTaskBusy) {
+						a.Logger.Warn("prompt submission rejected: controlled execution task busy", "epoch", a.Epochs.Current())
+						a.Dispatcher.Post(WindowRoleQuickInput, func() {
+							a.QuickInput.ErrorText.Set(copyFor(a.QuickInput.Lang.Get()).ExecErrTaskBusy)
+							openIslandSheetWithOptions(IslandModePrompt, false)
+						})
+						return
+					}
+					if errors.Is(err, context.Canceled) && a.isExecModeActive() {
+						a.Logger.Info("controlled execution submission cancelled", "epoch", a.Epochs.Current())
+						return
+					}
 					a.turnBusy.Store(false)
 					a.triggerTrayRefresh()
 					a.resetLiveBarOrb()
 					a.Logger.Warn("prompt submission rejected", "epoch", a.Epochs.Current(), "err", err)
-					iss := control.ClassifyError(err)
 					// Audit P0-7 + Shard B P1-1: Never silently drop a failed prompt — restore Draft,
 					// preserve ErrorText while re-opening IslandSheet, and set localized error cleanly.
 					a.Dispatcher.Post(WindowRoleQuickInput, func() {
@@ -8207,7 +8870,15 @@ func (a *DesktopApp) Run() error {
 							a.QuickInput.Busy.Set(false)
 						}
 						a.QuickInput.Draft.Set(prompt)
-						a.QuickInput.ErrorText.Set(iss.Title(string(a.QuickInput.Lang.Get())))
+						switch {
+						case errors.Is(err, errExecNoLauncher):
+							a.QuickInput.ErrorText.Set(copyFor(a.QuickInput.Lang.Get()).ExecErrNoLauncher)
+						case errors.Is(err, errExecShareDisabled):
+							a.QuickInput.ErrorText.Set(copyFor(a.QuickInput.Lang.Get()).ExecErrShareDisabled)
+						default:
+							iss := control.ClassifyError(err)
+							a.QuickInput.ErrorText.Set(iss.Title(string(a.QuickInput.Lang.Get())))
+						}
 						openIslandSheetWithOptions(IslandModePrompt, false)
 					})
 					return
@@ -8864,9 +9535,10 @@ func (a *DesktopApp) Run() error {
 		)
 		runEmergencyStop := func() {
 			a.playEarcon(EarconStop)
+			a.propagateEmergencyStop("Global Emergency Stop Shortcut")
+			a.cancelControlledExecTaskIfActive()
 			go func() {
 				a.Core.StopSession(control.StopSourceGlobalHotkey, "global emergency stop shortcut")
-				a.propagateEmergencyStop("Global Emergency Stop Shortcut")
 				a.triggerTrayRefresh()
 			}()
 		}
@@ -9042,10 +9714,7 @@ func (a *DesktopApp) Run() error {
 				}
 				deadline := time.Now().Add(4 * time.Second)
 				for time.Now().Before(deadline) {
-					a.sandboxMu.RLock()
-					inset := a.sandboxInset
-					a.sandboxMu.RUnlock()
-					res := a.Core.GradeSandbox(targetSandbox, inset)
+					res := a.Core.GradeSandbox(targetSandbox, domain.Point{})
 					if res.Passed {
 						mygo.App.Quit()
 						return

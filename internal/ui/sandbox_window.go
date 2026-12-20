@@ -181,7 +181,9 @@ func RenderSandboxPreview(state *SandboxPreviewState) {
 				_, rawItems, _ := state.OverlayMgr.SnapshotDisplay(spec.DisplayID)
 				if len(rawItems) > 0 {
 					scaled := scaleAnnotationsToRect(rawItems, spec.LogicalSize, r)
-					PaintAnnotations(p, r, scaled, p.ReduceMotion())
+					p.Clip(r, 14, func() {
+						PaintAnnotations(p, r, scaled, p.ReduceMotion())
+					})
 				}
 			}
 		})
@@ -278,12 +280,14 @@ func paintSandboxWorkspace(p *ui.Painter, r ui.Rect, spec tutor.SandboxSpec, lan
 		if lbl == "" {
 			lbl = tgt.PosterText
 		}
-		if lay := p.ShapeText(lbl, s.Of(s.FontSize(11), s.FontWeight(s.Medium)), tr.W-12); lay != nil {
+		subY := tr.Y + 24
+		if lay := p.ShapeText(lbl, s.Of(s.FontSize(11), s.FontWeight(s.Medium)), tr.W-16); lay != nil {
 			p.Text(lay, tr.X+8, tr.Y+6, s.Hex("#1D4ED8"))
+			subY = tr.Y + 6 + lay.Height + 2
 		}
-		if tgt.PosterText != "" && tgt.PosterText != lbl && tr.H >= 38 {
-			if sub := p.ShapeText(tgt.PosterText, s.Of(s.FontSize(10)), tr.W-12); sub != nil {
-				p.Text(sub, tr.X+8, tr.Y+24, s.Hex("#475569"))
+		if tgt.PosterText != "" && tgt.PosterText != lbl && subY+14 <= tr.Y+tr.H {
+			if sub := p.ShapeText(tgt.PosterText, s.Of(s.FontSize(10)), tr.W-16); sub != nil {
+				p.Text(sub, tr.X+8, subY, s.Hex("#475569"))
 			}
 		}
 	}

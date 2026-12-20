@@ -1572,37 +1572,54 @@ func (e *TutorEngine) isToolCallCancelled(epoch uint64, callID string) bool {
 	return ok && ep >= epoch
 }
 
+func sendApplyResult(ch chan<- realtime.AnnotationApplyResult, res realtime.AnnotationApplyResult) {
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- res:
+	default:
+	}
+}
+
 func (e *TutorEngine) handleAnnotationBatch(ev realtime.Event) {
 	if ev.AnnotationEnv.SessionID != ev.SessionID ||
 		ev.AnnotationEnv.Epoch != ev.Epoch ||
 		ev.AnnotationEnv.TurnID != ev.TurnID {
 		e.emitDegraded(ev, "envelope_mismatch", "annotation envelope metadata disagrees with event")
+		sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: "envelope_mismatch"})
 		return
 	}
 	if e.isToolCallCancelled(ev.Epoch, ev.ToolCallID) {
 		e.staleEventsDropped.Add(1)
+		sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: "tool_call_cancelled"})
 		return
 	}
 	if e.overlay == nil {
 		e.emitDegraded(ev, "overlay_unavailable", "no overlay sink registered")
+		sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: "overlay_unavailable"})
 		return
 	}
 
 	validated, err := dsl.ValidateAnnotationBatch(ev.AnnotationEnv, ev.Annotations)
 	if err != nil {
 		e.emitDegraded(ev, "annotation_invalid", err.Error())
+		sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: "annotation_invalid"})
 		return
 	}
 
 	if e.revisions == nil {
 		e.emitDegraded(ev, "stale_geometry", "live revision source unavailable")
+		sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: "stale_geometry"})
 		return
 	}
 	curDispRev, curTargetRev := e.revisions.CurrentRevisions()
 
 	rec, err := e.frames.ResolveForAnnotation(ev.AnnotationEnv, ev.Epoch, curDispRev, curTargetRev)
 	if err != nil {
-		e.emitDegraded(ev, classifyResolveError(err), err.Error())
+		code := classifyResolveError(err)
+		e.emitDegraded(ev, code, err.Error())
+		sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: code})
 		return
 	}
 
@@ -1612,13 +1629,19 @@ func (e *TutorEngine) handleAnnotationBatch(ev realtime.Event) {
 		items, code, pErr := e.projectCommand(ev.AnnotationEnv, rec, cmd)
 		if pErr != nil {
 			e.emitDegraded(ev, code, pErr.Error())
+			sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: code})
 			return
 		}
 		projected = append(projected, items...)
 	}
 
 	if !e.isTurnEventFresh(ev.Epoch, ev.TurnID) || e.isToolCallCancelled(ev.Epoch, ev.ToolCallID) {
+		reason := "stale_turn"
+		if e.isToolCallCancelled(ev.Epoch, ev.ToolCallID) {
+			reason = "tool_call_cancelled"
+		}
 		e.staleEventsDropped.Add(1)
+		sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: reason})
 		return
 	}
 
@@ -1626,9 +1649,11 @@ func (e *TutorEngine) handleAnnotationBatch(ev realtime.Event) {
 	if err := e.overlay.ApplyBatch(ev.Epoch, rec.DisplayRevision, rec.TargetRevision, projected); err != nil {
 		if !e.isTurnEventFresh(ev.Epoch, ev.TurnID) {
 			e.staleEventsDropped.Add(1)
+			sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: "stale_turn"})
 			return
 		}
 		e.emitDegraded(ev, "overlay_apply_failed", err.Error())
+		sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: "overlay_apply_failed"})
 		return
 	}
 	if ev.ToolCallID != "" {
@@ -1656,6 +1681,7 @@ func (e *TutorEngine) handleAnnotationBatch(ev realtime.Event) {
 		e.mu.Unlock()
 	}
 	e.annotationsApplied.Add(uint64(len(projected)))
+	sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: true, Count: len(projected)})
 }
 
 func (e *TutorEngine) projectCommand(

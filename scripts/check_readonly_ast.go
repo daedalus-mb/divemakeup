@@ -1369,6 +1369,24 @@ func runSelfTests() error {
 			wantFailure: true,
 		},
 		{
+			name:        "uiclient_forbids_action_result_const",
+			mode:        "uiclient-readonly",
+			src:         `package p; import "github.com/web-casa/divemakeup/internal/ipc"; func f() { _ = ipc.MsgActionResult }`,
+			wantFailure: true,
+		},
+		{
+			name:        "uiclient_forbids_action_result_literal_in_call",
+			mode:        "uiclient-readonly",
+			src:         `package p; import "github.com/web-casa/divemakeup/internal/ipc"; func f(c *ipc.Client) { _ = c.Call(nil, "action."+"result", nil, nil) }`,
+			wantFailure: true,
+		},
+		{
+			name:        "uiclient_forbids_task_create_const",
+			mode:        "uiclient-readonly",
+			src:         `package p; import "github.com/web-casa/divemakeup/internal/ipc"; func f() { _ = ipc.MsgTaskCreate }`,
+			wantFailure: true,
+		},
+		{
 			name:        "uiclient_forbids_unknown_future_msg_const_positive_allowlist",
 			mode:        "uiclient-readonly",
 			src:         `package p; import "github.com/web-casa/divemakeup/internal/ipc"; func f() { _ = ipc.MsgBrandNewFutureWrite }`,

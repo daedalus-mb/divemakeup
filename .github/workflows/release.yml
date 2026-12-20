@@ -9,7 +9,7 @@ on:
       version:
         description: "Release version (strict semver X.Y.Z or X.Y.Z-rc.1)"
         required: true
-        default: "0.7.4"
+        default: "0.7.5"
       require_macos_signing:
         description: "Fail closed if Apple Developer ID signing or notarization is unavailable"
         required: false
@@ -403,11 +403,12 @@ jobs:
           cat >> ../release-notes.md <<'EOF'
           Open-source, clean-room, 100% Go + MyGo Native GPU real-time AI Computer Use Companion & Agent Harness (Apache-2.0).
 
-          ## Highlights in v0.7.4
+          ## Highlights in v0.7.5
 
-          - **Logo-Echoing AI Action Cursor & 270° Guidance Ring**: Unified vector cursor & guidance ring matching the Dive Makeup brand mark across M1 read-only Tutor & Desktop Skills ghost cursors and M1.5 real-time controlled execution visual feedback.
-          - **Zero-Plaintext Typing Badge & Safe Hotkey Chips**: Text entry actions render strictly a localized `Typing` badge (never echoing plaintext or secrets), while shortcut actions show clean keycap chips and state badges (`Pending`, `Not approved`, `You took over`).
-          - **4-Level Motion Intensity (`Follow system` / `Full` / `Subtle` / `Off`)**: Configurable in Control Center → General and instant-applied from Quick Settings across all 8 supported locales (`en`, `zh-CN`, `zh-TW`, `ja`, `de`, `ko`, `es`, `fr`).
+          - **LiveBar Controlled Execution End-to-End**: Launches `dive-runtime` with `-stdin-bootstrap`, routes durable approval continuations via `MsgActionResult`, and adds automatic Vendor Chat/VL fallback so multi-step controlled execution runs reliably from the LiveBar.
+          - **Qwen3.8-Omni-Flash-Realtime Tooling & Honest Visual Ack**: Nested `tools` schema alignment, real `ApplyResultCh` overlay-commit acknowledgements, and anti-hallucination prompts prevent unapplied cue claims.
+          - **Instant Local Model Download Abort**: `LocalLLMManager.CancelDownload` aborts downloads immediately using `downloadGen` generation fencing with chunked progress reporting.
+          - **8-Locale Offline Sandboxes, Pure-Transparent macOS LiveBar & Control Center UX**: All 8 locales ship clean offline sandboxes with zero 25px offset, pure-transparent macOS LiveBar & QuickInput (zero grey vibrancy backdrop), and a clickable Control Center mode pill.
 
           ## Downloads
 

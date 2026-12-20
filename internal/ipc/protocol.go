@@ -147,6 +147,22 @@ type CancelActionResponse struct {
 	NewEpoch  uint64 `json:"new_epoch"`
 }
 
+// ActionResultRequest polls SafetyBroker for the authoritative state of an action proposed by the caller.
+type ActionResultRequest struct {
+	ActionID string `json:"action_id"`
+}
+
+// ActionResultResponse returns the sanitized, broker-authoritative state and outcome of an action.
+// NEVER exposes ChallengeNonce or challenge internals.
+// State is one of "pending", "dispatching", "finished", or "unknown".
+type ActionResultResponse struct {
+	ActionID string         `json:"action_id"`
+	State    string         `json:"state"`
+	Outcome  domain.Outcome `json:"outcome"`
+	Reason   string         `json:"reason,omitempty"`
+	Epoch    uint64         `json:"epoch"`
+}
+
 // DataClearRequest triggers user-confirmed scoped cleanup (shared_memory, permanent_memory,
 // task_notes, session_history, logs) via RoleUI only (ADR-0004 v0.3.2).
 type DataClearRequest struct {
@@ -373,21 +389,41 @@ type LocalLLMStatusPayload struct {
 	ErrorText        string   `json:"error_text,omitempty"`
 }
 
+// ExecTaskStatusPayload reports sanitized progress for a controlled-execution task
+// launched by cmd/dive-launcher on behalf of RoleUI.
+// State is one of "idle", "running", "awaiting_approval", "completed", "paused", "cancelled", or "failed".
+type ExecTaskStatusPayload struct {
+	TaskID          string `json:"task_id,omitempty"`
+	JobID           string `json:"job_id,omitempty"`
+	State           string `json:"state"`
+	StepCount       int    `json:"step_count,omitempty"`
+	MaxSteps        int    `json:"max_steps,omitempty"`
+	Summary         string `json:"summary,omitempty"`
+	ClarifyQuestion string `json:"clarify_question,omitempty"`
+	Detail          string `json:"detail,omitempty"`
+	UpdatedAtUnixMs int64  `json:"updated_at_unix_ms,omitempty"`
+}
+
 // UserIntentRequest is accepted ONLY by cmd/dive-launcher's local control server from RoleUI.
 type UserIntentRequest struct {
-	Action              string `json:"action"` // "status" | "enable_execution" | "disable_execution" | "emergency_stop" | "local_llm_status" | "local_llm_download" | "local_llm_cancel" | "local_llm_start" | "local_llm_stop" | "reveal_app_in_finder"
-	ConsentAcknowledged bool   `json:"consent_acknowledged,omitempty"`
-	ModelID             string `json:"model_id,omitempty"`
-	CustomGGUFPath      string `json:"custom_gguf_path,omitempty"`
-	CustomMMProjPath    string `json:"custom_mmproj_path,omitempty"`
-	Accelerator         string `json:"accelerator,omitempty"`
-	Port                int    `json:"port,omitempty"`
-	ContextSize         int    `json:"context_size,omitempty"`
-	UseMirror           bool   `json:"use_mirror,omitempty"`
+	Action              string   `json:"action"` // "status" | "enable_execution" | "disable_execution" | "emergency_stop" | "local_llm_status" | "local_llm_download" | "local_llm_cancel" | "local_llm_start" | "local_llm_stop" | "reveal_app_in_finder" | "run_exec_task" | "exec_task_status" | "cancel_exec_task"
+	ConsentAcknowledged bool     `json:"consent_acknowledged,omitempty"`
+	ModelID             string   `json:"model_id,omitempty"`
+	CustomGGUFPath      string   `json:"custom_gguf_path,omitempty"`
+	CustomMMProjPath    string   `json:"custom_mmproj_path,omitempty"`
+	Accelerator         string   `json:"accelerator,omitempty"`
+	Port                int      `json:"port,omitempty"`
+	ContextSize         int      `json:"context_size,omitempty"`
+	UseMirror           bool     `json:"use_mirror,omitempty"`
+	Prompt              string   `json:"prompt,omitempty"`
+	ShareMode           string   `json:"share_mode,omitempty"`
+	DisplayIDs          []string `json:"display_ids,omitempty"`
+	MaxSteps            int      `json:"max_steps,omitempty"`
+	JobID               string   `json:"job_id,omitempty"`
 }
 
 // UserIntentResponse reports launcher mode, optional freshly provisioned RoleUI broker ticket,
-// and optional managed local LLM engine status.
+// optional managed local LLM engine status, and optional controlled-execution task status.
 type UserIntentResponse struct {
 	Mode             string                 `json:"mode"` // "tutor" | "controlled_exec"
 	BrokerTicketPath string                 `json:"broker_ticket_path,omitempty"`
@@ -395,6 +431,7 @@ type UserIntentResponse struct {
 	BrokerReady      bool                   `json:"broker_ready"`
 	Detail           string                 `json:"detail,omitempty"`
 	LocalLLM         *LocalLLMStatusPayload `json:"local_llm,omitempty"`
+	ExecTask         *ExecTaskStatusPayload `json:"exec_task,omitempty"`
 }
 
 // CLIBridgeRequest carries one bounded read-only CLI subscription bridge command (v0.7.0).

@@ -10,12 +10,14 @@ import (
 	"image/jpeg"
 	"io"
 	"log/slog"
+	"math"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	customprov "github.com/web-casa/divemakeup/internal/adapters/realtime/custom"
 	doubaoprov "github.com/web-casa/divemakeup/internal/adapters/realtime/doubao"
@@ -132,6 +134,8 @@ type SessionCoreCallbacks struct {
 	OnPTTChanged                   func(active bool, source PTTSource)
 	OnTranscriptDelta              func(epoch uint64, turnID, text string)
 	OnTranscriptDone               func(epoch uint64, turnID, text string)
+	OnUserTranscript               func(epoch uint64, turnID, text string)
+	OnDegradedNotice               func(notice tutor.DegradedNotice)
 	OnShortUtterance               func(transcript string)
 	OnEmptyUtterance               func()
 	OnSandboxVerified              func(res tutor.SandboxResult)
@@ -211,7 +215,10 @@ type SessionCore struct {
 	activePolicy    *config.SessionPolicy
 	activeSandboxID string
 	prevTargetRect  domain.Rect
+	prevTargetWin   domain.WindowIdentity
 	liveDisplays    []tutor.OverlayGeometry
+	warnThrottleMu  sync.Mutex
+	warnLastLogged  map[string]time.Time
 	sessionSeq      atomic.Uint64
 	consentRev      atomic.Uint64
 	replayVisible   atomic.Bool
@@ -267,7 +274,9 @@ func DefaultProviderBuilder(policy config.SessionPolicy, secrets config.SecretRe
 	langDirective := TutorLanguageDirective(policy.ResponseLanguage())
 	switch policy.Provider() {
 	case config.ProviderMock:
-		return mockprov.NewProvider(mockprov.Options{}), nil
+		return mockprov.NewProvider(mockprov.Options{
+			Language: policy.ResponseLanguage(),
+		}), nil
 	case config.ProviderQwen:
 		if secrets == nil {
 			return nil, config.ErrSecretStoreUnsupported
@@ -1129,6 +1138,7 @@ func (c *SessionCore) commitPlatformBundleInternal(
 			c.activeEngine = nil
 			c.activePolicy = nil
 			c.prevTargetRect = domain.Rect{}
+			c.prevTargetWin = domain.WindowIdentity{}
 			stopGen = c.sharingStateGen.Add(1)
 		}
 	} else if c.activePolicy != nil && c.activeSandboxID != "" && clean.Provider.Active != config.ProviderMock {
@@ -1137,6 +1147,7 @@ func (c *SessionCore) commitPlatformBundleInternal(
 		c.activePolicy = nil
 		c.activeSandboxID = ""
 		c.prevTargetRect = domain.Rect{}
+		c.prevTargetWin = domain.WindowIdentity{}
 		stopGen = c.sharingStateGen.Add(1)
 	}
 	gate := c.echoGate
@@ -2168,12 +2179,13 @@ func (c *SessionCore) StartSandboxSession(ctx context.Context, sandboxID string)
 	c.overlays.ClearAll(ep)
 	sid := fmt.Sprintf("sandbox-%s-%d", spec.ID, seq)
 	pol, err := config.BuildSessionPolicy(config.SessionPolicyInput{
-		Config:          cfg,
-		SessionID:       sid,
-		Epoch:           ep,
-		PinnedDisplayID: spec.DisplayID,
-		MicAllowed:      false,
-		CreatedAt:       c.nowFn(),
+		Config:           cfg,
+		SessionID:        sid,
+		Epoch:            ep,
+		PinnedDisplayID:  spec.DisplayID,
+		MicAllowed:       false,
+		ResponseLanguage: string(c.EffectiveLanguage()),
+		CreatedAt:        c.nowFn(),
 	})
 	if err != nil {
 		return err
@@ -2215,6 +2227,7 @@ func (c *SessionCore) StartSandboxSession(ctx context.Context, sandboxID string)
 	c.activePolicy = &pol
 	c.activeSandboxID = spec.ID
 	c.prevTargetRect = domain.Rect{}
+	c.prevTargetWin = domain.WindowIdentity{}
 	c.echoGate.Reset(ep)
 	c.resetHandsFreeBuffers(ep)
 	sbGen := c.sharingStateGen.Add(1)
@@ -2535,6 +2548,7 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 	c.activePolicy = &pol
 	c.activeSandboxID = ""
 	c.prevTargetRect = domain.Rect{}
+	c.prevTargetWin = domain.WindowIdentity{}
 	c.privacyPaused.Store(false)
 	c.lastActivityNano.Store(c.nowFn().UnixNano())
 	gateCfg := media.DefaultEchoGateConfig()
@@ -2671,6 +2685,7 @@ func (c *SessionCore) uninstallAbortedStartupEngine(eng *tutor.TutorEngine, sess
 		c.activePolicy = nil
 		c.activeSandboxID = ""
 		c.prevTargetRect = domain.Rect{}
+		c.prevTargetWin = domain.WindowIdentity{}
 		stopGen = c.sharingStateGen.Add(1)
 	}
 	c.opMu.Unlock()
@@ -3024,16 +3039,61 @@ func (c *SessionCore) capturePhysicalForTurn(ctx context.Context, pol config.Ses
 		c.emitIssue(control.NewIssue(control.IssueExclusionDegraded))
 	}
 	snap := out.Snapshot
-	if snap.ActiveWindow.Bounds.Valid() {
+	if c.overlays != nil {
 		c.opMu.Lock()
-		prev := c.prevTargetRect
-		c.prevTargetRect = snap.ActiveWindow.Bounds
+		prevRect := c.prevTargetRect
+		prevWin := c.prevTargetWin
 		c.opMu.Unlock()
-		if prev.Valid() && c.overlays != nil {
-			if c.overlays.NotifyTargetWindowMoved(prev, snap.ActiveWindow.Bounds) {
+
+		curWin := snap.ActiveWindow
+		curWinID := strings.TrimSpace(curWin.WindowID)
+		prevWinID := strings.TrimSpace(prevWin.WindowID)
+		curAppID := strings.TrimSpace(curWin.AppID)
+		prevAppID := strings.TrimSpace(prevWin.AppID)
+
+		curVerified := !curWin.IsSecureInput && !curWin.SensitiveApp && curWin.Bounds.Valid() &&
+			(curWinID != "" || curAppID != "")
+		prevVerified := !prevWin.IsSecureInput && !prevWin.SensitiveApp && prevWin.Bounds.Valid() &&
+			(prevWinID != "" || prevAppID != "")
+
+		sameIdentity := false
+		if prevVerified && curVerified &&
+			prevWin.PID == curWin.PID &&
+			prevWin.ProcessStartUnixNano == curWin.ProcessStartUnixNano &&
+			prevAppID == curAppID {
+			if curWinID != "" || prevWinID != "" {
+				sameIdentity = curWinID != "" && prevWinID != "" && curWinID == prevWinID
+			} else {
+				sameBounds := math.Abs(curWin.Bounds.X-prevWin.Bounds.X) <= targetMoveClearThresholdDIP &&
+					math.Abs(curWin.Bounds.Y-prevWin.Bounds.Y) <= targetMoveClearThresholdDIP &&
+					math.Abs(curWin.Bounds.Width-prevWin.Bounds.Width) <= targetMoveClearThresholdDIP &&
+					math.Abs(curWin.Bounds.Height-prevWin.Bounds.Height) <= targetMoveClearThresholdDIP
+				sameIdentity = curAppID != "" && prevAppID != "" && sameBounds
+			}
+		}
+
+		if prevVerified && (!curVerified || !sameIdentity) {
+			// Underlying non-Dive target window changed identity, lost valid bounds (e.g. minimized/offscreen),
+			// or became unverified/sensitive: fail closed by advancing TargetRevision and clearing active annotations.
+			_, curTargetRev := c.overlays.CurrentRevisions()
+			nextRev := max(curTargetRev+1, snap.TargetRevision)
+			c.overlays.SetTargetRevision(nextRev)
+			dispRev, targetRev = c.overlays.CurrentRevisions()
+		} else if curWin.Bounds.Valid() && prevRect.Valid() && (!prevVerified || sameIdentity) {
+			if c.overlays.NotifyTargetWindowMoved(prevRect, curWin.Bounds) {
 				dispRev, targetRev = c.overlays.CurrentRevisions()
 			}
 		}
+
+		c.opMu.Lock()
+		if !curVerified {
+			c.prevTargetWin = domain.WindowIdentity{}
+			c.prevTargetRect = domain.Rect{}
+		} else {
+			c.prevTargetWin = curWin
+			c.prevTargetRect = curWin.Bounds
+		}
+		c.opMu.Unlock()
 	}
 	if snap.DisplayRevision < dispRev {
 		snap.DisplayRevision = dispRev
@@ -4197,6 +4257,7 @@ func (c *SessionCore) StopSession(source control.StopSource, detail string) cont
 	c.activePolicy = nil
 	c.activeSandboxID = ""
 	c.prevTargetRect = domain.Rect{}
+	c.prevTargetWin = domain.WindowIdentity{}
 	stopGen := c.sharingStateGen.Add(1)
 	c.opMu.Unlock()
 	if startCancel != nil {
@@ -4358,6 +4419,9 @@ func (c *SessionCore) buildEngineCallbacks(sandboxID, sessionID string) tutor.Ca
 					c.InterruptReply(control.StopSourceNewPTT, "turn_judge_overlap_interrupt")
 				}
 			}
+			if c.cb.OnUserTranscript != nil && strings.TrimSpace(text) != "" {
+				c.cb.OnUserTranscript(ep, turnID, strings.TrimSpace(text))
+			}
 		},
 		OnTurnComplete: func(ep uint64, turnID string) {
 			if !isCurrentSession() {
@@ -4374,13 +4438,8 @@ func (c *SessionCore) buildEngineCallbacks(sandboxID, sessionID string) tutor.Ca
 				led.Record(pol.SessionID(), ep, tutor.LedgerTurnCompleted, "", "ok", 0, 1)
 			}
 			if sandboxID != "" {
-				var inset domain.Point
-				if spec, ok := tutor.SandboxByID(sandboxID); ok {
-					if geom, ok := c.overlays.DisplayOverlayGeometry(spec.DisplayID); ok {
-						inset = geom.OverlayInset
-					}
-				}
-				c.VerifySandbox(sandboxID, inset)
+				// Sandbox previews render inside a standalone canvas with zero OS menu-bar inset.
+				c.VerifySandbox(sandboxID, domain.Point{})
 			}
 		},
 		OnCutInputs: func(mode control.StopMode, _ control.SessionPhase) {
@@ -4401,6 +4460,20 @@ func (c *SessionCore) buildEngineCallbacks(sandboxID, sessionID string) tutor.Ca
 				}
 			}
 		},
+		OnDegradedNotice: func(notice tutor.DegradedNotice) {
+			if !isCurrentSession() {
+				return
+			}
+			safeCode := sanitizeDiagDetail(notice.Code)
+			safeDetail := sanitizeDiagDetail(notice.Detail)
+			c.logThrottledWarn("degraded:"+safeCode, 5*time.Second, "tutor annotation degraded",
+				"code", safeCode,
+				"detail", safeDetail,
+			)
+			if c.cb.OnDegradedNotice != nil {
+				c.cb.OnDegradedNotice(notice)
+			}
+		},
 		OnWarning: func(code, detail string) {
 			if !isCurrentSession() {
 				return
@@ -4418,6 +4491,11 @@ func (c *SessionCore) buildEngineCallbacks(sandboxID, sessionID string) tutor.Ca
 				if c.cb.OnEmptyUtterance != nil {
 					c.cb.OnEmptyUtterance()
 				}
+			default:
+				safeCode := sanitizeDiagDetail(code)
+				c.logThrottledWarn("warning:"+safeCode, 5*time.Second, "tutor provider warning",
+					"code", safeCode,
+				)
 			}
 		},
 		OnError: func(err error) {
@@ -4540,4 +4618,73 @@ func (c *SessionCore) SuspendSharingForReplay(reason string) bool {
 	stillLive := c.activePolicy != nil && c.activeSandboxID == "" && c.activePolicy.ScreenSharingAllowed()
 	c.opMu.Unlock()
 	return !stillLive
+}
+
+// IsStandaloneSTTSession reports whether the active session uses a Custom provider with standalone STT
+// (where EventUserTranscript fires once with a complete final transcript rather than streaming partials).
+func (c *SessionCore) IsStandaloneSTTSession() bool {
+	if c == nil {
+		return false
+	}
+	c.opMu.Lock()
+	pol := c.activePolicy
+	c.opMu.Unlock()
+	return pol != nil && pol.Provider() == config.ProviderCustom && pol.Speech().CanTranscribeAudio()
+}
+
+const (
+	maxSanitizedDiagRunes = 160
+	maxWarnThrottleKeys   = 64
+)
+
+func sanitizeDiagDetail(detail string) string {
+	trimmed := strings.TrimSpace(detail)
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(min(len(trimmed), maxSanitizedDiagRunes))
+	runes := 0
+	lastSpace := false
+	for _, r := range trimmed {
+		if r == '\r' || r == '\n' || r == '\t' || unicode.IsControl(r) || unicode.IsSpace(r) {
+			if !lastSpace && runes > 0 {
+				b.WriteByte(' ')
+				runes++
+				lastSpace = true
+			}
+		} else {
+			b.WriteRune(r)
+			runes++
+			lastSpace = false
+		}
+		if runes >= maxSanitizedDiagRunes {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func (c *SessionCore) logThrottledWarn(key string, minInterval time.Duration, msg string, args ...any) {
+	if c == nil || c.logger == nil {
+		return
+	}
+	now := time.Now()
+	if c.nowFn != nil {
+		now = c.nowFn()
+	}
+	c.warnThrottleMu.Lock()
+	if c.warnLastLogged == nil {
+		c.warnLastLogged = make(map[string]time.Time)
+	}
+	if last, ok := c.warnLastLogged[key]; ok && minInterval > 0 && now.Sub(last) < minInterval {
+		c.warnThrottleMu.Unlock()
+		return
+	}
+	if len(c.warnLastLogged) >= maxWarnThrottleKeys {
+		clear(c.warnLastLogged)
+	}
+	c.warnLastLogged[key] = now
+	c.warnThrottleMu.Unlock()
+	c.logger.Warn(msg, args...)
 }

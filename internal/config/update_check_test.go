@@ -237,7 +237,7 @@ func TestCheckLatestReleaseHTMLFallbackGetsFreshTimeoutBudget(t *testing.T) {
 				return nil, err
 			}
 			h := make(http.Header)
-			h.Set("Location", "https://github.com/web-casa/divemakeup/releases/tag/v0.7.4")
+			h.Set("Location", "https://github.com/web-casa/divemakeup/releases/tag/v0.7.5")
 			return &http.Response{
 				StatusCode: http.StatusFound,
 				Header:     h,
@@ -249,7 +249,7 @@ func TestCheckLatestReleaseHTMLFallbackGetsFreshTimeoutBudget(t *testing.T) {
 	})
 
 	res := CheckLatestReleaseWithTransport(context.Background(), "0.7.3", true, OfficialReleaseAPIURL, rtSlowAPI)
-	if !res.Checked || !res.UpdateAvail || res.LatestVersion != "0.7.4" || res.Error != "" {
+	if !res.Checked || !res.UpdateAvail || res.LatestVersion != "0.7.5" || res.Error != "" {
 		t.Fatalf("expected fallback to succeed with fresh 3s timeout budget after slow API 403, got %+v", res)
 	}
 	if fallbackRemaining < 2*time.Second {

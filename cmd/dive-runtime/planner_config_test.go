@@ -7,17 +7,23 @@ import (
 	"image"
 	"image/jpeg"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/decision"
+	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/engine/classic"
+	"github.com/web-casa/divemakeup/internal/ipc"
 )
 
 func TestResolveClassicPlannerFromPersistedL3PlannerConfig(t *testing.T) {
@@ -492,5 +498,287 @@ func TestResolveClassicPlannerCLIBridgeModel(t *testing.T) {
 	defer config.ZeroBytes(res.APIKey)
 	if res.Source != "config.planner" || res.CLIBridge != "" || res.Model != "deepseek-v4-pro" {
 		t.Fatalf("CLI->cloud switch should route to cloud planner, got %+v", res)
+	}
+}
+
+func TestV075VendorFallbackResolutionAndImageConsent(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	store, _ := config.NewStore(cfgPath)
+
+	// 1. Qwen CN & Intl use DashScope OpenAI-compat and SecretKeyQwenAPIKey (never SecretKeyPlannerAPIKey).
+	for _, tc := range []struct {
+		region config.QwenRegion
+		wantEP string
+	}{
+		{config.QwenRegionCN, "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"},
+		{config.QwenRegionIntl, "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions"},
+	} {
+		cfg := config.DefaultConfig()
+		cfg.Planner.Enabled = false
+		cfg.Provider.Active = config.ProviderQwen
+		cfg.Provider.QwenRegion = tc.region
+		if err := store.Save(cfg); err != nil {
+			t.Fatalf("save qwen %s: %v", tc.region, err)
+		}
+		sec := config.NewMemorySecretStore()
+		_ = sec.Set(config.SecretKeyPlannerAPIKey, []byte("sk-wrong-planner-key"))
+		_ = sec.Set(config.SecretKeyQwenAPIKey, []byte("sk-qwen-real"))
+		res, _, err := resolveClassicPlannerSettings(classicPlannerResolveOpts{ConfigPath: cfgPath, Secrets: sec})
+		if err != nil {
+			t.Fatalf("qwen %s resolve failed: %v", tc.region, err)
+		}
+		if res.Source != "vendor_fallback" || res.Endpoint != tc.wantEP || res.Model != "qwen3.5-plus" || string(res.APIKey) != "sk-qwen-real" {
+			t.Fatalf("unexpected qwen %s fallback: source=%q ep=%q model=%q key=%q", tc.region, res.Source, res.Endpoint, res.Model, string(res.APIKey))
+		}
+		config.ZeroBytes(res.APIKey)
+	}
+
+	// Qwen US has no verified host in PlatformBailian.OfficialHosts -> fail closed.
+	cfgUS := config.DefaultConfig()
+	cfgUS.Planner.Enabled = false
+	cfgUS.Provider.Active = config.ProviderQwen
+	cfgUS.Provider.QwenRegion = config.QwenRegionUS
+	cfgUS.Provider.QwenModel = "qwen3.5-omni-flash-realtime"
+	if err := store.Save(cfgUS); err != nil {
+		t.Fatalf("save qwen us: %v", err)
+	}
+	if _, _, err := resolveClassicPlannerSettings(classicPlannerResolveOpts{ConfigPath: cfgPath, Secrets: config.NewMemorySecretStore()}); err == nil {
+		t.Fatal("expected QwenRegionUS vendor fallback to fail closed")
+	}
+
+	// 2. OpenAI & Gemini vendor fallback + planner key isolation.
+	for _, tc := range []struct {
+		provider  config.ProviderID
+		slot      config.SecretKey
+		wantEP    string
+		wantModel string
+	}{
+		{config.ProviderOpenAI, config.SecretKeyOpenAIAPIKey, "https://api.openai.com/v1/chat/completions", "gpt-4o"},
+		{config.ProviderGemini, config.SecretKeyGeminiAPIKey, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-2.5-flash"},
+	} {
+		cfg := config.DefaultConfig()
+		cfg.Planner.Enabled = false
+		cfg.Provider.Active = tc.provider
+		if err := store.Save(cfg); err != nil {
+			t.Fatalf("save %s: %v", tc.provider, err)
+		}
+		// Only SecretKeyPlannerAPIKey present -> MUST NOT be sent to vendor fallback origin!
+		secOnlyPlanner := config.NewMemorySecretStore()
+		_ = secOnlyPlanner.Set(config.SecretKeyPlannerAPIKey, []byte("sk-planner-only"))
+		if _, _, err := resolveClassicPlannerSettings(classicPlannerResolveOpts{ConfigPath: cfgPath, Secrets: secOnlyPlanner}); err == nil {
+			t.Fatalf("%s vendor fallback must NOT leak SecretKeyPlannerAPIKey", tc.provider)
+		}
+		sec := config.NewMemorySecretStore()
+		_ = sec.Set(tc.slot, []byte("sk-vendor-ok"))
+		res, _, err := resolveClassicPlannerSettings(classicPlannerResolveOpts{ConfigPath: cfgPath, Secrets: sec})
+		if err != nil {
+			t.Fatalf("%s vendor fallback failed: %v", tc.provider, err)
+		}
+		if res.Source != "vendor_fallback" || res.Endpoint != tc.wantEP || res.Model != tc.wantModel || string(res.APIKey) != "sk-vendor-ok" {
+			t.Fatalf("unexpected %s fallback: %+v", tc.provider, res)
+		}
+		config.ZeroBytes(res.APIKey)
+	}
+
+	// 3. Doubao fails closed cleanly without reusing Doubao Voice key on Ark.
+	cfgDoubao := config.DefaultConfig()
+	cfgDoubao.Planner.Enabled = false
+	cfgDoubao.Provider.Active = config.ProviderDoubao
+	if err := store.Save(cfgDoubao); err != nil {
+		t.Fatalf("save doubao: %v", err)
+	}
+	secDoubao := config.NewMemorySecretStore()
+	_ = secDoubao.Set(config.SecretKeyDoubaoAPIKey, []byte("sk-doubao-voice"))
+	if _, _, err := resolveClassicPlannerSettings(classicPlannerResolveOpts{ConfigPath: cfgPath, Secrets: secDoubao}); err == nil {
+		t.Fatal("expected Doubao vendor fallback to fail closed")
+	}
+
+	// 4. Unknown provider "local" fails validation; real ProviderCustom + loopback uses ResolveLocalTokenForURL and ignores cloud keys.
+	localCfgPath := filepath.Join(dir, "local_config.json")
+	rawLocal := []byte(`{"provider":{"active":"local"},"planner":{"enabled":false},"local_llm":{"runtime_mode":"ollama","ollama_base_url":"http://127.0.0.1:11434/v1","ollama_model":"qwen2.5vl:7b"}}`)
+	if err := os.WriteFile(localCfgPath, rawLocal, 0o600); err != nil {
+		t.Fatalf("write local config: %v", err)
+	}
+	if _, _, err := resolveClassicPlannerSettings(classicPlannerResolveOpts{ConfigPath: localCfgPath, Secrets: config.NewMemorySecretStore()}); err == nil {
+		t.Fatal("expected unknown provider \"local\" to fail config validation")
+	}
+	customLoopCfg := config.DefaultConfig()
+	customLoopCfg.Planner.Enabled = false
+	customLoopCfg.Provider.Active = config.ProviderCustom
+	customLoopCfg.Provider.CustomProtocol = config.CustomProtocolOpenAI
+	customLoopCfg.Provider.CustomBaseURL = "http://127.0.0.1:11434/v1"
+	customLoopCfg.Provider.CustomModel = "qwen2.5vl:7b"
+	if err := store.Save(customLoopCfg); err != nil {
+		t.Fatalf("save custom loopback config: %v", err)
+	}
+	loopSec := config.NewMemorySecretStore()
+	_ = loopSec.Set(config.SecretKeyCustomAPIKey, []byte("sk-cloud-must-not-leak"))
+	loopResParsed, _, err := resolveClassicPlannerSettings(classicPlannerResolveOpts{ConfigPath: cfgPath, Secrets: loopSec})
+	if err != nil {
+		t.Fatalf("ProviderCustom loopback resolution failed: %v", err)
+	}
+	if loopResParsed.Source != "config.provider.custom" || len(loopResParsed.APIKey) != 0 || loopResParsed.Endpoint != "http://127.0.0.1:11434/v1/chat/completions" {
+		t.Fatalf("unexpected custom loopback resolution: source=%q ep=%q keyLen=%d", loopResParsed.Source, loopResParsed.Endpoint, len(loopResParsed.APIKey))
+	}
+
+	// 5. shouldSendPlannerImages policy for vendor_fallback (SendImage opt-in + capability-scoped :screen consent).
+	imgCfg := config.DefaultConfig()
+	imgCfg.Provider.Active = config.ProviderOpenAI
+	cloudRes := resolvedClassicPlanner{Source: "vendor_fallback", Endpoint: "https://api.openai.com/v1/chat/completions"}
+	loopRes := resolvedClassicPlanner{Source: "vendor_fallback", Endpoint: "http://127.0.0.1:11434/v1/chat/completions"}
+
+	if shouldSendPlannerImages(imgCfg, cloudRes, "vlm_only") {
+		t.Fatal("vendor_fallback cloud MUST NOT upload images when SendImage=false")
+	}
+	if shouldSendPlannerImages(imgCfg, loopRes, "vlm_only") {
+		t.Fatal("vendor_fallback loopback MUST NOT bypass SendImage=false")
+	}
+	imgCfg.Planner.SendImage = true
+	if shouldSendPlannerImages(imgCfg, cloudRes, "vlm_only") {
+		t.Fatal("vendor_fallback cloud MUST NOT upload images without capability-scoped consent")
+	}
+	if !shouldSendPlannerImages(imgCfg, loopRes, "vlm_only") {
+		t.Fatal("vendor_fallback loopback should allow images when SendImage=true and grounding != ax_only")
+	}
+	if shouldSendPlannerImages(imgCfg, loopRes, string(config.GroundingModeAXOnly)) {
+		t.Fatal("ax_only MUST block vendor_fallback images even on loopback")
+	}
+	// Legacy unscoped provider IDs must NEVER authorize screenshot uploads.
+	imgCfg.Privacy.GrantAIProviderConsent("openai")
+	if shouldSendPlannerImages(imgCfg, cloudRes, "vlm_only") {
+		t.Fatal("legacy unscoped \"openai\" consent MUST NOT authorize vendor_fallback screenshot uploads")
+	}
+	imgCfg.Privacy.GrantAIProviderConsent("openai:screen")
+	if !shouldSendPlannerImages(imgCfg, cloudRes, "vlm_only") {
+		t.Fatal("SendImage=true with \"openai:screen\" on openai vendor fallback MUST return true")
+	}
+	if shouldSendPlannerImages(imgCfg, cloudRes, string(config.GroundingModeAXOnly)) {
+		t.Fatal("ax_only MUST block vendor_fallback cloud images even with :screen consent")
+	}
+
+	// Qwen capability-scoped screen consent cases.
+	qwenCfg := config.DefaultConfig()
+	qwenCfg.Provider.Active = config.ProviderQwen
+	qwenRes := resolvedClassicPlanner{Source: "vendor_fallback", Endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"}
+	qwenCfg.Planner.SendImage = false
+	qwenCfg.Privacy.GrantAIProviderConsent("qwen:screen")
+	if shouldSendPlannerImages(qwenCfg, qwenRes, "vlm_only") {
+		t.Fatal("SendImage=false with qwen:screen MUST return false")
+	}
+	qwenLegacyCfg := config.DefaultConfig()
+	qwenLegacyCfg.Provider.Active = config.ProviderQwen
+	qwenLegacyCfg.Planner.SendImage = true
+	qwenLegacyCfg.Privacy.GrantAIProviderConsent("qwen")
+	if shouldSendPlannerImages(qwenLegacyCfg, qwenRes, "vlm_only") {
+		t.Fatal("SendImage=true with legacy unscoped \"qwen\" MUST return false")
+	}
+	qwenCfg.Planner.SendImage = true
+	if !shouldSendPlannerImages(qwenCfg, qwenRes, "vlm_only") {
+		t.Fatal("SendImage=true with \"qwen:screen\" MUST return true")
+	}
+}
+
+func TestV075StdinBootstrapExcludePIDsProgressAndWaitApproval(t *testing.T) {
+	// 1. readStdinBootstrap strict validation.
+	boot, err := readStdinBootstrap(strings.NewReader(`{"ticket_path":"/tmp/rt.ticket","prompt":"Open Notes"}`))
+	if err != nil || boot.TicketPath != "/tmp/rt.ticket" || boot.Prompt != "Open Notes" {
+		t.Fatalf("readStdinBootstrap valid failed: %+v err=%v", boot, err)
+	}
+	for _, bad := range []string{
+		`{}`,
+		`{"ticket_path":"/tmp/rt.ticket"}`,
+		`{"ticket_path":"/tmp/rt.ticket","prompt":"x","extra":1}`,
+		`{"ticket_path":"/tmp/rt.ticket","prompt":"` + strings.Repeat("a", maxStdinBootstrapBytes) + `"}`,
+	} {
+		if _, err := readStdinBootstrap(strings.NewReader(bad)); err == nil {
+			t.Fatalf("expected invalid stdin bootstrap rejected: %q", bad[:min(len(bad), 40)])
+		}
+	}
+
+	// 2. parseExcludePIDs merges and deduplicates.
+	pids, err := parseExcludePIDs(100, "200, 100, 300")
+	if err != nil || len(pids) != 3 || pids[0] != 100 || pids[1] != 200 || pids[2] != 300 {
+		t.Fatalf("parseExcludePIDs unexpected: %v err=%v", pids, err)
+	}
+	if _, err := parseExcludePIDs(0, "abc"); err == nil {
+		t.Fatal("expected non-integer exclude PID rejected")
+	}
+
+	// 3. emitProgressLine writes bounded sanitized JSON prefixed with DIVE_PROGRESS:
+	var buf bytes.Buffer
+	var mu sync.Mutex
+	emitProgressLine(&buf, &mu, "awaiting_approval", 2, "Bearer sk-secret1234567890\nline2")
+	emitProgressLine(&buf, &mu, "unknown_stage", 3, "ignored")
+	out := buf.String()
+	if !strings.HasPrefix(out, progressLinePrefix) || strings.Contains(out, "sk-secret1234567890") || strings.Contains(out, "unknown_stage") {
+		t.Fatalf("unexpected progress output: %q", out)
+	}
+
+	// 4. waitApprovalActionResult: pending -> dispatching -> finished, plus epoch bump & unknown aborts.
+	dir, err := os.MkdirTemp("", "dv-rt-wa-")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	peer := ipc.PeerIdentity{PID: os.Getpid(), BinaryPath: "/test/rt"}
+	auth := ipc.NewAuthenticator(30 * time.Second)
+	sec, err := auth.RegisterPrincipal("rt-wa", domain.RoleRuntime, peer)
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	var pollCount atomic.Int32
+	var mode atomic.Int32 // 0=normal pending->dispatching->finished, 1=epoch bump, 2=unknown
+	sock := filepath.Join(dir, "w.sock")
+	srv, err := ipc.NewServer(ipc.ServerConfig{
+		SocketPath:    sock,
+		Authenticator: auth,
+		PeerInspector: func(_ net.Conn) (ipc.PeerIdentity, error) { return peer, nil },
+		Handler: func(_ context.Context, _ ipc.VerifiedPrincipal, msgType string, _ []byte) (any, error) {
+			if msgType != ipc.MsgActionResult {
+				return nil, ipc.ErrForbiddenRole
+			}
+			switch mode.Load() {
+			case 1:
+				return ipc.ActionResultResponse{ActionID: "a1", State: "pending", Epoch: 2}, nil
+			case 2:
+				return ipc.ActionResultResponse{ActionID: "a1", State: "unknown", Epoch: 1}, nil
+			default:
+				n := pollCount.Add(1)
+				if n == 1 {
+					return ipc.ActionResultResponse{ActionID: "a1", State: "pending", Epoch: 1}, nil
+				}
+				if n == 2 {
+					return ipc.ActionResultResponse{ActionID: "a1", State: "dispatching", Epoch: 1}, nil
+				}
+				return ipc.ActionResultResponse{ActionID: "a1", State: "finished", Outcome: domain.OutcomeVerified, Epoch: 1}, nil
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cli, err := ipc.Dial(ctx, sock, "rt-wa", sec)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer func() { _ = cli.Close() }()
+
+	got, err := waitApprovalActionResult(ctx, cli, "a1", 1, 5*time.Second)
+	if err != nil || got.Outcome != domain.OutcomeVerified || got.Epoch != 1 {
+		t.Fatalf("waitApprovalActionResult normal failed: got=%+v err=%v", got, err)
+	}
+	mode.Store(1)
+	if _, err := waitApprovalActionResult(ctx, cli, "a1", 1, 2*time.Second); err == nil || !strings.Contains(err.Error(), "epoch changed") {
+		t.Fatalf("expected epoch bump abort, got %v", err)
+	}
+	mode.Store(2)
+	if _, err := waitApprovalActionResult(ctx, cli, "a1", 1, 2*time.Second); err == nil || !strings.Contains(err.Error(), "unknown") {
+		t.Fatalf("expected unknown state abort, got %v", err)
 	}
 }

@@ -24,7 +24,7 @@
 <p>
   <a href="#buscas-una-alternativa-open-source-a-skydive">Alternativa a Skydive</a> ·
   <a href="#capturas-del-producto">Capturas</a> ·
-  <a href="#novedades-en-v074">Novedades v0.7.4</a> ·
+  <a href="#novedades-en-v075">Novedades v0.7.5</a> ·
   <a href="https://dive.makeup/es/skills">Catálogo de Skills</a> ·
   <a href="#descargas-y-plataformas-compatibles">Descargas</a> ·
   <a href="#inicio-rápido">Inicio rápido</a> ·
@@ -49,7 +49,7 @@
 
 Si te gusta el flujo de anotación de pantalla en vivo y guía por voz impulsado por **OpenAI Skydive**, pero necesitas **soporte para Windows 10/11 y Linux**, **compatibilidad con macOS 14+**, **auditabilidad open-source total** o **traer tus propios modelos (BYOK) y tutoría local de $0**, **Dive Makeup** está construido desde cero exactamente para ese propósito:
 
-| Dimensión | OpenAI Skydive (Propietario) | Dive Makeup v0.7.4 (Alternativa Open-Source) |
+| Dimensión | OpenAI Skydive (Propietario) | Dive Makeup v0.7.5 (Alternativa Open-Source) |
 | :--- | :--- | :--- |
 | **Sistemas soportados** | Solo macOS 26+ en el lanzamiento | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **Licencia y runtime** | Cliente cerrado dentro de ChatGPT | **100 % Clean-Room Apache-2.0** Go puro + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RSS, sin Electron/WebView) |
@@ -62,7 +62,7 @@ Si te gusta el flujo de anotación de pantalla en vivo y guía por voz impulsado
 
 ## Capturas del producto
 
-Todas las capturas siguientes fueron tomadas directamente de Dive Makeup `v0.7.4` ejecutándose de forma nativa en macOS (2× Retina CoreText) y Windows 11 24H2 (Direct3D 11).
+Todas las capturas siguientes fueron tomadas directamente de Dive Makeup `v0.7.5` ejecutándose de forma nativa en macOS (2× Retina CoreText) y Windows 11 24H2 (Direct3D 11).
 
 <table>
   <tr>
@@ -157,7 +157,19 @@ Todas las capturas siguientes fueron tomadas directamente de Dive Makeup `v0.7.4
 
 ---
 
-## Novedades en v0.7.4
+## Novedades en v0.7.5
+
+`v0.7.5` ofrece **ejecución controlada E2E desde LiveBar** (`dive-runtime -stdin-bootstrap` + continuación duradera `MsgActionResult` + fallback Chat/VL de proveedor), **herramientas Qwen3.8-Omni-Flash-Realtime con confirmación real de overlay**, **cancelación instantánea de descargas locales** y **sandboxes offline en 8 idiomas con LiveBar puramente transparente en macOS**:
+
+| Pilar | Mejoras en v0.7.5 |
+| :--- | :--- |
+| **Ejecución Controlada LiveBar E2E** | Inicia `dive-runtime` con `-stdin-bootstrap`, enlaza continuación duradera de aprobación vía `MsgActionResult` y añade fallback automático Chat/VL del proveedor. |
+| **Qwen3.8-Omni-Flash-Realtime y Overlay** | Esquema `tools` anidado, confirmación real `ApplyResultCh` de commit en overlay y prompts anti-alucinación. |
+| **Cancelación Instantánea (`CancelDownload`)** | `LocalLLMManager.CancelDownload` cancela al instante mediante `downloadGen` con progreso fragmentado. |
+| **Sandboxes en 8 Idiomas y UI macOS** | Los 8 idiomas sin desplazamiento de 25px; LiveBar y QuickInput puramente transparentes en macOS (sin fondo gris vibrancy); píldora de modo clicable en el Centro de Control. |
+
+<details>
+<summary><strong>Resumen v0.7.4 (Cursor de Acción IA y Anillo Guía de 270°)</strong></summary>
 
 `v0.7.4` presenta el **Cursor de Acción IA y Anillo Guía de 270° inspirado en el logotipo**, unificando el cursor fantasma de M1 Tutor/Skills y la retroalimentación visual en tiempo real de M1.5 con insignia de escritura sin texto plano y control de movimiento de 4 niveles en 8 idiomas:
 
@@ -166,6 +178,8 @@ Todas las capturas siguientes fueron tomadas directamente de Dive Makeup `v0.7.4
 | **Cursor IA del Logo y Anillo 270°** | Cursor vectorial y anillo guía de 270° unificados para M1 Tutor/Skills y retroalimentación de ejecución en vivo M1.5. |
 | **Sin Texto Plano e Insignias en 8 Idiomas** | Las acciones de escritura muestran únicamente `Escribiendo` (nunca texto plano ni secretos). Estados (`Pendiente`, `No aprobado`, `Control tuyo`) y chips de atajos en 8 idiomas. |
 | **Movimiento en 4 Niveles** | Selector `Sistema` / `Completo` / `Sutil` / `Desactivado` en Centro de Control y Ajustes Rápidos, con filtrado de epoch antiguo, limpieza TTL y borrado `0ms` al detener. |
+
+</details>
 
 <details>
 <summary><strong>Resumen v0.7.3 (Captura nativa Linux M1 y mejoras de razonamiento)</strong></summary>
@@ -297,9 +311,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.4 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.4 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.4 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.5 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.5 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.5 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -347,7 +361,8 @@ Para la verificación automatizada en escritorios reales, consulta **[`qa/README
 | **`v0.7.0`** | Publicado | **Isla Flotante (`260×44` + `368px` IslandSheet) y 8 filas de ajustes rápidos**, Onboarding de 4 pasos y 1+3 IA, registro de 10 plataformas, puentes CLI de solo lectura (`!mas && !msstore`), mascota RMS y movimiento overlay, `dive-approval` en 8 idiomas y **Issues #11 y #12** |
 | **`v0.7.1` – `v0.7.2`** | Publicado | **Isla Flotante y `44×44` MiniOrb verdaderamente transparentes en Windows 11**, **configuración simétrica 2+2**, **bóveda OS Keychain de 10 plataformas** + puertos loopback persistentes, **13 Desktop Skills (8 idiomas UI)**, aprobación `460×280` sincronizada (`MsgApprovalWindowBounds`), `WDA_EXCLUDEFROMCAPTURE` pre-probe, eliminación de deadlock AB-BA, piso UAC/Polkit 8 idiomas, `RedactUserHomePath` sin regex y `LICENSE` `Apache-2.0` estándar |
 | **`v0.7.3`** | Publicado | **Captura nativa Linux M1 de solo lectura (Issue #14, Wayland Portal/PipeWire + X11 `purego`, `CGO_ENABLED=0`; M1.5 Preview/Planificado)**, auto-inicio Mic en reposo, `ProxyFromEnvironment`, endurecimiento Hangul filler, `max_tokens` para razonamiento, tolerancia UTF-8 BOM, Gemini Live `mediaResolution`, fallback GitHub 403/429 y `cloudflare/circl v1.6.3` |
-| **`v0.7.4`** | **Publicado (Actual)** | **Cursor de Acción IA y Anillo Guía de 270°** (cursor fantasma M1 + feedback en vivo M1.5), insignia `Escribiendo` sin texto plano, movimiento en 4 niveles e insignias en 8 idiomas |
+| **`v0.7.4`** | Publicado | **Cursor de Acción IA y Anillo Guía de 270°** (cursor fantasma M1 + feedback en vivo M1.5), insignia `Escribiendo` sin texto plano, movimiento en 4 niveles e insignias en 8 idiomas |
+| **`v0.7.5`** | **Publicado (Actual)** | **Ejecución Controlada LiveBar E2E** (`dive-runtime -stdin-bootstrap` + continuación `MsgActionResult` + fallback Chat/VL), **Qwen3.8-Omni-Flash-Realtime** (`tools` anidado + `ApplyResultCh` + anti-alucinación), `LocalLLMManager.CancelDownload`, sandboxes offline en 8 idiomas (sin offset 25px), LiveBar/QuickInput transparentes en macOS y píldora de modo clicable |
 | **`v0.8` – `v0.9`** | Planificado | Memoria cifrada de contexto por tarea, **`Dive Runtime`** SDK headless en Go para agentes y **`Dive Benchmark`** suite pública reproducible |
 | **`v1.0`** | Planificado | Certificación multiplataforma estable, auditoría externa de seguridad y distribución completa en tiendas y gestores de paquetes |
 
@@ -361,7 +376,7 @@ Dive Makeup es una implementación **100 % Clean-Room Apache-2.0** sin código n
 - [Política de privacidad (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [Centro de soporte (`dive.makeup/support`)](https://dive.makeup/support)
 - [Especificación de diseño Glacier Ceramic &amp; Liquid Glass](docs/DESIGN.md)
-- [Hoja de ruta del producto (`v0.7.4` – `v1.0`)](docs/ROADMAP.md)
+- [Hoja de ruta del producto (`v0.7.5` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: Línea base de arquitectura](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: Límites de solo lectura M1](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: Ejecución controlada M1.5 y SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

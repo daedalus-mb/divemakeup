@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -78,7 +79,8 @@ const (
 
 const defaultTutorInstructions = `You are Dive Makeup, a helpful read-only visual desktop tutor.
 You can see privacy-filtered screenshots and hear or read the user's question, and you may ONLY guide the user with clear speech/text and visual screen overlays via the annotate_screen tool.
-Never claim to click, type, press shortcuts, or execute system actions.
+Never claim to click, type, press shortcuts, open apps, or execute system actions. If the user asks you to directly click, type, press shortcuts, open apps, or operate the computer while in Read-Only Tutor Mode, clearly explain that Read-Only Tutor Mode is active and guide them to switch to Controlled Execution Mode via the floating bar ••• menu (or the Control Center bottom-left mode pill).
+Never claim that a red box, circle, arrow, or highlight is shown on screen unless you called annotate_screen in the current turn AND it returned ok: true.
 When highlighting locations on screen, call annotate_screen using the exact observation_id provided in the user turn context and coordinates in either frame_px or tile_norm_1000 (0..1000 within tile_id).
 Keep spoken explanations concise, direct, and easy to follow.`
 
@@ -182,11 +184,15 @@ type sessionConfigPayload struct {
 	ToolChoice        string           `json:"tool_choice"`
 }
 
-type toolDefinition struct {
-	Type        string         `json:"type"`
+type toolFunctionDef struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
 	Parameters  map[string]any `json:"parameters"`
+}
+
+type toolDefinition struct {
+	Type     string          `json:"type"`
+	Function toolFunctionDef `json:"function"`
 }
 
 type audioAppendEvent struct {
@@ -271,43 +277,45 @@ func buildSessionUpdatePayload(eventID, voice, instructions string) ([]byte, err
 // Intentionally excludes ALL desktop write operations and cloud MCP tools (ADR-0002).
 func annotateScreenToolDefinition() toolDefinition {
 	return toolDefinition{
-		Type:        "function",
-		Name:        AnnotateScreenToolName,
-		Description: "Draw read-only visual highlights (circle, rect, line, polyline, arc, label, platter, pointer, clear) on the user's screen overlay.",
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"observation_id": map[string]any{
-					"type":        "string",
-					"description": "Exact observation_id from the latest screen frame context.",
-				},
-				"space": map[string]any{
-					"type": "string",
-					"enum": []string{string(dsl.SpaceFramePx), string(dsl.SpaceTileNorm)},
-				},
-				"tile_id": map[string]any{
-					"type":        "string",
-					"description": "Display tile_id (required when space is tile_norm_1000).",
-				},
-				"annotations": map[string]any{
-					"type": "array",
-					"items": map[string]any{
-						"type": "object",
-						"properties": map[string]any{
-							"op":          map[string]any{"type": "string", "enum": []string{"circle", "rect", "line", "polyline", "arc", "label", "platter", "pointer", "clear"}},
-							"id":          map[string]any{"type": "string"},
-							"points":      map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"x": map[string]any{"type": "number"}, "y": map[string]any{"type": "number"}}, "required": []string{"x", "y"}}},
-							"radius":      map[string]any{"type": "number"},
-							"start_angle": map[string]any{"type": "number"},
-							"end_angle":   map[string]any{"type": "number"},
-							"color":       map[string]any{"type": "string"},
-							"text":        map[string]any{"type": "string"},
+		Type: "function",
+		Function: toolFunctionDef{
+			Name:        AnnotateScreenToolName,
+			Description: "Draw read-only visual highlights (circle, rect, line, polyline, arc, label, platter, pointer, clear) on the user's screen overlay.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"observation_id": map[string]any{
+						"type":        "string",
+						"description": "Exact observation_id from the latest screen frame context.",
+					},
+					"space": map[string]any{
+						"type": "string",
+						"enum": []string{string(dsl.SpaceFramePx), string(dsl.SpaceTileNorm)},
+					},
+					"tile_id": map[string]any{
+						"type":        "string",
+						"description": "Display tile_id (required when space is tile_norm_1000).",
+					},
+					"annotations": map[string]any{
+						"type": "array",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"op":          map[string]any{"type": "string", "enum": []string{"circle", "rect", "line", "polyline", "arc", "label", "platter", "pointer", "clear"}},
+								"id":          map[string]any{"type": "string"},
+								"points":      map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"x": map[string]any{"type": "number"}, "y": map[string]any{"type": "number"}}, "required": []string{"x", "y"}}},
+								"radius":      map[string]any{"type": "number"},
+								"start_angle": map[string]any{"type": "number"},
+								"end_angle":   map[string]any{"type": "number"},
+								"color":       map[string]any{"type": "string"},
+								"text":        map[string]any{"type": "string"},
+							},
+							"required": []string{"op"},
 						},
-						"required": []string{"op"},
 					},
 				},
+				"required": []string{"observation_id", "space", "annotations"},
 			},
-			"required": []string{"observation_id", "space", "annotations"},
 		},
 	}
 }
@@ -362,9 +370,10 @@ func buildUserTextItemPayload(eventID, text string) ([]byte, error) {
 	})
 }
 
-// buildFunctionCallOutputPayload reports honest validation/queueing status rather than claiming
-// overlay application before TutorEngine commits the batch (Codex P2-05).
-func buildFunctionCallOutputPayload(eventID, callID string, ok bool, queuedCount int, errCode string) ([]byte, error) {
+// buildFunctionCallOutputPayload reports the real overlay-commit outcome back to the model
+// ("applied_to_overlay" only after TutorEngine confirms ApplyBatch succeeded, "rejected" on
+// validation/stale-geometry/apply failure, or "timeout" when overlay acknowledgement timed out).
+func buildFunctionCallOutputPayload(eventID, callID string, ok bool, status string, count int, errCode string) ([]byte, error) {
 	var body struct {
 		OK     bool   `json:"ok"`
 		Status string `json:"status,omitempty"`
@@ -372,11 +381,16 @@ func buildFunctionCallOutputPayload(eventID, callID string, ok bool, queuedCount
 		Error  string `json:"error,omitempty"`
 	}
 	body.OK = ok
+	body.Status = status
 	if ok {
-		body.Status = "validated_and_queued"
-		body.Count = queuedCount
+		if body.Status == "" {
+			body.Status = "applied_to_overlay"
+		}
+		body.Count = count
 	} else {
-		body.Status = "rejected"
+		if body.Status == "" {
+			body.Status = "rejected"
+		}
 		body.Error = errCode
 	}
 	outJSON, err := json.Marshal(body)
@@ -428,13 +442,36 @@ type serverEvent struct {
 	Error      *serverErrorObj   `json:"error"`
 }
 
-type serverOutputItem struct {
-	ID        string `json:"id"`
-	Type      string `json:"type"`
-	Status    string `json:"status"`
-	CallID    string `json:"call_id"`
+type serverFunctionCall struct {
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
+}
+
+type serverOutputItem struct {
+	ID        string              `json:"id"`
+	Type      string              `json:"type"`
+	Status    string              `json:"status"`
+	CallID    string              `json:"call_id"`
+	Name      string              `json:"name"`
+	Arguments string              `json:"arguments"`
+	Function  *serverFunctionCall `json:"function"`
+}
+
+func (item *serverOutputItem) resolvedFunction() (name, args string) {
+	if item == nil {
+		return "", ""
+	}
+	name = item.Name
+	args = item.Arguments
+	if item.Function != nil {
+		if strings.TrimSpace(name) == "" {
+			name = item.Function.Name
+		}
+		if args == "" {
+			args = item.Function.Arguments
+		}
+	}
+	return name, args
 }
 
 type serverSessionObj struct {
@@ -442,6 +479,7 @@ type serverSessionObj struct {
 	TurnDetection     json.RawMessage `json:"turn_detection"`
 	InputAudioFormat  string          `json:"input_audio_format"`
 	OutputAudioFormat string          `json:"output_audio_format"`
+	Tools             json.RawMessage `json:"tools"`
 }
 
 type serverRespObj struct {
@@ -533,6 +571,13 @@ type annotateScreenArgs struct {
 	Space         string             `json:"space"`
 	TileID        string             `json:"tile_id"`
 	Annotations   []wireAnnotationOp `json:"annotations"`
+	// Explicitly enumerated benign wrapper fields ignored under DisallowUnknownFields.
+	Reason     json.RawMessage `json:"reason"`
+	Note       json.RawMessage `json:"note"`
+	Confidence json.RawMessage `json:"confidence"`
+	Type       json.RawMessage `json:"type"`
+	CallID     json.RawMessage `json:"call_id"`
+	ID         json.RawMessage `json:"id"`
 }
 
 type wireAnnotationOp struct {
@@ -544,6 +589,61 @@ type wireAnnotationOp struct {
 	EndAngle   float64     `json:"end_angle"`
 	Color      string      `json:"color"`
 	Text       string      `json:"text"`
+	Label      string      `json:"label"`
+	// Rect shorthand fields (accepted ONLY when op == "rect" and points is empty).
+	X      json.RawMessage `json:"x"`
+	Y      json.RawMessage `json:"y"`
+	Width  json.RawMessage `json:"width"`
+	Height json.RawMessage `json:"height"`
+	BBox   json.RawMessage `json:"bbox"`
+	// Explicitly enumerated benign per-op wrapper fields ignored under DisallowUnknownFields.
+	Reason     json.RawMessage `json:"reason"`
+	Note       json.RawMessage `json:"note"`
+	Confidence json.RawMessage `json:"confidence"`
+	Type       json.RawMessage `json:"type"`
+	CallID     json.RawMessage `json:"call_id"`
+}
+
+func parseFiniteFloatField(raw json.RawMessage, field string) (val float64, present bool, err error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return 0, false, nil
+	}
+	if bytes.Equal(trimmed, []byte("null")) {
+		return 0, true, fmt.Errorf("%w: %s cannot be null", ErrInvalidToolArguments, field)
+	}
+	if err := json.Unmarshal(trimmed, &val); err != nil {
+		return 0, true, fmt.Errorf("%w: %s must be a number", ErrInvalidToolArguments, field)
+	}
+	if math.IsNaN(val) || math.IsInf(val, 0) {
+		return 0, true, fmt.Errorf("%w: %s must be finite", ErrInvalidToolArguments, field)
+	}
+	return val, true, nil
+}
+
+func parseBBoxField(raw json.RawMessage) (pts []domain.Point, present bool, err error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, false, nil
+	}
+	if bytes.Equal(trimmed, []byte("null")) {
+		return nil, true, fmt.Errorf("%w: bbox cannot be null", ErrInvalidToolArguments)
+	}
+	var vals []*float64
+	if err := json.Unmarshal(trimmed, &vals); err != nil || len(vals) != 4 {
+		return nil, true, fmt.Errorf("%w: bbox must be a 4-number array", ErrInvalidToolArguments)
+	}
+	var nums [4]float64
+	for i, vp := range vals {
+		if vp == nil || math.IsNaN(*vp) || math.IsInf(*vp, 0) {
+			return nil, true, fmt.Errorf("%w: bbox[%d] must be a finite number", ErrInvalidToolArguments, i)
+		}
+		nums[i] = *vp
+	}
+	if nums[2] <= nums[0] || nums[3] <= nums[1] {
+		return nil, true, fmt.Errorf("%w: bbox must satisfy x2 > x1 and y2 > y1", ErrInvalidToolArguments)
+	}
+	return []domain.Point{{X: nums[0], Y: nums[1]}, {X: nums[2], Y: nums[3]}}, true, nil
 }
 
 // wirePoint uses pointers so missing or JSON null coordinates are explicitly rejected rather than
@@ -667,13 +767,104 @@ func parseAnnotateScreenToolCall(toolName, rawArgs string, tctx turnAnnotationCo
 		return dsl.AnnotationEnvelope{}, nil, fmt.Errorf("%w: active turn has no attached screen observation", ErrInvalidToolArguments)
 	}
 	obsID := strings.TrimSpace(parsed.ObservationID)
-	if obsID == "" || obsID != tctx.ObservationID {
+	if obsID == "" {
+		// Only when omitted or empty on an authenticated active turn with an observation, bind to tctx.ObservationID.
+		obsID = tctx.ObservationID
+	} else if obsID != tctx.ObservationID {
+		// Explicitly wrong non-empty observation_id MUST remain rejected!
 		return dsl.AnnotationEnvelope{}, nil, fmt.Errorf("%w: observation_id does not match active turn observation", ErrInvalidToolArguments)
+	}
+
+	// Normalize points, rect shorthands (xywh / bbox), and label alias BEFORE choosing unambiguous default space.
+	rawPtsByCmd := make([][]domain.Point, len(parsed.Annotations))
+	textsByCmd := make([]string, len(parsed.Annotations))
+	for i, w := range parsed.Annotations {
+		op := dsl.AnnotationOp(strings.TrimSpace(w.Op))
+		text := w.Text
+		if w.Label != "" {
+			if text != "" && text != w.Label {
+				return dsl.AnnotationEnvelope{}, nil, fmt.Errorf("%w: conflicting text and label fields", ErrInvalidToolArguments)
+			}
+			text = w.Label
+		}
+		textsByCmd[i] = text
+
+		vx, hasX, err := parseFiniteFloatField(w.X, "x")
+		if err != nil {
+			return dsl.AnnotationEnvelope{}, nil, err
+		}
+		vy, hasY, err := parseFiniteFloatField(w.Y, "y")
+		if err != nil {
+			return dsl.AnnotationEnvelope{}, nil, err
+		}
+		vw, hasW, err := parseFiniteFloatField(w.Width, "width")
+		if err != nil {
+			return dsl.AnnotationEnvelope{}, nil, err
+		}
+		vh, hasH, err := parseFiniteFloatField(w.Height, "height")
+		if err != nil {
+			return dsl.AnnotationEnvelope{}, nil, err
+		}
+		bboxPts, hasBBox, err := parseBBoxField(w.BBox)
+		if err != nil {
+			return dsl.AnnotationEnvelope{}, nil, err
+		}
+		hasAnyXYWH := hasX || hasY || hasW || hasH
+		hasShorthand := hasAnyXYWH || hasBBox
+
+		if hasShorthand {
+			if op != dsl.AnnotRect {
+				return dsl.AnnotationEnvelope{}, nil, fmt.Errorf("%w: rect shorthand fields only allowed on rect op", ErrInvalidToolArguments)
+			}
+			if len(w.Points) > 0 {
+				return dsl.AnnotationEnvelope{}, nil, fmt.Errorf("%w: cannot mix points with rect shorthand fields", ErrInvalidToolArguments)
+			}
+			if hasAnyXYWH && hasBBox {
+				return dsl.AnnotationEnvelope{}, nil, fmt.Errorf("%w: cannot mix x/y/width/height with bbox", ErrInvalidToolArguments)
+			}
+			if hasBBox {
+				rawPtsByCmd[i] = bboxPts
+			} else {
+				if !hasX || !hasY || !hasW || !hasH {
+					return dsl.AnnotationEnvelope{}, nil, fmt.Errorf("%w: rect shorthand requires all of x, y, width, height", ErrInvalidToolArguments)
+				}
+				if vw <= 0 || vh <= 0 {
+					return dsl.AnnotationEnvelope{}, nil, fmt.Errorf("%w: rect width and height must be > 0", ErrInvalidToolArguments)
+				}
+				x2, y2 := vx+vw, vy+vh
+				if math.IsNaN(x2) || math.IsInf(x2, 0) || math.IsNaN(y2) || math.IsInf(y2, 0) || x2 <= vx || y2 <= vy {
+					return dsl.AnnotationEnvelope{}, nil, fmt.Errorf("%w: rect bounds must be finite and non-empty", ErrInvalidToolArguments)
+				}
+				rawPtsByCmd[i] = []domain.Point{{X: vx, Y: vy}, {X: x2, Y: y2}}
+			}
+			continue
+		}
+
+		pts := make([]domain.Point, len(w.Points))
+		for j, p := range w.Points {
+			if p.X == nil || p.Y == nil {
+				return dsl.AnnotationEnvelope{}, nil, fmt.Errorf("%w: point missing x or y coordinate", ErrInvalidToolArguments)
+			}
+			if math.IsNaN(*p.X) || math.IsInf(*p.X, 0) || math.IsNaN(*p.Y) || math.IsInf(*p.Y, 0) {
+				return dsl.AnnotationEnvelope{}, nil, fmt.Errorf("%w: point coordinates must be finite", ErrInvalidToolArguments)
+			}
+			pts[j] = domain.Point{X: *p.X, Y: *p.Y}
+		}
+		rawPtsByCmd[i] = pts
 	}
 
 	tileID := strings.TrimSpace(parsed.TileID)
 	space := dsl.CoordSpace(strings.TrimSpace(parsed.Space))
-	if space == dsl.SpaceTileNorm && tileID == "" {
+	if space == "" {
+		// Never guess tile_norm_1000 just because coordinates happen to be <= 1000;
+		// default to frame_px unless tile_id was explicitly supplied by the model (Pi P1-2).
+		if tileID != "" {
+			space = dsl.SpaceTileNorm
+		} else {
+			space = dsl.SpaceFramePx
+		}
+	}
+	if space == dsl.SpaceTileNorm && tileID == "" && tctx.DefaultTileID != "" {
 		tileID = tctx.DefaultTileID
 	}
 
@@ -696,17 +887,12 @@ func parseAnnotateScreenToolCall(toolName, rawArgs string, tctx turnAnnotationCo
 
 	cmds := make([]dsl.AnnotationCommand, len(parsed.Annotations))
 	for i, w := range parsed.Annotations {
-		pts := make([]domain.Point, len(w.Points))
-		for j, p := range w.Points {
-			if p.X == nil || p.Y == nil {
-				return dsl.AnnotationEnvelope{}, nil, fmt.Errorf("%w: point missing x or y coordinate", ErrInvalidToolArguments)
+		pts := rawPtsByCmd[i]
+		if scaleFramePx {
+			for j := range pts {
+				pts[j].X *= tctx.FrameScaleX
+				pts[j].Y *= tctx.FrameScaleY
 			}
-			px, py := *p.X, *p.Y
-			if scaleFramePx {
-				px *= tctx.FrameScaleX
-				py *= tctx.FrameScaleY
-			}
-			pts[j] = domain.Point{X: px, Y: py}
 		}
 		rad := w.Radius
 		if scaleFramePx && rad > 0 {
@@ -720,7 +906,7 @@ func parseAnnotateScreenToolCall(toolName, rawArgs string, tctx turnAnnotationCo
 			StartAngle: w.StartAngle,
 			EndAngle:   w.EndAngle,
 			Color:      w.Color,
-			Text:       w.Text,
+			Text:       textsByCmd[i],
 		}
 	}
 

@@ -182,6 +182,9 @@ func TestV053QwenSingleTransactionToolCallReconciliation(t *testing.T) {
 		switch ev.Kind {
 		case realtime.EventAnnotationBatch:
 			batchCount++
+			if ev.ApplyResultCh != nil {
+				ev.ApplyResultCh <- realtime.AnnotationApplyResult{Applied: true, Count: len(ev.Annotations)}
+			}
 		case realtime.EventTurnComplete:
 			turnDone = true
 		case realtime.EventError:

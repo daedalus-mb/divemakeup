@@ -95,6 +95,19 @@ type CLIBridgeTurnResponse struct {
 	ErrorText        string
 }
 
+// ExecTaskStatus reports sanitized progress for a controlled-execution task managed by dive-launcher.
+type ExecTaskStatus struct {
+	TaskID          string
+	JobID           string
+	State           string
+	StepCount       int
+	MaxSteps        int
+	Summary         string
+	ClarifyQuestion string
+	Detail          string
+	UpdatedAtUnixMs int64
+}
+
 // LauncherState is the sanitized mode status returned by dive-launcher's local control socket.
 type LauncherState struct {
 	Mode             string
@@ -103,6 +116,7 @@ type LauncherState struct {
 	BrokerReady      bool
 	Detail           string
 	LocalLLM         *LocalLLMStatus
+	ExecTask         *ExecTaskStatus
 }
 
 // ActionVisualFeedback is the sanitized, zero-secret action visual state mirrored from
@@ -333,6 +347,59 @@ func (lc *LauncherClient) RevealAppInFinder(ctx context.Context) error {
 	return err
 }
 
+// RunExecTask submits a user-confirmed controlled-execution task intent strictly via MsgUserIntent.
+// dive-launcher rejects it unless controlled_exec mode is already active after double confirmation.
+func (lc *LauncherClient) RunExecTask(ctx context.Context, prompt, shareMode string, displayIDs []string, maxSteps int) (ExecTaskStatus, error) {
+	trimmedPrompt := strings.TrimSpace(prompt)
+	if trimmedPrompt == "" {
+		return ExecTaskStatus{}, errors.New("uiclient: execution task prompt must not be empty")
+	}
+	st, err := lc.sendIntent(ctx, ipc.UserIntentRequest{
+		Action:     "run_exec_task",
+		Prompt:     trimmedPrompt,
+		ShareMode:  strings.TrimSpace(shareMode),
+		DisplayIDs: append([]string(nil), displayIDs...),
+		MaxSteps:   maxSteps,
+	})
+	if err != nil {
+		return ExecTaskStatus{}, err
+	}
+	if st.ExecTask != nil {
+		return *st.ExecTask, nil
+	}
+	return ExecTaskStatus{State: "running"}, nil
+}
+
+// ExecTaskStatus polls dive-launcher for sanitized progress of a controlled-execution task job.
+func (lc *LauncherClient) ExecTaskStatus(ctx context.Context, jobID string) (ExecTaskStatus, error) {
+	st, err := lc.sendIntent(ctx, ipc.UserIntentRequest{
+		Action: "exec_task_status",
+		JobID:  strings.TrimSpace(jobID),
+	})
+	if err != nil {
+		return ExecTaskStatus{}, err
+	}
+	if st.ExecTask != nil {
+		return *st.ExecTask, nil
+	}
+	return ExecTaskStatus{State: "idle"}, nil
+}
+
+// CancelExecTask asks dive-launcher to cancel only its own spawned runtime task job.
+func (lc *LauncherClient) CancelExecTask(ctx context.Context, jobID string) (ExecTaskStatus, error) {
+	st, err := lc.sendIntent(ctx, ipc.UserIntentRequest{
+		Action: "cancel_exec_task",
+		JobID:  strings.TrimSpace(jobID),
+	})
+	if err != nil {
+		return ExecTaskStatus{}, err
+	}
+	if st.ExecTask != nil {
+		return *st.ExecTask, nil
+	}
+	return ExecTaskStatus{State: "cancelled"}, nil
+}
+
 func (lc *LauncherClient) activeClient() (*ipc.Client, error) {
 	lc.mu.Lock()
 	defer lc.mu.Unlock()
@@ -512,6 +579,19 @@ func (lc *LauncherClient) sendIntent(ctx context.Context, req ipc.UserIntentRequ
 			DownloadPercent:  resp.LocalLLM.DownloadPercent,
 			DownloadStatus:   resp.LocalLLM.DownloadStatus,
 			ErrorText:        resp.LocalLLM.ErrorText,
+		}
+	}
+	if resp.ExecTask != nil {
+		out.ExecTask = &ExecTaskStatus{
+			TaskID:          resp.ExecTask.TaskID,
+			JobID:           resp.ExecTask.JobID,
+			State:           resp.ExecTask.State,
+			StepCount:       resp.ExecTask.StepCount,
+			MaxSteps:        resp.ExecTask.MaxSteps,
+			Summary:         sanitizeVisualText(resp.ExecTask.Summary, 256),
+			ClarifyQuestion: sanitizeVisualText(resp.ExecTask.ClarifyQuestion, 256),
+			Detail:          sanitizeVisualText(resp.ExecTask.Detail, 512),
+			UpdatedAtUnixMs: resp.ExecTask.UpdatedAtUnixMs,
 		}
 	}
 	return out, nil

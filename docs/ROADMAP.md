@@ -19,16 +19,22 @@
 
 ---
 
-## Current Release — `v0.7.4` (Logo-Echoing AI Action Cursor & 270° Guidance Ring)
+## Current Release — `v0.7.5` (LiveBar Controlled Execution E2E, Qwen Realtime Tooling & Pure-Transparent macOS UI)
 
-- **`v0.7.4`**:
-  - **Logo-Echoing AI Action Cursor & 270° Guidance Ring**: Unified brand-derived vector cursor dart + 270° open-quadrant guidance ring shared between M1 read-only Tutor / Desktop Skills ghost cues and M1.5 real-time execution visual feedback (`SafetyBroker` → sanitized `uiclient.ActionVisualFeedback` → `OverlayManager`).
-  - **Zero-Plaintext Typing & Localized Micro-Badges**: Action feedback never renders raw typed plaintext or secrets — `type` actions strictly display a localized `Typing` badge; state badges (`Pending`, `Not approved`, `You took over`), action verbs (`Click`, `Double`, `Right`, `Drag`, `Scroll`, `Focus`), and safe hotkey badges localize across all 8 UI languages (`en`, `zh`, `zh-TW`, `ja`, `de`, `ko`, `es`, `fr`).
-  - **4-Level Motion Intensity**: `Follow system` / `Full` / `Subtle` / `Off` selector in Control Center → General and instant-apply cycle control in Quick Settings, plus bounded terminal TTL clearing and immediate `0ms` clear on Stop / emergency stop.
+- **`v0.7.5`**:
+  - **LiveBar Controlled Execution End-to-End**: Launches `dive-runtime` with `-stdin-bootstrap`, wires durable approval continuation via `MsgActionResult`, and adds automatic Vendor Chat/VL fallback so controlled execution completes reliably from the LiveBar.
+  - **Qwen3.8-Omni-Flash-Realtime Tooling & Overlay-Commit Ack**: Nested `tools` schema alignment, real `ApplyResultCh` overlay-commit acknowledgements, and anti-hallucination prompts ensure spoken guidance reflects committed annotations only.
+  - **Instant Local Model Download Cancel**: `LocalLLMManager.CancelDownload` aborts active downloads immediately with `downloadGen` generation fencing and chunked progress updates.
+  - **8-Locale Offline Sandboxes, Pure-Transparent macOS LiveBar & Control Center UX**: All 8 locales deliver offline sandboxes with zero 25px offset, pure-transparent macOS LiveBar & QuickInput (zero grey vibrancy backdrop), and a clickable Control Center mode pill.
 
 ---
 
-## Previous Releases — `v0.7.0` – `v0.7.3`
+## Previous Releases — `v0.7.0` – `v0.7.4`
+
+- **`v0.7.4`** (Logo-Echoing AI Action Cursor & 270° Guidance Ring):
+  - **Logo-Echoing AI Action Cursor & 270° Guidance Ring**: Unified brand-derived vector cursor dart + 270° open-quadrant guidance ring shared between M1 read-only Tutor / Desktop Skills ghost cues and M1.5 real-time execution visual feedback (`SafetyBroker` → sanitized `uiclient.ActionVisualFeedback` → `OverlayManager`).
+  - **Zero-Plaintext Typing & Localized Micro-Badges**: Action feedback never renders raw typed plaintext or secrets — `type` actions strictly display a localized `Typing` badge; state badges (`Pending`, `Not approved`, `You took over`), action verbs (`Click`, `Double`, `Right`, `Drag`, `Scroll`, `Focus`), and safe hotkey badges localize across all 8 UI languages (`en`, `zh`, `zh-TW`, `ja`, `de`, `ko`, `es`, `fr`).
+  - **4-Level Motion Intensity**: `Follow system` / `Full` / `Subtle` / `Off` selector in Control Center → General and instant-apply cycle control in Quick Settings, plus bounded terminal TTL clearing and immediate `0ms` clear on Stop / emergency stop.
 
 - **`v0.7.3`** (Native Linux M1 Capture, Idle Mic Auto-Start, Proxy & Reasoning Fixes):
   - **Linux M1 Read-Only Live Tutor (Issue #14, `CGO_ENABLED=0` via `purego`)**: Native Wayland (`org.freedesktop.portal.ScreenCast` + PipeWire + persistent `restore_token` + D-Bus ScreenSaver lock check) and X11 (`libX11` + `libXrandr` + own-window/sensitive-window masking) screen capture. Linux release packages keep the `-preview` suffix; **Linux M1.5 Controlled Execution / Takeover is Preview / Planned** (macOS & Windows have full M1.5 controlled execution).

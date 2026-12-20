@@ -69,6 +69,14 @@ type UsageDelta struct {
 	Partial          bool // True for mid-turn incremental usage so TutorEngine preserves remaining reserved exposure until final settlement.
 }
 
+// AnnotationApplyResult reports the real overlay-commit outcome for an EventAnnotationBatch
+// so realtime providers can send truthful function_call_output acknowledgements back to the model.
+type AnnotationApplyResult struct {
+	Applied    bool
+	Count      int
+	ReasonCode string
+}
+
 // Event is one versioned downstream event from a real-time Tutor provider.
 type Event struct {
 	Kind                 EventKind
@@ -83,6 +91,7 @@ type Event struct {
 	AudioPCM16           []byte // Downstream mono PCM16LE audio chunk (typically 24 kHz).
 	AnnotationEnv        dsl.AnnotationEnvelope
 	Annotations          []dsl.AnnotationCommand
+	ApplyResultCh        chan<- AnnotationApplyResult
 	Usage                *UsageDelta
 	ReasonCode           string
 	Err                  error

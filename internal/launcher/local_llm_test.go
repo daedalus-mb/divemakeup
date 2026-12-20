@@ -1,15 +1,23 @@
 package launcher
 
 import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/web-casa/divemakeup/internal/config"
 )
@@ -188,5 +196,312 @@ func TestLocalLLMManagerSecurityInvariantsAndFailClosedChecks(t *testing.T) {
 	}
 	if _, err := mgr.Start(context.Background(), config.DefaultLocalModelID, "", "", config.LocalAccelAuto, 0, 0); err == nil {
 		t.Fatal("expected Start after Close to fail closed")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+type blockingCancelReadCloser struct {
+	started chan struct{}
+	closed  atomic.Bool
+	unblock chan struct{}
+}
+
+func (b *blockingCancelReadCloser) Read(p []byte) (int, error) {
+	select {
+	case <-b.started:
+	default:
+		close(b.started)
+	}
+	<-b.unblock
+	return 0, io.ErrUnexpectedEOF
+}
+
+func (b *blockingCancelReadCloser) Close() error {
+	if b.closed.CompareAndSwap(false, true) {
+		close(b.unblock)
+	}
+	return nil
+}
+
+func TestLocalLLMManagerCancelDuringStalledBodyReadReturnsPromptly(t *testing.T) {
+	cacheDir := t.TempDir()
+	binDir := filepath.Join(cacheDir, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, llamaServerBinaryName()), []byte("stub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewLocalLLMManager(t.TempDir(), cacheDir, nil, nil)
+	defer func() { _ = mgr.Close(context.Background()) }()
+
+	body := &blockingCancelReadCloser{
+		started: make(chan struct{}),
+		unblock: make(chan struct{}),
+	}
+	mgr.httpCli = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: 10 * 1024 * 1024,
+				Header:        make(http.Header),
+				Body:          body,
+			}, nil
+		}),
+	}
+
+	st, err := mgr.StartDownload(config.DefaultLocalModelID, false)
+	if err != nil {
+		t.Fatalf("StartDownload failed: %v", err)
+	}
+	if st.DownloadingID != config.DefaultLocalModelID {
+		t.Fatalf("expected DownloadingID=%q, got %+v", config.DefaultLocalModelID, st)
+	}
+
+	select {
+	case <-body.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for stalled HTTP body Read to start")
+	}
+
+	start := time.Now()
+	after := mgr.CancelDownload()
+	elapsed := time.Since(start)
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("CancelDownload took %v, want <= 500ms", elapsed)
+	}
+	if !body.closed.Load() {
+		t.Fatal("expected CancelDownload to close stalled HTTP response body immediately")
+	}
+	if after.DownloadingID != "" || after.DownloadPercent != 0 || after.DownloadStatus != "cancelled" || after.ErrorText != "" {
+		t.Fatalf("unexpected status after CancelDownload: %+v", after)
+	}
+
+	// Ensure tmp files are cleaned up.
+	entries, _ := os.ReadDir(filepath.Join(cacheDir, "models"))
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".dive-dl-") {
+			t.Fatalf("leaked temp download file after cancel: %s", e.Name())
+		}
+	}
+}
+
+func TestLocalLLMManagerCancelAndImmediateRestartNoConcurrentOverlap(t *testing.T) {
+	cacheDir := t.TempDir()
+	binDir := filepath.Join(cacheDir, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, llamaServerBinaryName()), []byte("stub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	spec, ok := config.LookupLocalModel(config.DefaultLocalModelID)
+	if !ok {
+		t.Fatal("default model missing")
+	}
+	_ = spec
+
+	mgr := NewLocalLLMManager(t.TempDir(), cacheDir, nil, nil)
+	defer func() { _ = mgr.Close(context.Background()) }()
+
+	var active atomic.Int32
+	var maxActive atomic.Int32
+	var reqNum atomic.Int32
+	firstStarted := make(chan struct{}, 1)
+	secondStarted := make(chan struct{}, 1)
+
+	mgr.httpCli = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			cur := active.Add(1)
+			for {
+				prev := maxActive.Load()
+				if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			n := reqNum.Add(1)
+			if n == 1 {
+				select {
+				case firstStarted <- struct{}{}:
+				default:
+				}
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					ContentLength: -1, // exercise chunked / unknown ContentLength baseline progress path
+					Header:        make(http.Header),
+					Body: &callbackReadCloser{
+						readFn: func(p []byte) (int, error) {
+							<-req.Context().Done()
+							return 0, req.Context().Err()
+						},
+						closeFn: func() error {
+							active.Add(-1)
+							return nil
+						},
+					},
+				}, nil
+			}
+			select {
+			case secondStarted <- struct{}{}:
+			default:
+			}
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: 1024,
+				Header:        make(http.Header),
+				Body: &callbackReadCloser{
+					readFn: func(p []byte) (int, error) {
+						time.Sleep(15 * time.Millisecond)
+						<-req.Context().Done()
+						return 0, req.Context().Err()
+					},
+					closeFn: func() error {
+						active.Add(-1)
+						return nil
+					},
+				},
+			}, nil
+		}),
+	}
+
+	if _, err := mgr.StartDownload(config.DefaultLocalModelID, false); err != nil {
+		t.Fatalf("first StartDownload failed: %v", err)
+	}
+	select {
+	case <-firstStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first download never started")
+	}
+
+	stCancel := mgr.CancelDownload()
+	if stCancel.DownloadStatus != "cancelled" || stCancel.DownloadingID != "" || stCancel.DownloadPercent != 0 {
+		t.Fatalf("unexpected cancel status: %+v", stCancel)
+	}
+
+	// Immediately restart; activeWorkerDone guarantees the old worker exits before the new one begins.
+	if _, err := mgr.StartDownload(config.DefaultLocalModelID, false); err != nil {
+		t.Fatalf("second StartDownload after cancel failed: %v", err)
+	}
+	select {
+	case <-secondStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second download never started")
+	}
+	if gotMax := maxActive.Load(); gotMax != 1 {
+		t.Fatalf("expected zero concurrent download overlap (maxActive=1), got %d", gotMax)
+	}
+
+	// Also verify DownloadModel returns context.Canceled cleanly when ctx is cancelled.
+	mgr.CancelDownload()
+	dlCtx, dlCancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer dlCancel()
+	if _, err := mgr.DownloadModel(dlCtx, config.DefaultLocalModelID, false); !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected DownloadModel cancellation error, got %v", err)
+	}
+}
+
+type callbackReadCloser struct {
+	readFn  func([]byte) (int, error)
+	closeFn func() error
+	once    atomic.Bool
+}
+
+func (c *callbackReadCloser) Read(p []byte) (int, error) { return c.readFn(p) }
+func (c *callbackReadCloser) Close() error {
+	if c.once.CompareAndSwap(false, true) && c.closeFn != nil {
+		return c.closeFn()
+	}
+	return nil
+}
+
+func TestLocalLLMManagerExtractArchiveHonorsContextCancel(t *testing.T) {
+	// 1. zip cancellation
+	zipPath := filepath.Join(t.TempDir(), "rt.zip")
+	zf, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(zf)
+	w, err := zw.Create("build/bin/" + llamaServerBinaryName())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write(bytes.Repeat([]byte("A"), 256*1024))
+	_ = zw.Close()
+	_ = zf.Close()
+
+	zipOut := filepath.Join(t.TempDir(), "bin-zip")
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := extractLlamaRuntimeArchiveCtx(canceledCtx, zipPath, "zip", zipOut); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from zip extraction, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(zipOut, llamaServerBinaryName())); !os.IsNotExist(err) {
+		t.Fatalf("cancelled zip extraction must not commit %s", llamaServerBinaryName())
+	}
+
+	// 2. tar.gz cancellation
+	tarPath := filepath.Join(t.TempDir(), "rt.tar.gz")
+	tf, err := os.Create(tarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gzw := gzip.NewWriter(tf)
+	tw := tar.NewWriter(gzw)
+	payload := bytes.Repeat([]byte("B"), 256*1024)
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     "build/bin/" + llamaServerBinaryName(),
+		Mode:     0o755,
+		Size:     int64(len(payload)),
+		Typeflag: tar.TypeReg,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = tw.Write(payload)
+	_ = tw.Close()
+	_ = gzw.Close()
+	_ = tf.Close()
+
+	tarOut := filepath.Join(t.TempDir(), "bin-tar")
+	if err := extractLlamaRuntimeArchiveCtx(canceledCtx, tarPath, "tar.gz", tarOut); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from tar.gz extraction, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(tarOut, llamaServerBinaryName())); !os.IsNotExist(err) {
+		t.Fatalf("cancelled tar.gz extraction must not commit %s", llamaServerBinaryName())
+	}
+}
+
+func TestLocalLLMManagerCancelDownloadIdlePreservesReadyAndErrorState(t *testing.T) {
+	mgr := NewLocalLLMManager(t.TempDir(), t.TempDir(), nil, nil)
+
+	// Ready state must be preserved when no download or worker is active.
+	mgr.mu.Lock()
+	mgr.downloadStatus = "ready"
+	mgr.downloadPercent = 100
+	mgr.lastErr = ""
+	mgr.mu.Unlock()
+
+	st := mgr.CancelDownload()
+	if st.DownloadStatus != "ready" || st.DownloadPercent != 100 || st.ErrorText != "" {
+		t.Fatalf("CancelDownload must preserve ready state, got %+v", st)
+	}
+
+	// Error state must also be preserved when no download or worker is active.
+	mgr.mu.Lock()
+	mgr.downloadStatus = "error"
+	mgr.downloadPercent = 42
+	mgr.lastErr = "local_llm_err:network_timeout"
+	mgr.mu.Unlock()
+
+	st = mgr.CancelDownload()
+	if st.DownloadStatus != "error" || st.DownloadPercent != 42 || st.ErrorText != "local_llm_err:network_timeout" {
+		t.Fatalf("CancelDownload must preserve error state, got %+v", st)
 	}
 }

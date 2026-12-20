@@ -30,7 +30,8 @@ const (
 Return ONLY valid JSON matching:
 {"done":false,"summary":"short step summary","thought":"brief reasoning","clarify_question":"","inspect_roi":null,"action":{"kind":"move|click|double_click|right_click|drag|scroll|text|press|hotkey|release|focus_window","x":0,"y":0,"end_x":0,"end_y":0,"delta_x":0,"delta_y":0,"text":"","keys":[],"mouse_button":"","target_window_id":"","summary":""}}
 To zoom into a small/dense area without performing any OS action, set "inspect_roi":{"x":0,"y":0,"width":200,"height":150} (in full-frame pixels) and omit "action". When the prompt states "Inspect Zoom Active", return action coordinates ("x","y","end_x","end_y") in the zoomed image's pixel space (0..upscaled_w, 0..upscaled_h) and Dive Makeup will map them deterministically back to full-frame coordinates.
-If user clarification is needed, set "clarify_question" and omit "action". If the goal is complete, set "done":true and omit "action". Never fabricate verification of an unconfirmed action.`
+If user clarification is needed, set "clarify_question" and omit "action". If the goal is complete, set "done":true and omit "action". Never fabricate verification of an unconfirmed action.
+To launch or switch to an application cleanly: on macOS prefer "hotkey" with ["command","space"] (Spotlight), then "text" with the app name, then "hotkey" with ["return"]; on Windows prefer "hotkey" with ["win"] (Start search), then "text" with the app name, then "hotkey" with ["return"]. Always write "summary", "thought", and "clarify_question" in the same language as the user's goal.`
 )
 
 // StepTranscript summarizes a prior step for bounded planner context (never includes secrets or raw images).
@@ -165,7 +166,7 @@ func (w jsonPlanWire) toDecision() (PlanDecision, error) {
 		MouseButton:    strings.TrimSpace(w.Action.MouseButton),
 		TargetWindowID: strings.TrimSpace(w.Action.TargetWindowID),
 		DisplayID:      strings.TrimSpace(w.Action.DisplayID),
-		Summary:        strings.TrimSpace(w.Action.Summary),
+		Summary:        sanitizePlannerText(w.Action.Summary),
 	}
 	return dec, nil
 }
@@ -672,7 +673,7 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 				if err := json.Unmarshal(blk.Input, &fin); err != nil {
 					return PlanDecision{}, fmt.Errorf("classic anthropic: decode finish_task: %w", err)
 				}
-				return PlanDecision{Done: true, Summary: strings.TrimSpace(fin.Summary), Thought: thought}, nil
+				return PlanDecision{Done: true, Summary: sanitizePlannerText(fin.Summary), Thought: sanitizePlannerText(thought)}, nil
 			case "desktop_action":
 				var act jsonActionWire
 				if err := json.Unmarshal(blk.Input, &act); err != nil {

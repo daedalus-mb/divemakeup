@@ -42,6 +42,7 @@ var (
 
 const (
 	MsgActionProposal       = "action.proposal"
+	MsgActionResult         = "action.result"
 	MsgCancelAction         = "action.cancel"
 	MsgApprovalDecision     = "approval.decision"
 	MsgApprovalChallenge    = "approval.challenge"
@@ -533,8 +534,8 @@ func roleAllowsMessage(role domain.PrincipalRole, msgType string) bool {
 	case MsgProvisionPeer, MsgBrokerShutdown:
 		// ONLY the verified parent launcher orchestrator may provision sibling peers or request graceful drain.
 		return role == domain.RoleLauncher
-	case MsgActionProposal, MsgCancelAction, MsgLeaseAcquire, MsgLeaseRelease:
-		// Strict ADR-0003/0004 separation: ONLY RoleRuntime and RoleMCP may hold write leases, propose, or cancel.
+	case MsgActionProposal, MsgActionResult, MsgCancelAction, MsgLeaseAcquire, MsgLeaseRelease:
+		// Strict ADR-0003/0004 separation: ONLY RoleRuntime and RoleMCP may hold write leases, propose, poll action results, or cancel.
 		return role == domain.RoleRuntime || role == domain.RoleMCP
 	case MsgTaskList, MsgTaskSteps, MsgVFSRead:
 		// Read-only task & VFS inspection permitted for RoleUI (Replay), RoleRuntime, and RoleMCP (with server ACLs).

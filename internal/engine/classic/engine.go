@@ -150,6 +150,8 @@ type Config struct {
 	AXSnapshotFn           func(ctx context.Context, pid int) (elements []grounding.Element, truncated bool) // Preferred over AXElementsFn so Truncated propagates fail-closed (Pi Shard 2 P1-1).
 	MaxImagesPerTask       int                                                                               // Optional per-task ceiling on screenshots passed to Planner (0 = unrestricted/planner-controlled).
 	MaxImageBytesPerTask   int64                                                                             // Optional per-task byte ceiling on screenshots passed to Planner (0 = unrestricted/planner-controlled).
+	WaitApproval           func(ctx context.Context, actionID string, expectedEpoch uint64) (domain.ActionResult, error)
+	OnProgress             func(stage string, step int, detail string)
 }
 
 // RunResult summarizes a completed or safely paused Classic Engine run.
@@ -210,6 +212,12 @@ func NewEngine(cfg Config) (*Engine, error) {
 		cfg.PrincipalRole = domain.RoleRuntime
 	}
 	return &Engine{cfg: cfg}, nil
+}
+
+func (e *Engine) emitProgress(stage string, step int, detail string) {
+	if e.cfg.OnProgress != nil {
+		e.cfg.OnProgress(stage, step, sanitizePlannerText(detail))
+	}
 }
 
 func (e *Engine) currentEpoch(fallback uint64) uint64 {
@@ -452,6 +460,7 @@ func (e *Engine) runInternal(
 				plannerImageBytesSent += int64(activeImgLen)
 			}
 		}
+		e.emitProgress("planning", seq, fmt.Sprintf("step %d", seq))
 		tInf := time.Now()
 		plan, err := e.cfg.Planner.Plan(ctx, PlanRequest{
 			TaskID:           taskID,
@@ -671,6 +680,7 @@ func (e *Engine) runInternal(
 		}
 
 		// 5. Submit proposal strictly via ports.ActionProposer (SafetyBroker IPC).
+		e.emitProgress("executing", seq, act.Summary)
 		t0 := time.Now()
 		prop := domain.ActionProposal{
 			ActionID:        actionID,
@@ -726,17 +736,60 @@ func (e *Engine) runInternal(
 		}
 
 		if propRes.ApprovalRequired {
-			if fErr := finalize(domain.OutcomeNotStarted, false); fErr != nil {
-				res.Status = RunPausedUnknown
-				res.Detail = fmt.Sprintf("finalize approval pause failed: %v", fErr)
+			if e.cfg.WaitApproval == nil {
+				if fErr := finalize(domain.OutcomeNotStarted, false); fErr != nil {
+					res.Status = RunPausedUnknown
+					res.Detail = fmt.Sprintf("finalize approval pause failed: %v", fErr)
+					res.Checkpoint = buildCheckpoint(true, false)
+					return res, fErr
+				}
+				res.Status = RunPausedApproval
+				res.ChallengeID = propRes.ChallengeID
+				res.Detail = propRes.Reason
 				res.Checkpoint = buildCheckpoint(true, false)
-				return res, fErr
+				return res, nil
 			}
-			res.Status = RunPausedApproval
-			res.ChallengeID = propRes.ChallengeID
-			res.Detail = propRes.Reason
-			res.Checkpoint = buildCheckpoint(true, false)
-			return res, nil
+
+			// Durable approval continuation: keep step pending in StepPersistence while awaiting
+			// broker-authoritative resolution (NEVER re-propose the same actionID).
+			e.emitProgress("awaiting_approval", seq, propRes.Reason)
+			waited, wErr := e.cfg.WaitApproval(ctx, prop.ActionID, startEpoch)
+			latencyMS = float64(time.Since(t0).Microseconds()) / 1000.0
+			if wErr != nil {
+				_ = finalize(domain.OutcomeUnknown, false)
+				res.Status = RunPausedUnknown
+				res.ChallengeID = propRes.ChallengeID
+				res.Detail = wErr.Error()
+				res.Checkpoint = buildCheckpoint(true, false)
+				return res, wErr
+			}
+			if waited.ActionID != "" && waited.ActionID != prop.ActionID {
+				_ = finalize(domain.OutcomeUnknown, false)
+				res.Status = RunPausedUnknown
+				res.ChallengeID = propRes.ChallengeID
+				res.Detail = "approval wait returned mismatched action ID"
+				res.Checkpoint = buildCheckpoint(true, false)
+				return res, nil
+			}
+			if waited.Epoch != 0 && waited.Epoch != startEpoch {
+				_ = finalize(domain.OutcomeUnknown, false)
+				res.Status = RunPausedUnknown
+				res.ChallengeID = propRes.ChallengeID
+				res.Detail = fmt.Sprintf("execution epoch changed during approval wait (%d -> %d)", startEpoch, waited.Epoch)
+				res.Checkpoint = buildCheckpoint(true, false)
+				return res, nil
+			}
+			if waited.Outcome == domain.OutcomeNotStarted {
+				_ = finalize(domain.OutcomeUnknown, false)
+				res.Status = RunPausedUnknown
+				res.ChallengeID = propRes.ChallengeID
+				res.Detail = "approval wait ended without a terminal broker outcome"
+				res.Checkpoint = buildCheckpoint(true, false)
+				return res, nil
+			}
+			propRes.Outcome = waited.Outcome
+			propRes.Reason = waited.Reason
+			propRes.ApprovalRequired = false
 		}
 
 		switch propRes.Outcome {
@@ -749,6 +802,12 @@ func (e *Engine) runInternal(
 			}
 			seq++
 			nextSeq = seq
+			if !e.epochValid(startEpoch) {
+				res.Status = RunStoppedEpoch
+				res.Detail = "execution epoch revoked after verified step"
+				res.Checkpoint = buildCheckpoint(false, true)
+				return res, nil
+			}
 			if len(before.EncodedJPEG) > 0 {
 				d := computeInteriorPerceptualDigest(before.EncodedJPEG)
 				pendingVerifiedBefore = &d
@@ -831,7 +890,12 @@ func (e *Engine) runInternal(
 			return res, nil
 
 		default:
-			_ = finalize(propRes.Outcome, false)
+			if fErr := finalize(propRes.Outcome, false); fErr != nil {
+				res.Status = RunPausedUnknown
+				res.Detail = fmt.Sprintf("finalize rejected/failed step failed: %v", fErr)
+				res.Checkpoint = buildCheckpoint(true, false)
+				return res, fErr
+			}
 			res.Status = RunPausedRejected
 			res.Detail = propRes.Reason
 			res.Checkpoint = buildCheckpoint(false, false)

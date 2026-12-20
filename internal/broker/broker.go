@@ -176,13 +176,20 @@ type lastClickRecord struct {
 }
 
 type actionRecord struct {
-	state        actionState
-	outcome      domain.Outcome
-	irreversible bool
-	principalID  string
-	leaseGen     uint64
-	challengeID  string
-	recordedAt   time.Time
+	state                actionState
+	outcome              domain.Outcome
+	reason               string
+	epoch                uint64
+	irreversible         bool
+	principalID          string
+	principalInstanceGen uint64
+	leaseGen             uint64
+	challengeID          string
+	recordedAt           time.Time
+}
+
+func sanitizeActionReason(reason string) string {
+	return truncateUTF8Runes(telemetry.RedactString(strings.TrimSpace(reason)), 256, 512)
 }
 
 type approvalTarget struct {
@@ -427,7 +434,7 @@ func (b *SafetyBroker) BumpPolicyRevision() uint64 {
 	b.mu.Lock()
 	for id, ch := range b.challenges {
 		if ch.policyRevision != rev {
-			b.finishPendingActionLocked(ch.actionID, domain.OutcomeRejected)
+			b.finishPendingActionWithReasonLocked(ch.actionID, domain.OutcomeRejected, "policy revision changed")
 			b.recordActionVisualDeniedLocked(ch.epoch, ch.proposal, &ch.target.Window, ch.target.Layout)
 			delete(b.challenges, id)
 		}
@@ -559,7 +566,7 @@ func (b *SafetyBroker) onPrincipalDisconnectInternal(principalID string, instGen
 	clearedChallenges := false
 	for id, ch := range b.challenges {
 		if ch.principalID == principalID {
-			b.finishPendingActionLocked(ch.actionID, domain.OutcomeRejected)
+			b.finishPendingActionWithReasonLocked(ch.actionID, domain.OutcomeRejected, "principal disconnected")
 			b.recordActionVisualDeniedLocked(ch.epoch, ch.proposal, &ch.target.Window, ch.target.Layout)
 			delete(b.challenges, id)
 			clearedChallenges = true
@@ -595,6 +602,62 @@ func (b *SafetyBroker) ActionStatusForPrincipal(principalID, actionID string) (d
 		return domain.OutcomeNotStarted, false
 	}
 	return rec.outcome, true
+}
+
+// QueryActionResult returns the sanitized, broker-authoritative lifecycle state and outcome
+// of actionID strictly for the originating verified principal instance (never exposing nonces
+// or challenge internals). Missing/evicted records return State="unknown".
+func (b *SafetyBroker) QueryActionResult(caller ipc.VerifiedPrincipal, actionID string) (ipc.ActionResultResponse, error) {
+	if strings.TrimSpace(caller.PrincipalID) == "" {
+		return ipc.ActionResultResponse{}, ErrNoWriteLease
+	}
+	if !validWriterRole(caller.Role) {
+		return ipc.ActionResultResponse{}, ipc.ErrForbiddenRole
+	}
+	actionID = strings.TrimSpace(actionID)
+	if actionID == "" {
+		return ipc.ActionResultResponse{}, ErrMissingActionID
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pruneExpiredChallengesLocked(b.nowFn())
+
+	rec, exists := b.actions[actionID]
+	if !exists {
+		return ipc.ActionResultResponse{
+			ActionID: actionID,
+			State:    "unknown",
+			Epoch:    b.epochs.Current(),
+		}, nil
+	}
+	if rec.principalID != caller.PrincipalID {
+		return ipc.ActionResultResponse{}, ErrUnknownActionID
+	}
+	if caller.InstanceGen == 0 || rec.principalInstanceGen != caller.InstanceGen {
+		return ipc.ActionResultResponse{}, ErrNoWriteLease
+	}
+
+	state := "unknown"
+	switch rec.state {
+	case actionPending:
+		state = "pending"
+	case actionDispatching:
+		state = "dispatching"
+	case actionFinished, actionUnknown:
+		state = "finished"
+	}
+	epoch := rec.epoch
+	if epoch == 0 {
+		epoch = b.epochs.Current()
+	}
+	return ipc.ActionResultResponse{
+		ActionID: actionID,
+		State:    state,
+		Outcome:  rec.outcome,
+		Reason:   sanitizeActionReason(rec.reason),
+		Epoch:    epoch,
+	}, nil
 }
 
 // CancelPrincipalAction performs exact action-bound and lease-generation-bound cancellation (Codex P1-5, Pi P1-1).
@@ -636,7 +699,7 @@ func (b *SafetyBroker) CancelPrincipalAction(caller ipc.VerifiedPrincipal, actio
 				delete(b.challenges, rec.challengeID)
 			}
 		}
-		b.finishPendingActionLocked(actionID, domain.OutcomeRejected)
+		b.finishPendingActionWithReasonLocked(actionID, domain.OutcomeRejected, "cancelled by principal")
 		b.mu.Unlock()
 		// If dispatch() is already running pre-dispatch target verification for this exact pending action,
 		// cancel its verifyCtx immediately so it aborts in <1ms without holding dispatchMu.
@@ -954,7 +1017,7 @@ func (b *SafetyBroker) HandleTakeover(reason domain.RevocationReason, detail str
 	b.recordActionVisualLocked("takeover", ev.NewEpoch, domain.ActionProposal{}, nil, domain.CompositionLayout{}, "You took over")
 	clearedChallenges := len(b.challenges) > 0
 	for id, ch := range b.challenges {
-		b.finishPendingActionLocked(ch.actionID, domain.OutcomeRejected)
+		b.finishPendingActionWithReasonLocked(ch.actionID, domain.OutcomeRejected, "broker takeover revoked")
 		delete(b.challenges, id)
 	}
 	b.mu.Unlock()
@@ -1100,19 +1163,25 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 		return b.rejected(proposal, ErrActionCapacity.Error()), ErrActionCapacity
 	}
 	leaseGen := b.leaseGen
+	var recInstGen uint64
+	if checkInstGen {
+		recInstGen = callerInstGen
+	}
 	b.actions[proposal.ActionID] = actionRecord{
-		state:        actionPending,
-		outcome:      domain.OutcomeNotStarted,
-		irreversible: irreversible,
-		principalID:  proposal.PrincipalID,
-		leaseGen:     leaseGen,
-		recordedAt:   b.nowFn(),
+		state:                actionPending,
+		outcome:              domain.OutcomeNotStarted,
+		epoch:                proposal.Epoch,
+		irreversible:         irreversible,
+		principalID:          proposal.PrincipalID,
+		principalInstanceGen: recInstGen,
+		leaseGen:             leaseGen,
+		recordedAt:           b.nowFn(),
 	}
 	b.mu.Unlock()
 
 	failReserved := func(reason string, retErr error) (domain.ActionResult, error) {
 		b.mu.Lock()
-		b.finishPendingActionLocked(proposal.ActionID, domain.OutcomeRejected)
+		b.finishPendingActionWithReasonLocked(proposal.ActionID, domain.OutcomeRejected, reason)
 		b.mu.Unlock()
 		return b.rejected(proposal, reason), retErr
 	}
@@ -1345,7 +1414,7 @@ func (b *SafetyBroker) SubmitApproval(ctx context.Context, approver ipc.Verified
 
 	failApproved := func(reason string, retErr error) (domain.ActionResult, error) {
 		b.mu.Lock()
-		b.finishPendingActionLocked(ch.actionID, domain.OutcomeRejected)
+		b.finishPendingActionWithReasonLocked(ch.actionID, domain.OutcomeRejected, reason)
 		b.recordActionVisualDeniedLocked(ch.epoch, ch.proposal, &ch.target.Window, ch.target.Layout)
 		b.mu.Unlock()
 		return b.rejected(ch.proposal, reason), retErr
@@ -1573,7 +1642,7 @@ func (b *SafetyBroker) FailPendingChallenges(reason string) int {
 	b.mu.Lock()
 	count := len(b.challenges)
 	for id, ch := range b.challenges {
-		b.finishPendingActionLocked(ch.actionID, domain.OutcomeRejected)
+		b.finishPendingActionWithReasonLocked(ch.actionID, domain.OutcomeRejected, reason)
 		b.recordActionVisualDeniedLocked(ch.epoch, ch.proposal, &ch.target.Window, ch.target.Layout)
 		delete(b.challenges, id)
 	}
@@ -1626,7 +1695,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 	failDispatch := func(reason string, retErr error) (domain.ActionResult, error) {
 		releaseVerifyCancel()
 		b.mu.Lock()
-		b.finishPendingActionLocked(proposal.ActionID, domain.OutcomeRejected)
+		b.finishPendingActionWithReasonLocked(proposal.ActionID, domain.OutcomeRejected, reason)
 		denyVisualIfPendingLocked()
 		b.mu.Unlock()
 		return b.rejected(proposal, reason), retErr
@@ -1771,7 +1840,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 		b.leaseGen == leaseGen
 	rec, hasRec := b.actions[proposal.ActionID]
 	if !leaseValid {
-		b.finishPendingActionLocked(proposal.ActionID, domain.OutcomeRejected)
+		b.finishPendingActionWithReasonLocked(proposal.ActionID, domain.OutcomeRejected, ErrNoWriteLease.Error())
 		denyVisualIfPendingLocked()
 		b.mu.Unlock()
 		releaseVerifyCancel()
@@ -1783,23 +1852,27 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 		releaseVerifyCancel()
 		return b.rejected(proposal, ErrDuplicateActionID.Error()), ErrDuplicateActionID
 	}
+	recInstGen := rec.principalInstanceGen
 	rec.state = actionDispatching
 	b.actions[proposal.ActionID] = rec
 	b.mu.Unlock()
 
-	finishAction := func(outcome domain.Outcome) {
+	finishAction := func(outcome domain.Outcome, reason string) {
 		b.mu.Lock()
 		state := actionFinished
 		if outcome == domain.OutcomeUnknown {
 			state = actionUnknown
 		}
 		b.actions[proposal.ActionID] = actionRecord{
-			state:        state,
-			outcome:      outcome,
-			irreversible: irreversible,
-			principalID:  proposal.PrincipalID,
-			leaseGen:     leaseGen,
-			recordedAt:   b.nowFn(),
+			state:                state,
+			outcome:              outcome,
+			reason:               sanitizeActionReason(reason),
+			epoch:                proposal.Epoch,
+			irreversible:         irreversible,
+			principalID:          proposal.PrincipalID,
+			principalInstanceGen: recInstGen,
+			leaseGen:             leaseGen,
+			recordedAt:           b.nowFn(),
 		}
 		b.mu.Unlock()
 	}
@@ -1812,7 +1885,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 		completedAt := b.nowFn().UTC()
 		if relErr != nil {
 			b.ledgerDegraded.Store(true)
-			finishAction(domain.OutcomeFailed)
+			finishAction(domain.OutcomeFailed, relErr.Error())
 			return domain.ActionResult{
 				ActionID:    proposal.ActionID,
 				Epoch:       proposal.Epoch,
@@ -1823,7 +1896,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 			}, relErr
 		}
 		b.ledgerDegraded.Store(false)
-		finishAction(domain.OutcomeVerified)
+		finishAction(domain.OutcomeVerified, "")
 		return domain.ActionResult{
 			ActionID:    proposal.ActionID,
 			Epoch:       proposal.Epoch,
@@ -1853,7 +1926,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 	if proposal.Action.Hold {
 		if b.ledgerDegraded.Load() {
 			denyVisualIfPending()
-			finishAction(domain.OutcomeRejected)
+			finishAction(domain.OutcomeRejected, ErrLedgerDegraded.Error())
 			return b.rejected(proposal, ErrLedgerDegraded.Error()), ErrLedgerDegraded
 		}
 		for _, k := range proposal.Action.Keys {
@@ -1862,8 +1935,9 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 				rollbackPendingHolds()
 				b.ledgerDegraded.Store(true)
 				denyVisualIfPending()
-				finishAction(domain.OutcomeFailed)
-				return b.rejected(proposal, fmt.Sprintf("ledger persistence failed: %v", err)), err
+				reason := fmt.Sprintf("ledger persistence failed: %v", err)
+				finishAction(domain.OutcomeFailed, reason)
+				return b.rejected(proposal, reason), err
 			}
 			keyHolds = append(keyHolds, pendingHold{name: k, gen: gen})
 		}
@@ -1873,8 +1947,9 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 				rollbackPendingHolds()
 				b.ledgerDegraded.Store(true)
 				denyVisualIfPending()
-				finishAction(domain.OutcomeFailed)
-				return b.rejected(proposal, fmt.Sprintf("ledger persistence failed: %v", err)), err
+				reason := fmt.Sprintf("ledger persistence failed: %v", err)
+				finishAction(domain.OutcomeFailed, reason)
+				return b.rejected(proposal, reason), err
 			}
 			btnHold = &pendingHold{name: proposal.Action.MouseButton, gen: gen}
 		}
@@ -1888,7 +1963,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 		releaseVerifyCancel()
 		rollbackPendingHolds()
 		denyVisualIfPending()
-		finishAction(domain.OutcomeRejected)
+		finishAction(domain.OutcomeRejected, "context cancelled")
 		return b.rejected(proposal, "context cancelled"), err
 	}
 	execCtx, cancel := context.WithCancel(ctx)
@@ -1905,10 +1980,11 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 		cancel()
 		rollbackPendingHolds()
 		denyVisualIfPending()
-		finishAction(domain.OutcomeRejected)
 		if b.draining.Load() {
+			finishAction(domain.OutcomeRejected, ErrBrokerDraining.Error())
 			return b.rejected(proposal, ErrBrokerDraining.Error()), ErrBrokerDraining
 		}
+		finishAction(domain.OutcomeRejected, ErrStaleEpoch.Error())
 		return b.rejected(proposal, ErrStaleEpoch.Error()), ErrStaleEpoch
 	}
 	b.inflightCancel = cancel
@@ -1991,7 +2067,11 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 	if b.retryGuard != nil {
 		b.retryGuard.MarkDispatched(proposal.ActionID, outcome)
 	}
-	finishAction(outcome)
+	var finalReason string
+	if err != nil {
+		finalReason = err.Error()
+	}
+	finishAction(outcome, finalReason)
 
 	res := domain.ActionResult{
 		ActionID:    proposal.ActionID,
@@ -2001,7 +2081,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 		CompletedAt: completedAt,
 	}
 	if err != nil {
-		res.Reason = err.Error()
+		res.Reason = finalReason
 	}
 	return res, err
 }
@@ -2253,7 +2333,13 @@ func (b *SafetyBroker) pruneExpiredChallengesLocked(now time.Time) {
 	hadAny := len(b.challenges) > 0
 	for id, ch := range b.challenges {
 		if now.After(ch.expiresAt) || !b.epochs.IsValid(ch.epoch) || ch.policyRevision != b.policyRevision.Load() {
-			b.finishPendingActionLocked(ch.actionID, domain.OutcomeRejected)
+			reason := "approval challenge expired"
+			if !b.epochs.IsValid(ch.epoch) {
+				reason = "execution epoch revoked"
+			} else if ch.policyRevision != b.policyRevision.Load() {
+				reason = "policy revision changed"
+			}
+			b.finishPendingActionWithReasonLocked(ch.actionID, domain.OutcomeRejected, reason)
 			if now.After(ch.expiresAt) || ch.policyRevision != b.policyRevision.Load() {
 				b.recordActionVisualDeniedLocked(ch.epoch, ch.proposal, &ch.target.Window, ch.target.Layout)
 			}
@@ -2266,9 +2352,14 @@ func (b *SafetyBroker) pruneExpiredChallengesLocked(now time.Time) {
 }
 
 func (b *SafetyBroker) finishPendingActionLocked(actionID string, outcome domain.Outcome) {
+	b.finishPendingActionWithReasonLocked(actionID, outcome, "")
+}
+
+func (b *SafetyBroker) finishPendingActionWithReasonLocked(actionID string, outcome domain.Outcome, reason string) {
 	if rec, ok := b.actions[actionID]; ok && rec.state == actionPending {
 		rec.state = actionFinished
 		rec.outcome = outcome
+		rec.reason = sanitizeActionReason(reason)
 		b.actions[actionID] = rec
 	}
 }
@@ -2277,9 +2368,14 @@ func (b *SafetyBroker) ensureActionCapacityLocked() bool {
 	if len(b.actions) < b.maxTrackedActions {
 		return true
 	}
-	// Pass 1: evict finished non-irreversible Rejected/Failed records first.
+	activeLeaseGen := uint64(0)
+	if b.writeOwnerID != "" && !b.writeOwnerDisconnecting {
+		activeLeaseGen = b.leaseGen
+	}
+	// Pass 1: evict finished non-irreversible Rejected/Failed records from inactive lease generations first,
+	// retaining active-lease finished records for MsgActionResult polling.
 	for id, rec := range b.actions {
-		if rec.state == actionFinished && !rec.irreversible &&
+		if rec.leaseGen != activeLeaseGen && rec.state == actionFinished && !rec.irreversible &&
 			(rec.outcome == domain.OutcomeRejected || rec.outcome == domain.OutcomeFailed) {
 			delete(b.actions, id)
 			if len(b.actions) < b.maxTrackedActions {
@@ -2287,9 +2383,52 @@ func (b *SafetyBroker) ensureActionCapacityLocked() bool {
 			}
 		}
 	}
-	// Pass 2: evict oldest finished non-irreversible OutcomeVerified/OutcomeSubmitted records so
-	// long-running brokers do not suffer permanent capacity DoS (ZCode #10), while NEVER evicting
-	// pending, dispatching, OutcomeUnknown, or irreversible records.
+	// Pass 2: evict oldest finished non-irreversible OutcomeVerified/OutcomeSubmitted records from
+	// inactive lease generations before touching the active lease generation.
+	for len(b.actions) >= b.maxTrackedActions {
+		oldestID := ""
+		var oldestAt time.Time
+		for id, rec := range b.actions {
+			if rec.leaseGen != activeLeaseGen && rec.state == actionFinished && !rec.irreversible &&
+				(rec.outcome == domain.OutcomeVerified || rec.outcome == domain.OutcomeSubmitted) {
+				if oldestID == "" || rec.recordedAt.Before(oldestAt) {
+					oldestID = id
+					oldestAt = rec.recordedAt
+				}
+			}
+		}
+		if oldestID == "" {
+			break
+		}
+		delete(b.actions, oldestID)
+	}
+	if len(b.actions) < b.maxTrackedActions {
+		return true
+	}
+	// Pass 3: fallback to oldest finished non-irreversible Rejected/Failed records in the active lease generation.
+	for len(b.actions) >= b.maxTrackedActions {
+		oldestID := ""
+		var oldestAt time.Time
+		for id, rec := range b.actions {
+			if rec.state == actionFinished && !rec.irreversible &&
+				(rec.outcome == domain.OutcomeRejected || rec.outcome == domain.OutcomeFailed) {
+				if oldestID == "" || rec.recordedAt.Before(oldestAt) {
+					oldestID = id
+					oldestAt = rec.recordedAt
+				}
+			}
+		}
+		if oldestID == "" {
+			break
+		}
+		delete(b.actions, oldestID)
+	}
+	if len(b.actions) < b.maxTrackedActions {
+		return true
+	}
+	// Pass 4: evict oldest finished non-irreversible OutcomeVerified/OutcomeSubmitted records so
+	// long-running single-lease brokers do not suffer permanent capacity DoS (ZCode #10), while
+	// NEVER evicting pending, dispatching, OutcomeUnknown, or irreversible records.
 	for len(b.actions) >= b.maxTrackedActions {
 		oldestID := ""
 		var oldestAt time.Time

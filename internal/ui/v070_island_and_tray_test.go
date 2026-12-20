@@ -25,6 +25,42 @@ func TestLiveBarCompactIslandMiniOrbRMSAndDesiredSize(t *testing.T) {
 	if opts.Width != 260 || opts.Height != 44 || !opts.DisableFocus || !opts.Panel || !opts.AlwaysOnTop {
 		t.Fatalf("unexpected compact LiveBarWindowOptions: %+v", opts)
 	}
+	if opts.Vibrancy != mygo.VibrancyNone || opts.CornerRadius != 0 {
+		t.Fatalf("LiveBarWindowOptions must use VibrancyNone and CornerRadius=0 to avoid grey backdrop, got vibrancy=%v radius=%d", opts.Vibrancy, opts.CornerRadius)
+	}
+
+	// Verify 8-locale LiveBar switch cycle visits all 8 distinct concrete languages.
+	seenLangs := make(map[Language]bool)
+	cur := LangZH
+	for i := 0; i < 8; i++ {
+		if seenLangs[cur] {
+			t.Fatalf("nextLiveBarLanguage cycled early at step %d: %v", i, cur)
+		}
+		seenLangs[cur] = true
+		cur = nextLiveBarLanguage(cur)
+	}
+	if cur != LangZH || len(seenLangs) != 8 {
+		t.Fatalf("expected full 8-locale cycle returning to LangZH, got cur=%v count=%d", cur, len(seenLangs))
+	}
+
+	// Verify ExecTaskActive / ExecTaskStage / OnCancelExecTask wiring.
+	var execCancelled int
+	lbExec := NewCompactLiveBarState(LangZH, 1)
+	lbExec.OnCancelExecTask = func() { execCancelled++ }
+	ttExec := mygoui.NewTester(func() { RenderLiveBar(lbExec) }, 260, 44)
+	defer ttExec.Close()
+	lbExec.ExecTaskActive.Set(true)
+	lbExec.ExecTaskStage.Set("正在执行")
+	ttExec.Frame()
+	if !ttExec.HasText("正在执行") {
+		t.Fatalf("expected ExecTaskStage displayed on compact bar; texts=%v", ttExec.Texts())
+	}
+	if err := ttExec.Click(copyFor(LangZH).Stop); err != nil {
+		t.Fatalf("click Stop during ExecTaskActive: %v", err)
+	}
+	if execCancelled != 1 {
+		t.Fatalf("expected OnCancelExecTask called once, got %d", execCancelled)
+	}
 
 	var sizes [][2]int
 	lb.OnDesiredSize = func(w, h int) { sizes = append(sizes, [2]int{w, h}) }
@@ -419,7 +455,7 @@ func TestQuickSettingsEightRowsAndAllSevenSubpages(t *testing.T) {
 	tt.Frame()
 
 	// Root 8 rows check (ZH) + honest amber unconfigured & missing-permission labels + zero Save button.
-	for _, want := range []string{"你的 AI", "尚未配置", "桌面技能", "语音与音效", "操作安全", "权限", "有项目未打开", "快捷键", "显示在", "登录时打开", "更多", "v0.7.4"} {
+	for _, want := range []string{"你的 AI", "尚未配置", "桌面技能", "语音与音效", "操作安全", "权限", "有项目未打开", "快捷键", "显示在", "登录时打开", "更多", "v0.7.5"} {
 		if !tt.HasText(want) {
 			t.Fatalf("root ZH missing %q; texts=%v", want, tt.Texts())
 		}

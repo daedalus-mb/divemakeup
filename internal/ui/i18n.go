@@ -159,6 +159,21 @@ type Copy struct {
 	ExecErrCleanup         string
 	ExecErrEmergencyStop   string
 	ExecErrGeneric         string
+	ExecErrNoLauncher      string
+	ExecErrShareDisabled   string
+	ExecErrTaskBusy        string
+
+	// Controlled execution task stage labels (v0.7.5)
+	ExecStagePlanning         string
+	ExecStageAwaitingApproval string
+	ExecStageExecuting        string
+	ExecStageExecutingStep    string
+	ExecStageCompleted        string
+	ExecStagePaused           string
+	ExecStageCancelled        string
+	ExecStageFailed           string
+	ModeSwitchTooltipToExec   string
+	ModeSwitchTooltipToTutor  string
 
 	// Unified Control Center (Settings)
 	SettingsTitle               string
@@ -470,6 +485,20 @@ func copyEN() Copy {
 		ExecErrCleanup:         "Cleanup unconfirmed — check broker process.",
 		ExecErrEmergencyStop:   "Emergency stop unconfirmed — verify broker stopped.",
 		ExecErrGeneric:         "Controlled execution unavailable — check permissions.",
+		ExecErrNoLauncher:      "Controlled execution is unavailable: launcher is not connected.",
+		ExecErrShareDisabled:   "Enable screen sharing and select an authorized display in Screen & Permissions before running desktop actions.",
+		ExecErrTaskBusy:        "A controlled execution task is already running. Cancel or wait for it to finish.",
+
+		ExecStagePlanning:         "Planning…",
+		ExecStageAwaitingApproval: "Waiting for approval…",
+		ExecStageExecuting:        "Executing…",
+		ExecStageExecutingStep:    "Executing step %d/%d…",
+		ExecStageCompleted:        "Done",
+		ExecStagePaused:           "Paused",
+		ExecStageCancelled:        "Cancelled",
+		ExecStageFailed:           "Execution failed",
+		ModeSwitchTooltipToExec:   "Switch to Controlled Execution",
+		ModeSwitchTooltipToTutor:  "Switch back to Tutor mode",
 
 		SettingsTitle:               "Dive Makeup Control Center",
 		NavGeneral:                  "General",
@@ -750,6 +779,20 @@ func copyZH() Copy {
 		ExecErrCleanup:         "停止清理未确认，请检查后台状态。",
 		ExecErrEmergencyStop:   "紧急停止未收到确认，请检查后台进程。",
 		ExecErrGeneric:         "受控执行暂不可用，请检查系统权限。",
+		ExecErrNoLauncher:      "受控执行暂不可用：未连接到启动器。",
+		ExecErrShareDisabled:   "请先在「屏幕与权限」中授权共享屏幕并选择显示器后再执行桌面操作。",
+		ExecErrTaskBusy:        "当前已有受控执行任务正在运行，请先取消或等待完成后再提交。",
+
+		ExecStagePlanning:         "正在规划…",
+		ExecStageAwaitingApproval: "等待审批确认…",
+		ExecStageExecuting:        "正在执行…",
+		ExecStageExecutingStep:    "正在执行第 %d/%d 步…",
+		ExecStageCompleted:        "已完成",
+		ExecStagePaused:           "已暂停",
+		ExecStageCancelled:        "已取消",
+		ExecStageFailed:           "执行失败",
+		ModeSwitchTooltipToExec:   "切换到受控执行模式",
+		ModeSwitchTooltipToTutor:  "切回只读教学模式",
 
 		SettingsTitle:               "Dive Makeup 控制中心",
 		NavGeneral:                  "通用",

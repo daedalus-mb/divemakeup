@@ -1,17 +1,21 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/control"
@@ -142,10 +146,187 @@ func parseShareMode(raw string) (domain.ShareMode, error) {
 	}
 }
 
+const (
+	maxStdinBootstrapBytes = 128 * 1024
+	approvalPollInterval   = 200 * time.Millisecond
+	defaultApprovalWait    = 60 * time.Second
+	maxRunTimeout          = 30 * time.Minute
+	progressLinePrefix     = "DIVE_PROGRESS:"
+)
+
+type stdinBootstrapPayload struct {
+	TicketPath string `json:"ticket_path"`
+	Prompt     string `json:"prompt"`
+}
+
+func readStdinBootstrap(r io.Reader) (stdinBootstrapPayload, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, maxStdinBootstrapBytes+1))
+	if err != nil {
+		return stdinBootstrapPayload{}, fmt.Errorf("read stdin bootstrap: %w", err)
+	}
+	defer clear(raw)
+	if len(raw) == 0 || len(raw) > maxStdinBootstrapBytes {
+		return stdinBootstrapPayload{}, fmt.Errorf("stdin bootstrap payload must be 1..%d bytes", maxStdinBootstrapBytes)
+	}
+	var payload stdinBootstrapPayload
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&payload); err != nil {
+		return stdinBootstrapPayload{}, fmt.Errorf("decode stdin bootstrap JSON: %w", err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return stdinBootstrapPayload{}, errors.New("unexpected trailing data in stdin bootstrap")
+	}
+	payload.TicketPath = strings.TrimSpace(payload.TicketPath)
+	payload.Prompt = strings.TrimSpace(payload.Prompt)
+	if payload.TicketPath == "" || payload.Prompt == "" {
+		return stdinBootstrapPayload{}, errors.New("stdin bootstrap requires non-empty ticket_path and prompt")
+	}
+	return payload, nil
+}
+
+func parseExcludePIDs(single int, csv string) ([]int, error) {
+	seen := make(map[int]struct{})
+	var out []int
+	add := func(pid int) {
+		if pid <= 0 {
+			return
+		}
+		if _, dup := seen[pid]; dup {
+			return
+		}
+		seen[pid] = struct{}{}
+		out = append(out, pid)
+	}
+	if single < 0 {
+		return nil, fmt.Errorf("invalid -classic-exclude-pid %d", single)
+	}
+	add(single)
+	if strings.TrimSpace(csv) != "" {
+		for _, part := range strings.Split(csv, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed == "" {
+				continue
+			}
+			pid, err := strconv.Atoi(trimmed)
+			if err != nil || pid <= 0 {
+				return nil, fmt.Errorf("invalid PID in -classic-exclude-pids: %q", trimmed)
+			}
+			add(pid)
+		}
+	}
+	return out, nil
+}
+
+func sanitizeProgressDetail(raw string) string {
+	redacted := telemetry.RedactString(strings.ToValidUTF8(strings.TrimSpace(raw), ""))
+	var b strings.Builder
+	for _, r := range redacted {
+		if r == '\r' || r == '\n' || r == '\t' {
+			b.WriteByte(' ')
+			continue
+		}
+		if unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	clean := strings.Join(strings.Fields(b.String()), " ")
+	runes := []rune(clean)
+	if len(runes) > 160 {
+		return string(runes[:160])
+	}
+	return clean
+}
+
+func emitProgressLine(w io.Writer, mu *sync.Mutex, stage string, step int, detail string) {
+	if w == nil {
+		return
+	}
+	switch stage {
+	case "planning", "awaiting_approval", "executing":
+	default:
+		return
+	}
+	msg := struct {
+		Stage  string `json:"stage"`
+		Step   int    `json:"step"`
+		Detail string `json:"detail"`
+	}{
+		Stage:  stage,
+		Step:   step,
+		Detail: sanitizeProgressDetail(detail),
+	}
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	mu.Lock()
+	_, _ = fmt.Fprintf(w, "%s%s\n", progressLinePrefix, raw)
+	mu.Unlock()
+}
+
+func waitApprovalActionResult(ctx context.Context, client *ipc.Client, actionID string, expectedEpoch uint64, approvalWait time.Duration) (domain.ActionResult, error) {
+	if approvalWait <= 0 {
+		approvalWait = defaultApprovalWait
+	}
+	waitCtx, waitCancel := context.WithTimeout(ctx, approvalWait)
+	defer waitCancel()
+
+	pollOnce := func() (domain.ActionResult, bool, error) {
+		pollCtx, pollCancel := context.WithTimeout(waitCtx, 3*time.Second)
+		defer pollCancel()
+		var resp ipc.ActionResultResponse
+		if err := client.Call(pollCtx, ipc.MsgActionResult, ipc.ActionResultRequest{ActionID: actionID}, &resp); err != nil {
+			return domain.ActionResult{ActionID: actionID, Epoch: expectedEpoch, Outcome: domain.OutcomeUnknown, Reason: err.Error()}, true, err
+		}
+		if resp.Epoch != 0 && resp.Epoch != expectedEpoch {
+			err := fmt.Errorf("classic wait approval: execution epoch changed (%d -> %d)", expectedEpoch, resp.Epoch)
+			return domain.ActionResult{ActionID: actionID, Epoch: resp.Epoch, Outcome: domain.OutcomeUnknown, Reason: err.Error()}, true, err
+		}
+		switch resp.State {
+		case "finished":
+			return domain.ActionResult{
+				ActionID: actionID,
+				Epoch:    resp.Epoch,
+				Outcome:  resp.Outcome,
+				Reason:   resp.Reason,
+			}, true, nil
+		case "pending", "dispatching":
+			return domain.ActionResult{}, false, nil
+		case "unknown":
+			err := errors.New("classic wait approval: broker reported unknown action state")
+			return domain.ActionResult{ActionID: actionID, Epoch: resp.Epoch, Outcome: domain.OutcomeUnknown, Reason: err.Error()}, true, err
+		default:
+			err := fmt.Errorf("classic wait approval: unrecognized action state %q", resp.State)
+			return domain.ActionResult{ActionID: actionID, Epoch: resp.Epoch, Outcome: domain.OutcomeUnknown, Reason: err.Error()}, true, err
+		}
+	}
+
+	if res, done, err := pollOnce(); done {
+		return res, err
+	}
+	tick := time.NewTicker(approvalPollInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-waitCtx.Done():
+			err := fmt.Errorf("classic wait approval: %w", waitCtx.Err())
+			return domain.ActionResult{ActionID: actionID, Epoch: expectedEpoch, Outcome: domain.OutcomeUnknown, Reason: err.Error()}, err
+		case <-tick.C:
+			if res, done, err := pollOnce(); done {
+				return res, err
+			}
+		}
+	}
+}
+
 func runClassicTask(
 	logger *slog.Logger,
 	configPath, ticketFile, taskID, prompt, provider, endpoint, model, apiKeyEnv, shareModeStr, displayIDsCSV string,
-	excludePID, maxSteps int,
+	excludePIDs []int,
+	maxSteps int,
 	approvalWait time.Duration,
 	resumeCheckpointFile string,
 ) int {
@@ -176,7 +357,22 @@ func runClassicTask(
 		return 1
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	runTimeout := 3 * time.Minute
+	if approvalWait > 0 {
+		if maxSteps <= 0 {
+			runTimeout += approvalWait
+		} else if approvalWait >= maxRunTimeout {
+			runTimeout = maxRunTimeout
+		} else if rem := maxRunTimeout - runTimeout; int64(maxSteps) >= int64(rem/approvalWait) {
+			runTimeout = maxRunTimeout
+		} else {
+			runTimeout += time.Duration(maxSteps) * approvalWait
+		}
+		if runTimeout > maxRunTimeout {
+			runTimeout = maxRunTimeout
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
 
 	client, err := ipc.Dial(ctx, ticket.SocketPath, ticket.PrincipalID, secret)
@@ -314,10 +510,6 @@ func runClassicTask(
 	decider := buildRuntimeDecisionRouterWithPolicy(persistedCfg.Decision, persistedCfg.LocalLLM, secReader, persistedCfg.Privacy.AllowLANPlaintextHTTP, logger)
 	vlmGrounder := buildRuntimeVLMGrounderWithPolicy(persistedCfg.Grounding, persistedCfg.LocalLLM, secReader, persistedCfg.Privacy.AllowLANPlaintextHTTP, logger)
 
-	var excludePIDs []int
-	if excludePID > 0 {
-		excludePIDs = []int{excludePID}
-	}
 	rawObs := observe.New(observe.Options{ExcludePIDs: excludePIDs})
 	defer rawObs.Close()
 	obsAdapter := &exclusionAwareObserver{
@@ -359,6 +551,7 @@ func runClassicTask(
 		return out, snap.Truncated
 	}
 
+	var progressMu sync.Mutex
 	eng, err := classic.NewEngine(classic.Config{
 		SessionID:            lease.SessionID,
 		PrincipalID:          ticket.PrincipalID,
@@ -378,6 +571,12 @@ func runClassicTask(
 		AXSnapshotFn:         axSnapshotFn,
 		MaxImagesPerTask:     plannerMaxImages,
 		MaxImageBytesPerTask: plannerMaxImageBytes,
+		WaitApproval: func(wctx context.Context, actionID string, expectedEpoch uint64) (domain.ActionResult, error) {
+			return waitApprovalActionResult(wctx, client, actionID, expectedEpoch, approvalWait)
+		},
+		OnProgress: func(stage string, step int, detail string) {
+			emitProgressLine(os.Stderr, &progressMu, stage, step, detail)
+		},
 		// Substantive PostVerifier: checks real UI/window/digest state change, NOT timestamp-based ObservationID (Codex P1-1, ZCode P1-1).
 		PostVerifier: func(_ context.Context, before, after domain.ObservationSnapshot, _ domain.Action) (bool, string) {
 			if after.SelfPolluted {
@@ -483,8 +682,10 @@ func main() {
 	classicShareMode := flag.String("classic-share-mode", "follow_active", "Share mode: follow_active, pinned_display, or explicit_displays")
 	classicDisplayIDs := flag.String("classic-display-ids", "", "Comma-separated authorized display IDs for pinned/explicit share modes")
 	classicExcludePID := flag.Int("classic-exclude-pid", 0, "Optional companion GUI PID to exclude from Classic capture")
+	classicExcludePIDs := flag.String("classic-exclude-pids", "", "Optional comma-separated companion PIDs to exclude from Classic capture")
+	stdinBootstrap := flag.Bool("stdin-bootstrap", false, "Read bounded JSON {\"ticket_path\":\"...\",\"prompt\":\"...\"} once from stdin (mutually exclusive with -ticket-file, -classic-prompt-stdin, -proposal-file -)")
 	classicMaxSteps := flag.Int("classic-max-steps", 8, "Maximum discrete Classic Engine iterations")
-	classicApprovalWait := flag.Duration("classic-approval-wait", 45*time.Second, "Keep IPC lease alive while awaiting isolated approval decision")
+	classicApprovalWait := flag.Duration("classic-approval-wait", defaultApprovalWait, "Keep IPC lease alive while awaiting isolated approval decision")
 	classicResumeCheckpoint := flag.String("classic-resume-checkpoint", "", "Optional CheckpointState JSON file for fail-closed Classic Engine resume")
 	flag.Parse()
 
@@ -498,6 +699,23 @@ func main() {
 		logger.Error("fail-closed: -classic-prompt is rejected because inline argv exposes task goals in process listings; migrate to -classic-prompt-file <path> or -classic-prompt-stdin")
 		os.Exit(1)
 	}
+	if *stdinBootstrap {
+		if *ticketFile != "" || *classicPromptStdin || strings.TrimSpace(*proposalFile) != "" || strings.TrimSpace(*classicPromptFile) != "" {
+			logger.Error("fail-closed: -stdin-bootstrap is mutually exclusive with -ticket-file, -classic-prompt-stdin, -classic-prompt-file, and -proposal-file")
+			os.Exit(1)
+		}
+		excludePIDs, pErr := parseExcludePIDs(*classicExcludePID, *classicExcludePIDs)
+		if pErr != nil {
+			logger.Error("parse exclude PIDs failed", "err", pErr)
+			os.Exit(1)
+		}
+		boot, bErr := readStdinBootstrap(os.Stdin)
+		if bErr != nil {
+			logger.Error("read stdin bootstrap failed", "err", bErr)
+			os.Exit(1)
+		}
+		os.Exit(runClassicTask(logger, *configPath, boot.TicketPath, *classicTaskID, boot.Prompt, *classicProvider, *classicEndpoint, *classicModel, *classicKeyEnv, *classicShareMode, *classicDisplayIDs, excludePIDs, *classicMaxSteps, *classicApprovalWait, *classicResumeCheckpoint))
+	}
 
 	if *readonlyBridge {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -510,6 +728,11 @@ func main() {
 	}
 
 	if *ticketFile != "" && (strings.TrimSpace(*classicPromptFile) != "" || *classicPromptStdin || strings.TrimSpace(*classicResumeCheckpoint) != "") {
+		excludePIDs, pErr := parseExcludePIDs(*classicExcludePID, *classicExcludePIDs)
+		if pErr != nil {
+			logger.Error("parse exclude PIDs failed", "err", pErr)
+			os.Exit(1)
+		}
 		resolvedPrompt, promptErr := loadClassicPrompt(*classicPromptFile, *classicPromptStdin)
 		if promptErr != nil {
 			logger.Error("load classic prompt failed", "err", promptErr)
@@ -519,7 +742,7 @@ func main() {
 			logger.Error("load classic prompt failed: empty task goal")
 			os.Exit(1)
 		}
-		os.Exit(runClassicTask(logger, *configPath, *ticketFile, *classicTaskID, resolvedPrompt, *classicProvider, *classicEndpoint, *classicModel, *classicKeyEnv, *classicShareMode, *classicDisplayIDs, *classicExcludePID, *classicMaxSteps, *classicApprovalWait, *classicResumeCheckpoint))
+		os.Exit(runClassicTask(logger, *configPath, *ticketFile, *classicTaskID, resolvedPrompt, *classicProvider, *classicEndpoint, *classicModel, *classicKeyEnv, *classicShareMode, *classicDisplayIDs, excludePIDs, *classicMaxSteps, *classicApprovalWait, *classicResumeCheckpoint))
 	}
 
 	if *ticketFile != "" {

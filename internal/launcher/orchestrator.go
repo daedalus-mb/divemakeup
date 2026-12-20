@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -14,18 +15,22 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
+	"github.com/web-casa/divemakeup/internal/buildflags"
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/ipc"
+	"github.com/web-casa/divemakeup/internal/telemetry"
 )
 
 // Version is stamped at release build time via -ldflags "-X github.com/web-casa/divemakeup/internal/launcher.Version=...".
-var Version = "0.7.4"
+var Version = "0.7.5"
 
 const (
 	defaultControlHeartbeat = 5 * time.Second
@@ -302,7 +307,84 @@ type Orchestrator struct {
 	approvalProc   *managedProc
 	supervisorProc *managedProc
 	mcpProcs       map[*managedProc]struct{}
+	activeExecJob  *activeExecJob
+	lastExecTask   execTaskSnapshot
 	lastErr        string
+}
+
+type activeExecJob struct {
+	jobID      string
+	ownerID    string
+	gen        uint64
+	mp         *managedProc
+	cancelCh   chan struct{}
+	cancelOnce sync.Once
+	cancelFlag atomic.Bool
+	done       chan struct{}
+	doneOnce   sync.Once
+}
+
+func (j *activeExecJob) markCancelled() {
+	j.cancelFlag.Store(true)
+	j.cancelOnce.Do(func() { close(j.cancelCh) })
+}
+
+func (j *activeExecJob) markDone() {
+	j.doneOnce.Do(func() { close(j.done) })
+}
+
+type execTaskSnapshot struct {
+	taskID          string
+	jobID           string
+	ownerID         string
+	state           string
+	stepCount       int
+	maxSteps        int
+	summary         string
+	clarifyQuestion string
+	detail          string
+	updatedAtUnixMs int64
+}
+
+func (s execTaskSnapshot) toPayload() *ipc.ExecTaskStatusPayload {
+	return &ipc.ExecTaskStatusPayload{
+		TaskID:          s.taskID,
+		JobID:           s.jobID,
+		State:           s.state,
+		StepCount:       s.stepCount,
+		MaxSteps:        s.maxSteps,
+		Summary:         s.summary,
+		ClarifyQuestion: s.clarifyQuestion,
+		Detail:          s.detail,
+		UpdatedAtUnixMs: s.updatedAtUnixMs,
+	}
+}
+
+func sanitizeLauncherText(raw string, maxBytes int) string {
+	clean := telemetry.RedactString(strings.ToValidUTF8(strings.TrimSpace(raw), ""))
+	var b strings.Builder
+	for _, r := range clean {
+		if r == '\r' || r == '\n' || r == '\t' {
+			b.WriteByte(' ')
+			continue
+		}
+		if unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	norm := strings.Join(strings.Fields(b.String()), " ")
+	if maxBytes <= 0 || len(norm) <= maxBytes {
+		return norm
+	}
+	cut := 0
+	for idx, r := range norm {
+		if idx+len(string(r)) > maxBytes {
+			break
+		}
+		cut = idx + len(string(r))
+	}
+	return norm[:cut]
 }
 
 // New creates an Orchestrator, validates sibling binaries, provisions a short owner-only 0700
@@ -560,6 +642,9 @@ func (o *Orchestrator) RunUI(ctx context.Context, uiArgs []string, initialConsen
 // bootstrap, dive-supervisor outside Windows Job Object, and persistent cmd/dive-approval)
 // ONLY when consentAck is explicitly true (ADR-0004 fail-closed, serialized under opMu — Codex P1-07).
 func (o *Orchestrator) EnableExecution(ctx context.Context, consentAck bool) (ExecutionStatus, error) {
+	if buildflags.DisableControlledExecution {
+		return ExecutionStatus{Mode: "tutor"}, errors.New("launcher: controlled execution is disabled on this build")
+	}
 	if !consentAck {
 		return ExecutionStatus{Mode: "tutor"}, errors.New("launcher: explicit user consent required to enable controlled execution")
 	}
@@ -570,6 +655,9 @@ func (o *Orchestrator) EnableExecution(ctx context.Context, consentAck bool) (Ex
 }
 
 func (o *Orchestrator) enableExecutionLocked(ctx context.Context) (ExecutionStatus, error) {
+	if buildflags.DisableControlledExecution {
+		return ExecutionStatus{Mode: "tutor"}, errors.New("launcher: controlled execution is disabled on this build")
+	}
 	o.mu.Lock()
 	if o.closed {
 		o.mu.Unlock()
@@ -851,7 +939,7 @@ func (o *Orchestrator) watchExecutionChildren(gen uint64, bc *ipc.Client, broker
 		return
 	}
 	o.logger.Warn("critical controlled-execution child terminated; revoking execution plane fail-closed", "reason", reason)
-	_ = o.DisableExecution(context.Background(), reason)
+	_ = o.disableExecutionIfGen(context.Background(), gen, reason)
 }
 
 func (o *Orchestrator) dialBrokerWithRetry(ctx context.Context, brokerMP *managedProc, brokerStderr *boundedStderrCapture, principalID string, secret []byte) (*ipc.Client, error) {
@@ -935,11 +1023,21 @@ func (o *Orchestrator) provisionBrokerPeer(ctx context.Context, role domain.Prin
 func (o *Orchestrator) DisableExecution(ctx context.Context, reason string) error {
 	o.opMu.Lock()
 	defer o.opMu.Unlock()
-	return o.disableExecutionLocked(ctx, reason)
+	return o.disableExecutionLocked(ctx, 0, reason)
 }
 
-func (o *Orchestrator) disableExecutionLocked(ctx context.Context, reason string) error {
+func (o *Orchestrator) disableExecutionIfGen(ctx context.Context, expectedGen uint64, reason string) error {
+	o.opMu.Lock()
+	defer o.opMu.Unlock()
+	return o.disableExecutionLocked(ctx, expectedGen, reason)
+}
+
+func (o *Orchestrator) disableExecutionLocked(ctx context.Context, expectedGen uint64, reason string) error {
 	o.mu.Lock()
+	if expectedGen != 0 && o.transitionGen != expectedGen {
+		o.mu.Unlock()
+		return nil
+	}
 	o.transitionGen++
 	myGen := o.transitionGen
 	bc := o.brokerClient
@@ -947,6 +1045,18 @@ func (o *Orchestrator) disableExecutionLocked(ctx context.Context, reason string
 	brokerMP := o.brokerProc
 	appMP := o.approvalProc
 	supMP := o.supervisorProc
+	activeJob := o.activeExecJob
+	var jobMP *managedProc
+	if activeJob != nil {
+		activeJob.markCancelled()
+		jobMP = activeJob.mp
+		if o.lastExecTask.jobID == activeJob.jobID {
+			o.lastExecTask.state = "cancelled"
+			o.lastExecTask.summary = "Task cancelled"
+			o.lastExecTask.detail = sanitizeLauncherText(reason, 240)
+			o.lastExecTask.updatedAtUnixMs = time.Now().UTC().UnixMilli()
+		}
+	}
 	mcps := make([]*managedProc, 0, len(o.mcpProcs))
 	for mp := range o.mcpProcs {
 		mcps = append(mcps, mp)
@@ -968,7 +1078,18 @@ func (o *Orchestrator) disableExecutionLocked(ctx context.Context, reason string
 		hbCancel()
 	}
 
-	// 1. Stop any running proposers / MCP sessions before draining broker.
+	// 1. Stop any active runtime exec task and MCP sessions before draining broker.
+	if jobMP != nil {
+		jobMP.stopBounded(2 * time.Second)
+	}
+	if activeJob != nil {
+		timer := time.NewTimer(2500 * time.Millisecond)
+		select {
+		case <-activeJob.done:
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
 	for _, mp := range mcps {
 		mp.stopBounded(2 * time.Second)
 	}
@@ -1181,7 +1302,13 @@ func (o *Orchestrator) handleControlIPC(ctx context.Context, vp ipc.VerifiedPrin
 			bc := o.brokerClient
 			mode := o.mode
 			appPID := o.approvalProc.pid()
+			activeJob := o.activeExecJob
 			o.mu.Unlock()
+			// Codex P0: Send MsgEmergencyStop to dive-broker FIRST immediately without holding task/exec wait locks;
+			// concurrently signal/kill any active dive-runtime task so revocation is never delayed by reaping.
+			if activeJob != nil {
+				go o.cancelExecJobProcess(activeJob, "emergency stop")
+			}
 			if bc == nil {
 				return ipc.UserIntentResponse{
 					Mode:        mode,
@@ -1209,6 +1336,15 @@ func (o *Orchestrator) handleControlIPC(ctx context.Context, vp ipc.VerifiedPrin
 				BrokerReady: true,
 				Detail:      fmt.Sprintf("revoked epoch %d -> %d", stopResp.OldEpoch, stopResp.NewEpoch),
 			}, nil
+
+		case "run_exec_task":
+			return o.handleRunExecTask(vp, req)
+
+		case "exec_task_status":
+			return o.handleExecTaskStatus(vp, req)
+
+		case "cancel_exec_task":
+			return o.handleCancelExecTask(vp, req)
 
 		case "local_llm_status":
 			st := o.localLLM.Status()
@@ -1270,7 +1406,7 @@ func (o *Orchestrator) Close(ctx context.Context) error {
 	o.uiProc = nil
 	o.mu.Unlock()
 
-	errExec := o.disableExecutionLocked(ctx, "launcher shutdown")
+	errExec := o.disableExecutionLocked(ctx, 0, "launcher shutdown")
 	o.closeCLIBridge()
 	var errLocal error
 	if o.localLLM != nil {
@@ -1297,6 +1433,590 @@ func (o *Orchestrator) currentMode() string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.mode
+}
+
+const (
+	maxExecTaskPromptBytes        = 64 * 1024
+	maxRuntimeStdinBootstrapBytes = 128 * 1024
+	maxExecTaskStepsLimit         = 25
+	defaultExecTaskSteps          = 8
+	maxRuntimeStdoutBytes         = 256 * 1024
+)
+
+func (o *Orchestrator) cancelExecJobProcess(job *activeExecJob, reason string) {
+	o.mu.Lock()
+	job.markCancelled()
+	mp := job.mp
+	if o.lastExecTask.jobID == job.jobID &&
+		(o.lastExecTask.state == "running" || o.lastExecTask.state == "awaiting_approval") {
+		o.lastExecTask.state = "cancelled"
+		o.lastExecTask.summary = "Cancelling task"
+		o.lastExecTask.detail = sanitizeLauncherText(reason, 240)
+		o.lastExecTask.updatedAtUnixMs = time.Now().UTC().UnixMilli()
+	}
+	o.mu.Unlock()
+	if mp != nil {
+		mp.stopBounded(2 * time.Second)
+	}
+}
+
+func (o *Orchestrator) handleRunExecTask(vp ipc.VerifiedPrincipal, req ipc.UserIntentRequest) (ipc.UserIntentResponse, error) {
+	if buildflags.DisableControlledExecution {
+		return ipc.UserIntentResponse{}, errors.New("launcher: controlled execution is disabled on this build")
+	}
+	prompt := strings.TrimSpace(req.Prompt)
+	if prompt == "" {
+		return ipc.UserIntentResponse{}, errors.New("launcher: execution task prompt is required")
+	}
+	if len(prompt) > maxExecTaskPromptBytes {
+		return ipc.UserIntentResponse{}, fmt.Errorf("launcher: execution task prompt exceeds %d bytes", maxExecTaskPromptBytes)
+	}
+	shareMode := strings.ToLower(strings.TrimSpace(req.ShareMode))
+	if shareMode == "" {
+		shareMode = "follow_active"
+	}
+	switch shareMode {
+	case "follow_active", "pinned_display", "explicit_displays":
+	default:
+		return ipc.UserIntentResponse{}, fmt.Errorf("launcher: invalid share_mode %q", shareMode)
+	}
+	var displayIDs []string
+	for _, id := range req.DisplayIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			displayIDs = append(displayIDs, trimmed)
+		}
+	}
+	if shareMode != "follow_active" && len(displayIDs) == 0 {
+		return ipc.UserIntentResponse{}, errors.New("launcher: display_ids required for pinned_display/explicit_displays")
+	}
+	maxSteps := req.MaxSteps
+	if maxSteps <= 0 {
+		maxSteps = defaultExecTaskSteps
+	}
+	if maxSteps > maxExecTaskStepsLimit {
+		maxSteps = maxExecTaskStepsLimit
+	}
+
+	suffix, err := randHex12()
+	if err != nil {
+		return ipc.UserIntentResponse{}, fmt.Errorf("launcher: generate task ID: %w", err)
+	}
+	jobID := "job-" + suffix[:12]
+	taskID := "task-" + suffix[12:]
+	nowMs := time.Now().UTC().UnixMilli()
+
+	o.mu.Lock()
+	if o.closed {
+		o.mu.Unlock()
+		return ipc.UserIntentResponse{}, errors.New("launcher: orchestrator closed")
+	}
+	if o.mode != "controlled_exec" || o.brokerClient == nil {
+		o.mu.Unlock()
+		return ipc.UserIntentResponse{}, errors.New("launcher: controlled_exec mode must be active before running execution tasks")
+	}
+	if o.activeExecJob != nil {
+		o.mu.Unlock()
+		return ipc.UserIntentResponse{}, errors.New("launcher: another execution task is already running")
+	}
+	job := &activeExecJob{
+		jobID:    jobID,
+		ownerID:  vp.PrincipalID,
+		gen:      o.transitionGen,
+		cancelCh: make(chan struct{}),
+		done:     make(chan struct{}),
+	}
+	uiPID := o.uiPID
+	appPID := o.approvalProc.pid()
+	o.activeExecJob = job
+	o.lastExecTask = execTaskSnapshot{
+		taskID:          taskID,
+		jobID:           jobID,
+		ownerID:         vp.PrincipalID,
+		state:           "running",
+		stepCount:       0,
+		maxSteps:        maxSteps,
+		summary:         "Starting task",
+		updatedAtUnixMs: nowMs,
+	}
+	snap := o.lastExecTask.toPayload()
+	o.mu.Unlock()
+
+	go o.runExecTaskAsync(job, taskID, prompt, shareMode, displayIDs, maxSteps, uiPID, appPID)
+
+	return ipc.UserIntentResponse{
+		Mode:        "controlled_exec",
+		ApprovalPID: appPID,
+		BrokerReady: true,
+		ExecTask:    snap,
+	}, nil
+}
+
+func (o *Orchestrator) handleExecTaskStatus(vp ipc.VerifiedPrincipal, req ipc.UserIntentRequest) (ipc.UserIntentResponse, error) {
+	reqJobID := strings.TrimSpace(req.JobID)
+	o.mu.Lock()
+	mode := o.mode
+	appPID := o.approvalProc.pid()
+	ready := o.brokerClient != nil && mode == "controlled_exec"
+	last := o.lastExecTask
+	o.mu.Unlock()
+
+	if last.jobID == "" {
+		if reqJobID != "" {
+			return ipc.UserIntentResponse{}, errors.New("launcher: execution task job not found")
+		}
+		return ipc.UserIntentResponse{
+			Mode:        mode,
+			ApprovalPID: appPID,
+			BrokerReady: ready,
+			ExecTask:    &ipc.ExecTaskStatusPayload{State: "idle"},
+		}, nil
+	}
+	if last.ownerID != vp.PrincipalID {
+		return ipc.UserIntentResponse{}, ipc.ErrForbiddenRole
+	}
+	if reqJobID != "" && last.jobID != reqJobID {
+		return ipc.UserIntentResponse{}, errors.New("launcher: execution task job not found")
+	}
+	return ipc.UserIntentResponse{
+		Mode:        mode,
+		ApprovalPID: appPID,
+		BrokerReady: ready,
+		ExecTask:    last.toPayload(),
+	}, nil
+}
+
+func (o *Orchestrator) handleCancelExecTask(vp ipc.VerifiedPrincipal, req ipc.UserIntentRequest) (ipc.UserIntentResponse, error) {
+	reqJobID := strings.TrimSpace(req.JobID)
+	o.mu.Lock()
+	mode := o.mode
+	appPID := o.approvalProc.pid()
+	ready := o.brokerClient != nil && mode == "controlled_exec"
+	active := o.activeExecJob
+	last := o.lastExecTask
+	if active == nil {
+		o.mu.Unlock()
+		if last.jobID == "" {
+			if reqJobID != "" {
+				return ipc.UserIntentResponse{}, errors.New("launcher: execution task job not found")
+			}
+			return ipc.UserIntentResponse{
+				Mode:        mode,
+				ApprovalPID: appPID,
+				BrokerReady: ready,
+				ExecTask:    &ipc.ExecTaskStatusPayload{State: "idle"},
+			}, nil
+		}
+		if last.ownerID != vp.PrincipalID {
+			return ipc.UserIntentResponse{}, ipc.ErrForbiddenRole
+		}
+		if reqJobID != "" && last.jobID != reqJobID {
+			return ipc.UserIntentResponse{}, errors.New("launcher: execution task job not found")
+		}
+		return ipc.UserIntentResponse{
+			Mode:        mode,
+			ApprovalPID: appPID,
+			BrokerReady: ready,
+			ExecTask:    last.toPayload(),
+		}, nil
+	}
+	if active.ownerID != vp.PrincipalID {
+		o.mu.Unlock()
+		return ipc.UserIntentResponse{}, ipc.ErrForbiddenRole
+	}
+	if reqJobID != "" && reqJobID != active.jobID {
+		o.mu.Unlock()
+		return ipc.UserIntentResponse{}, errors.New("launcher: execution task job ID mismatch")
+	}
+	active.markCancelled()
+	mp := active.mp
+	if o.lastExecTask.jobID == active.jobID {
+		o.lastExecTask.state = "cancelled"
+		o.lastExecTask.summary = "Cancelling task"
+		o.lastExecTask.updatedAtUnixMs = time.Now().UTC().UnixMilli()
+	}
+	o.mu.Unlock()
+
+	// Cancel ONLY the launcher-spawned dive-runtime process; never revoke unrelated MCP leases.
+	if mp != nil {
+		mp.stopBounded(2 * time.Second)
+	}
+	timer := time.NewTimer(2500 * time.Millisecond)
+	select {
+	case <-active.done:
+	case <-timer.C:
+	}
+	timer.Stop()
+
+	o.mu.Lock()
+	resSnap := o.lastExecTask
+	mode = o.mode
+	appPID = o.approvalProc.pid()
+	ready = o.brokerClient != nil && mode == "controlled_exec"
+	o.mu.Unlock()
+	return ipc.UserIntentResponse{
+		Mode:        mode,
+		ApprovalPID: appPID,
+		BrokerReady: ready,
+		ExecTask:    resSnap.toPayload(),
+	}, nil
+}
+
+func (o *Orchestrator) runExecTaskAsync(
+	job *activeExecJob,
+	taskID, prompt, shareMode string,
+	displayIDs []string,
+	maxSteps, uiPID, appPID int,
+) {
+	var unconsumedTicket string
+	defer func() {
+		if unconsumedTicket != "" {
+			_ = os.Remove(unconsumedTicket)
+		}
+		o.mu.Lock()
+		if o.activeExecJob == job {
+			o.activeExecJob = nil
+		}
+		o.mu.Unlock()
+		job.markDone()
+	}()
+
+	finishJob := func(state, summary, detail string) {
+		o.mu.Lock()
+		if o.lastExecTask.jobID == job.jobID {
+			o.lastExecTask.state = state
+			if summary != "" {
+				o.lastExecTask.summary = sanitizeLauncherText(summary, 240)
+			}
+			o.lastExecTask.detail = sanitizeLauncherText(detail, 512)
+			o.lastExecTask.updatedAtUnixMs = time.Now().UTC().UnixMilli()
+		}
+		o.mu.Unlock()
+	}
+
+	isStaleOrCancelled := func() bool {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		return job.cancelFlag.Load() || o.closed || o.mode != "controlled_exec" || o.transitionGen != job.gen
+	}
+
+	if isStaleOrCancelled() {
+		finishJob("cancelled", "Task cancelled", "")
+		return
+	}
+
+	bins, err := DiscoverSiblingBinaries(o.bins.Dir)
+	if err != nil {
+		finishJob("failed", "Sibling binary verification failed", err.Error())
+		return
+	}
+
+	args := []string{
+		"-stdin-bootstrap",
+		"-classic-task-id", taskID,
+		"-classic-share-mode", shareMode,
+		"-classic-max-steps", strconv.Itoa(maxSteps),
+	}
+	if len(displayIDs) > 0 {
+		args = append(args, "-classic-display-ids", strings.Join(displayIDs, ","))
+	}
+	var exclPIDs []string
+	if uiPID > 0 {
+		exclPIDs = append(exclPIDs, strconv.Itoa(uiPID))
+	}
+	if appPID > 0 && appPID != uiPID {
+		exclPIDs = append(exclPIDs, strconv.Itoa(appPID))
+	}
+	if len(exclPIDs) > 0 {
+		args = append(args, "-classic-exclude-pids", strings.Join(exclPIDs, ","))
+	}
+
+	cmd := exec.Command(bins.Runtime, args...)
+	cmd.Env = replaceOrAppendEnv(os.Environ(), config.LocalLLMTokenFileEnv, o.localLLM.TokenFilePath())
+	configureBackgroundCmd(cmd)
+
+	stdinPipe, err := cmd.StdinPipe()
+	if err != nil {
+		finishJob("failed", "Failed to create runtime stdin pipe", err.Error())
+		return
+	}
+	stdoutPR, stdoutPW, err := os.Pipe()
+	if err != nil {
+		_ = stdinPipe.Close()
+		finishJob("failed", "Failed to create runtime stdout pipe", err.Error())
+		return
+	}
+	stderrPR, stderrPW, err := os.Pipe()
+	if err != nil {
+		_ = stdinPipe.Close()
+		_ = stdoutPR.Close()
+		_ = stdoutPW.Close()
+		finishJob("failed", "Failed to create runtime stderr pipe", err.Error())
+		return
+	}
+	cmd.Stdout = stdoutPW
+	cmd.Stderr = stderrPW
+
+	if isStaleOrCancelled() {
+		_ = stdinPipe.Close()
+		_ = stdoutPR.Close()
+		_ = stdoutPW.Close()
+		_ = stderrPR.Close()
+		_ = stderrPW.Close()
+		finishJob("cancelled", "Task cancelled", "")
+		return
+	}
+
+	mp, err := startManaged(cmd)
+	_ = stdoutPW.Close()
+	_ = stderrPW.Close()
+	if err != nil {
+		_ = stdinPipe.Close()
+		_ = stdoutPR.Close()
+		_ = stderrPR.Close()
+		finishJob("failed", "Failed to start dive-runtime", err.Error())
+		return
+	}
+	defer func() {
+		_ = stdoutPR.Close()
+		_ = stderrPR.Close()
+	}()
+
+	o.mu.Lock()
+	job.mp = mp
+	stale := job.cancelFlag.Load() || o.closed || o.mode != "controlled_exec" || o.transitionGen != job.gen
+	o.mu.Unlock()
+	if stale {
+		_ = stdinPipe.Close()
+		mp.stopBounded(2 * time.Second)
+		finishJob("cancelled", "Task cancelled", "")
+		return
+	}
+
+	if err := o.guard.Attach(mp.pid()); err != nil {
+		_ = stdinPipe.Close()
+		mp.stopBounded(2 * time.Second)
+		finishJob("failed", "Failed to attach dive-runtime to process guard", err.Error())
+		return
+	}
+
+	provCtx, provCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	prov, err := o.provisionBrokerPeer(provCtx, domain.RoleRuntime, mp.pid(), bins.Runtime)
+	provCancel()
+	if err != nil {
+		_ = stdinPipe.Close()
+		mp.stopBounded(2 * time.Second)
+		finishJob("failed", "Failed to provision runtime ticket", err.Error())
+		return
+	}
+	unconsumedTicket = prov.TicketPath
+
+	// Recheck generation/cancellation strictly BEFORE writing stdin bootstrap JSON.
+	if isStaleOrCancelled() {
+		_ = stdinPipe.Close()
+		mp.stopBounded(2 * time.Second)
+		finishJob("cancelled", "Task cancelled", "")
+		return
+	}
+
+	bootPayload := struct {
+		TicketPath string `json:"ticket_path"`
+		Prompt     string `json:"prompt"`
+	}{
+		TicketPath: prov.TicketPath,
+		Prompt:     prompt,
+	}
+	rawBoot, err := json.Marshal(bootPayload)
+	bootPayload.Prompt = ""
+	if err != nil {
+		_ = stdinPipe.Close()
+		mp.stopBounded(2 * time.Second)
+		finishJob("failed", "Failed to encode runtime bootstrap", err.Error())
+		return
+	}
+	rawBoot = append(rawBoot, '\n')
+	if len(rawBoot) > maxRuntimeStdinBootstrapBytes {
+		clear(rawBoot)
+		_ = stdinPipe.Close()
+		mp.stopBounded(2 * time.Second)
+		finishJob("failed", "Runtime bootstrap payload exceeds size limit", "")
+		return
+	}
+	_, wErr := stdinPipe.Write(rawBoot)
+	clear(rawBoot)
+	cErr := stdinPipe.Close()
+	if wErr != nil || cErr != nil {
+		mp.stopBounded(2 * time.Second)
+		finishJob("failed", "Failed to send runtime bootstrap", errors.Join(wErr, cErr).Error())
+		return
+	}
+
+	// Drain stderr (DIVE_PROGRESS: JSON lines) and bounded stdout (RunResult JSON) concurrently.
+	// Using os.Pipe() with parent write ends closed prevents cmd.Wait() from truncating output.
+	var drainWG sync.WaitGroup
+	var drainMu sync.Mutex
+	var stdoutBytes []byte
+	var stdoutTruncated bool
+	var stderrTail string
+
+	drainWG.Add(2)
+	go func() {
+		defer drainWG.Done()
+		b, _ := io.ReadAll(io.LimitReader(stdoutPR, maxRuntimeStdoutBytes))
+		truncated := false
+		if len(b) == maxRuntimeStdoutBytes {
+			n, _ := io.Copy(io.Discard, stdoutPR)
+			truncated = n > 0
+		}
+		drainMu.Lock()
+		stdoutBytes = b
+		stdoutTruncated = truncated
+		drainMu.Unlock()
+	}()
+	go func() {
+		defer drainWG.Done()
+		scanner := bufio.NewScanner(stderrPR)
+		scanner.Buffer(make([]byte, 0, 8*1024), 64*1024)
+		var lastLines []string
+		const prefix = "DIVE_PROGRESS:"
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.HasPrefix(line, prefix) {
+				var p struct {
+					Stage  string `json:"stage"`
+					Step   int    `json:"step"`
+					Detail string `json:"detail"`
+				}
+				if err := json.Unmarshal([]byte(strings.TrimPrefix(line, prefix)), &p); err == nil {
+					nextState := ""
+					switch p.Stage {
+					case "awaiting_approval":
+						nextState = "awaiting_approval"
+					case "planning", "executing":
+						nextState = "running"
+					}
+					if nextState != "" {
+						o.mu.Lock()
+						if !job.cancelFlag.Load() && o.lastExecTask.jobID == job.jobID &&
+							(o.lastExecTask.state == "running" || o.lastExecTask.state == "awaiting_approval") {
+							o.lastExecTask.state = nextState
+							if p.Step > o.lastExecTask.stepCount {
+								o.lastExecTask.stepCount = p.Step
+							}
+							if d := sanitizeLauncherText(p.Detail, 240); d != "" {
+								o.lastExecTask.detail = d
+							}
+							o.lastExecTask.updatedAtUnixMs = time.Now().UTC().UnixMilli()
+						}
+						o.mu.Unlock()
+					}
+				}
+				continue
+			}
+			sanitized := sanitizeLauncherText(line, 240)
+			if sanitized != "" {
+				lastLines = append(lastLines, sanitized)
+				if len(lastLines) > 4 {
+					lastLines = lastLines[len(lastLines)-4:]
+				}
+			}
+		}
+		tail := strings.Join(lastLines, " | ")
+		drainMu.Lock()
+		stderrTail = tail
+		drainMu.Unlock()
+	}()
+
+	waitErr := <-mp.done
+	drainDone := make(chan struct{})
+	go func() {
+		drainWG.Wait()
+		close(drainDone)
+	}()
+	// Bound post-exit pipe draining so an orphaned grandchild inheriting stdout/stderr
+	// can never wedge activeExecJob cleanup.
+	drainTimer := time.NewTimer(1 * time.Second)
+	select {
+	case <-drainDone:
+	case <-drainTimer.C:
+	}
+	drainTimer.Stop()
+
+	drainMu.Lock()
+	finalStdout := stdoutBytes
+	finalStdoutTruncated := stdoutTruncated
+	finalStderrTail := stderrTail
+	drainMu.Unlock()
+
+	if job.cancelFlag.Load() {
+		finishJob("cancelled", "Task cancelled", "")
+		return
+	}
+
+	if finalStdoutTruncated {
+		detail := "runtime stdout exceeded 256 KiB limit"
+		if finalStderrTail != "" {
+			detail = detail + " | " + finalStderrTail
+		}
+		finishJob("failed", "Runtime output truncated", detail)
+		return
+	}
+
+	var rtResult struct {
+		TaskID          string `json:"TaskID"`
+		Status          string `json:"Status"`
+		StepsRun        int    `json:"StepsRun"`
+		Summary         string `json:"Summary"`
+		ClarifyQuestion string `json:"ClarifyQuestion"`
+		Detail          string `json:"Detail"`
+	}
+	if len(finalStdout) > 0 && json.Unmarshal(finalStdout, &rtResult) == nil && rtResult.Status != "" {
+		o.mu.Lock()
+		if o.lastExecTask.jobID == job.jobID {
+			if rtResult.StepsRun > o.lastExecTask.stepCount {
+				o.lastExecTask.stepCount = rtResult.StepsRun
+			}
+			if rtResult.ClarifyQuestion != "" {
+				o.lastExecTask.clarifyQuestion = sanitizeLauncherText(rtResult.ClarifyQuestion, 240)
+			}
+		}
+		o.mu.Unlock()
+
+		state := "paused"
+		switch rtResult.Status {
+		case "completed":
+			state = "completed"
+		case "failed":
+			state = "failed"
+		}
+		summary := rtResult.Summary
+		detail := rtResult.Detail
+		if rtResult.ClarifyQuestion != "" {
+			if summary == "" {
+				summary = rtResult.ClarifyQuestion
+			}
+			if detail == "" || detail == "planner requested user clarification before acting" {
+				detail = rtResult.ClarifyQuestion
+			}
+		}
+		if summary == "" {
+			summary = "Task " + state
+		}
+		if detail == "" && finalStderrTail != "" && state == "failed" {
+			detail = finalStderrTail
+		}
+		finishJob(state, summary, detail)
+		return
+	}
+
+	if waitErr != nil {
+		detail := finalStderrTail
+		if detail == "" {
+			detail = waitErr.Error()
+		}
+		finishJob("failed", "Runtime task exited with error", detail)
+		return
+	}
+	finishJob("paused", "Task ended", finalStderrTail)
 }
 
 func resolveAppRevealPath(exePath string) string {

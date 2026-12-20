@@ -2,7 +2,6 @@ package ui
 
 import (
 	"math"
-	"runtime"
 	"slices"
 	"strings"
 	"unicode"
@@ -307,8 +306,8 @@ func QuickInputWindowOptions(state *QuickInputState) mygo.WindowOptions {
 		SkipTaskbar:    true,
 		Hidden:         true,
 		DisableResize:  true,
-		Vibrancy:       PlatformVibrancyForOS(runtime.GOOS, true),
-		CornerRadius:   PlatformFloatingCornerRadius(runtime.GOOS),
+		Vibrancy:       mygo.VibrancyNone,
+		CornerRadius:   0,
 		Content:        ui.View(func() { RenderQuickInput(state) }),
 	}
 }

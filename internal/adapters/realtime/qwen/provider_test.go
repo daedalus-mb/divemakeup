@@ -383,8 +383,14 @@ func TestQwenProviderFullProtocolStrictSessionMultiToolRealDecoderAndSpending(t 
 			serverErr = fmt.Errorf("expected default voice %q, got %v", DefaultVoice, sessMap["voice"])
 		}
 		toolsList := sessMap["tools"].([]any)
-		if len(toolsList) != 1 || toolsList[0].(map[string]any)["name"] != AnnotateScreenToolName {
+		if len(toolsList) != 1 {
 			serverErr = errors.New("expected exactly one read-only annotate_screen tool")
+		} else {
+			toolMap := toolsList[0].(map[string]any)
+			fnMap, _ := toolMap["function"].(map[string]any)
+			if toolMap["type"] != "function" || fnMap["name"] != AnnotateScreenToolName {
+				serverErr = fmt.Errorf("expected nested function tool declaration for %q, got %#v", AnnotateScreenToolName, toolMap)
+			}
 		}
 		wireMu.Unlock()
 
@@ -589,9 +595,12 @@ func TestQwenProviderFullProtocolStrictSessionMultiToolRealDecoderAndSpending(t 
 	if len(gotToolOutputs) != 2 || gotToolOutputs[0]["call_id"] != "call-1" || gotToolOutputs[1]["call_id"] != "call-2" {
 		t.Fatalf("expected deduplicated [call-1 call-2] tool outputs, got %+v", gotToolOutputs)
 	}
-	// P2-05: Tool outputs MUST honestly report validated_and_queued rather than applied!
-	if gotToolOutputs[0]["status"] != "validated_and_queued" {
-		t.Fatalf("expected honest validated_and_queued tool output status, got %+v", gotToolOutputs[0])
+	// Codex P1: Tool outputs MUST report real TutorEngine overlay-commit acknowledgement!
+	if gotToolOutputs[0]["status"] != "applied_to_overlay" || gotToolOutputs[0]["ok"] != true {
+		t.Fatalf("expected real applied_to_overlay tool output status, got %+v", gotToolOutputs[0])
+	}
+	if gotToolOutputs[1]["status"] != "applied_to_overlay" || gotToolOutputs[1]["ok"] != true {
+		t.Fatalf("expected real applied_to_overlay tool output status for call-2, got %+v", gotToolOutputs[1])
 	}
 	if gotRCs != 2 {
 		t.Fatalf("expected exactly 2 response.create calls, got %d", gotRCs)
@@ -1543,6 +1552,9 @@ func TestQwenProviderExcessiveToolCallsAndOversizedIDsBounded(t *testing.T) {
 		switch ev.Kind {
 		case realtime.EventAnnotationBatch:
 			batchCount++
+			if ev.ApplyResultCh != nil {
+				ev.ApplyResultCh <- realtime.AnnotationApplyResult{Applied: true, Count: len(ev.Annotations)}
+			}
 		case realtime.EventWarning:
 			if ev.ReasonCode == "tool_call_invalid_id" || ev.ReasonCode == "invalid_response_id" {
 				sawOversizedWarn = true

@@ -188,6 +188,8 @@ type SettingsState struct {
 	ShareConfig          *ui.Signal[*config.ShareConfig]
 	MicEnabled           *ui.Signal[bool]
 	HandsFree            *ui.Signal[bool]
+	LauncherConnected    *ui.Signal[bool]
+	ExecMode             *ui.Signal[bool]
 	OutputRoute          *ui.Signal[string]
 	ToggleMaxSecs        *ui.Signal[string]
 	ProtectTerminal      *ui.Signal[bool]
@@ -243,6 +245,8 @@ type SettingsState struct {
 	OnOpenURL                         func(url string)
 	OnClose                           func()
 	OnContext                         func(ctx *ui.Context)
+	OnRequestEnableExec               func()
+	OnRequestDisableExec              func()
 
 	baseCfg        config.Config
 	displaysEdited bool
@@ -406,6 +410,8 @@ func NewSettingsState(langSig *ui.Signal[Language], initialCfg config.Config, ke
 		ShareConfig:             ui.NewSignal(&shareCopy),
 		MicEnabled:              ui.NewSignal(cfg.Audio.MicEnabled),
 		HandsFree:               ui.NewSignal(cfg.Audio.HandsFreeEnabled),
+		LauncherConnected:       ui.NewSignal(false),
+		ExecMode:                ui.NewSignal(false),
 		OutputRoute:             ui.NewSignal(route),
 		ToggleMaxSecs:           ui.NewSignal(strconv.Itoa(cfg.Audio.MaxTogglePTTDurationSec)),
 		ProtectTerminal:         ui.NewSignal(cfg.Privacy.ProtectTerminals),
@@ -2044,10 +2050,77 @@ func RenderSettings(state *SettingsState) {
 
 			ui.Spacer()
 
-			// Calm Read-Only Safety Indicator at sidebar base
-			ui.Row().Style(s.Padding(s.Pad(8, 12)), s.Gap(8), s.Align(s.Center), s.Radius(999), s.Background(tokStatusOKBg)).Children(func() {
-				ui.Icon(iconShield).Style(s.Width(15), s.Height(15), s.TextColor(tokStatusOKFg))
-				ui.Text(func() string { return copyFor(state.Lang.Get()).ModeTutor }).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(tokStatusOKFg))
+			// Mode status & switch pill at sidebar base (Tutor <-> Controlled Execution).
+			ui.Dynamic(func() {
+				c := copyFor(state.Lang.Get())
+				execOn := !buildflags.DisableControlledExecution && state.ExecMode != nil && state.ExecMode.Get()
+				if execOn {
+					canDisable := state.OnRequestDisableExec != nil
+					pillStyle := s.Of(
+						s.Padding(s.Pad(8, 12)),
+						s.Gap(8),
+						s.Align(s.Center),
+						s.Radius(999),
+						s.Background(tokStatusWarnBg),
+						s.BorderWidth(1),
+						s.BorderColor(s.Transparent),
+					)
+					if canDisable {
+						pillStyle = s.Of(
+							pillStyle,
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.BorderColor(tokStatusWarnFg)),
+						)
+					}
+					row := ui.Row().Style(pillStyle).Label(c.ModeSwitchTooltipToTutor)
+					if canDisable {
+						row = row.OnClick(func() {
+							if state.OnRequestDisableExec != nil {
+								state.OnRequestDisableExec()
+							}
+						})
+					}
+					row.Children(func() {
+						ui.Icon(iconZap).Style(s.Width(15), s.Height(15), s.TextColor(tokStatusWarnFg))
+						ui.Text(c.ModeExec).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(tokStatusWarnFg))
+					})
+					return
+				}
+
+				canEnable := !buildflags.DisableControlledExecution && state.OnRequestEnableExec != nil
+				pillStyle := s.Of(
+					s.Padding(s.Pad(8, 12)),
+					s.Gap(8),
+					s.Align(s.Center),
+					s.Radius(999),
+					s.Background(tokStatusOKBg),
+					s.BorderWidth(1),
+					s.BorderColor(s.Transparent),
+				)
+				if canEnable {
+					pillStyle = s.Of(
+						pillStyle,
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.BorderColor(tokStatusOKFg)),
+					)
+				}
+				row := ui.Row().Style(pillStyle).Label(func() string {
+					if canEnable {
+						return c.ModeSwitchTooltipToExec
+					}
+					return c.ModeTutor
+				}())
+				if canEnable {
+					row = row.OnClick(func() {
+						if state.OnRequestEnableExec != nil {
+							state.OnRequestEnableExec()
+						}
+					})
+				}
+				row.Children(func() {
+					ui.Icon(iconShield).Style(s.Width(15), s.Height(15), s.TextColor(tokStatusOKFg))
+					ui.Text(c.ModeTutor).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(tokStatusOKFg))
+				})
 			})
 		})
 

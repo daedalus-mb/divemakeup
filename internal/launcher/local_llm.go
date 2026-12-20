@@ -156,19 +156,22 @@ type LocalLLMManager struct {
 
 	lifecycleMu sync.Mutex // serializes Start / Stop / Close so concurrent calls never orphan children
 
-	mu              sync.Mutex
-	closed          bool
-	proc            *managedProc
-	reaper          *parentDeathReaper
-	apiToken        []byte
-	runningPort     int
-	loadedModelID   string
-	servedAlias     string
-	downloadingID   string
-	downloadPercent int
-	downloadStatus  string
-	downloadCancel  context.CancelFunc
-	lastErr         string
+	mu               sync.Mutex
+	closed           bool
+	proc             *managedProc
+	reaper           *parentDeathReaper
+	apiToken         []byte
+	runningPort      int
+	loadedModelID    string
+	servedAlias      string
+	downloadingID    string
+	downloadPercent  int
+	downloadStatus   string
+	downloadCancel   context.CancelFunc
+	downloadGen      uint64
+	downloadDone     chan struct{}
+	activeWorkerDone chan struct{}
+	lastErr          string
 
 	dlWg sync.WaitGroup
 }
@@ -458,37 +461,69 @@ func validateAllowedDownloadURL(raw string) error {
 // download (installing the pinned llama-server runtime automatically if missing on Thin installs),
 // and returns immediately so IPC calls never block on multi-GB transfers.
 func (m *LocalLLMManager) StartDownload(modelID string, useMirror bool) (ipc.LocalLLMStatusPayload, error) {
+	st, _, err := m.startDownloadInternal(modelID, useMirror)
+	return st, err
+}
+
+func (m *LocalLLMManager) startDownloadInternal(modelID string, useMirror bool) (ipc.LocalLLMStatusPayload, chan struct{}, error) {
 	spec, ok := config.LookupLocalModel(modelID)
 	if !ok {
-		return m.Status(), errors.New(classifyLocalLLMError(errLocalUnknownModel))
+		return m.Status(), nil, errors.New(classifyLocalLLMError(errLocalUnknownModel))
 	}
 	if !isValidSHA256Hex(spec.GGUFSHA256) || (spec.MMProjFile != "" && !isValidSHA256Hex(spec.MMProjSHA256)) {
-		return m.Status(), errors.New(classifyLocalLLMError(errLocalSHA256Required))
+		return m.Status(), nil, errors.New(classifyLocalLLMError(errLocalSHA256Required))
 	}
 	// Store Strategy A (Apple 2.4.5(iv)/2.5.2 & Microsoft Store 10.2.7):
 	// When external runtime binary downloads are disabled and no statically bundled llama-server
 	// binary is present, reject downloading/extracting external executables fail-closed.
 	if buildflags.DisableExternalRuntimeDownload {
 		if rtBin, _ := m.resolveRuntimeBinary(); rtBin == "" {
-			return m.Status(), errors.New(classifyLocalLLMError(errLocalStoreExternalBinaryDisabled))
+			return m.Status(), nil, errors.New(classifyLocalLLMError(errLocalStoreExternalBinaryDisabled))
 		}
 	}
 	modelsDir := filepath.Join(m.cacheDir, "models")
 	// Pi P2-4: reject symlink cacheDir/modelsDir BEFORE MkdirAll so we never create dirs through symlinks.
 	if err := ensureNonSymlinkIfExists(m.cacheDir); err != nil {
-		return m.Status(), errors.New(classifyLocalLLMError(err))
+		return m.Status(), nil, errors.New(classifyLocalLLMError(err))
 	}
 	if err := ensureNonSymlinkIfExists(modelsDir); err != nil {
-		return m.Status(), errors.New(classifyLocalLLMError(err))
+		return m.Status(), nil, errors.New(classifyLocalLLMError(err))
 	}
 	if err := os.MkdirAll(modelsDir, 0o700); err != nil {
-		return m.Status(), errors.New(classifyLocalLLMError(errLocalDiskIO))
+		return m.Status(), nil, errors.New(classifyLocalLLMError(errLocalDiskIO))
 	}
 	if err := ensureNonSymlinkDir(m.cacheDir); err != nil {
-		return m.Status(), errors.New(classifyLocalLLMError(err))
+		return m.Status(), nil, errors.New(classifyLocalLLMError(err))
 	}
 	if err := ensureNonSymlinkDir(modelsDir); err != nil {
-		return m.Status(), errors.New(classifyLocalLLMError(err))
+		return m.Status(), nil, errors.New(classifyLocalLLMError(err))
+	}
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return m.Status(), nil, errors.New(classifyLocalLLMError(errLocalManagerClosed))
+	}
+	if m.downloadingID != "" {
+		m.mu.Unlock()
+		return m.Status(), nil, errors.New(classifyLocalLLMError(errLocalDownloadInProgress))
+	}
+	prevDone := m.activeWorkerDone
+	m.mu.Unlock()
+
+	if prevDone != nil {
+		timer := time.NewTimer(2 * time.Second)
+		select {
+		case <-prevDone:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		case <-timer.C:
+			return m.Status(), nil, errors.New(classifyLocalLLMError(errLocalDownloadInProgress))
+		}
 	}
 
 	dlCtx, cancel := context.WithCancel(context.Background())
@@ -496,17 +531,22 @@ func (m *LocalLLMManager) StartDownload(modelID string, useMirror bool) (ipc.Loc
 	if m.closed {
 		m.mu.Unlock()
 		cancel()
-		return m.Status(), errors.New(classifyLocalLLMError(errLocalManagerClosed))
+		return m.Status(), nil, errors.New(classifyLocalLLMError(errLocalManagerClosed))
 	}
-	if m.downloadingID != "" {
+	if m.downloadingID != "" || m.activeWorkerDone != nil {
 		m.mu.Unlock()
 		cancel()
-		return m.Status(), errors.New(classifyLocalLLMError(errLocalDownloadInProgress))
+		return m.Status(), nil, errors.New(classifyLocalLLMError(errLocalDownloadInProgress))
 	}
+	m.downloadGen++
+	myGen := m.downloadGen
+	doneCh := make(chan struct{})
 	m.downloadingID = spec.ID
 	m.downloadPercent = 0
 	m.downloadStatus = "downloading"
 	m.downloadCancel = cancel
+	m.downloadDone = doneCh
+	m.activeWorkerDone = doneCh
 	m.lastErr = ""
 	m.dlWg.Add(1)
 	m.mu.Unlock()
@@ -514,44 +554,54 @@ func (m *LocalLLMManager) StartDownload(modelID string, useMirror bool) (ipc.Loc
 	go func() {
 		defer m.dlWg.Done()
 		defer cancel()
-		err := m.runDownloadPipeline(dlCtx, spec, useMirror, modelsDir)
+		defer func() {
+			m.mu.Lock()
+			if m.activeWorkerDone == doneCh {
+				m.activeWorkerDone = nil
+			}
+			if m.downloadDone == doneCh {
+				m.downloadDone = nil
+			}
+			m.mu.Unlock()
+			close(doneCh)
+		}()
+		err := m.runDownloadPipeline(dlCtx, myGen, spec, useMirror, modelsDir)
 		m.mu.Lock()
-		m.downloadingID = ""
-		m.downloadCancel = nil
-		if err == nil {
-			m.downloadPercent = 100
-			m.downloadStatus = "ready"
-			m.lastErr = ""
-		} else if errors.Is(err, context.Canceled) {
-			m.downloadStatus = "cancelled"
-			m.lastErr = ""
-		} else {
-			code := classifyLocalLLMError(err)
-			m.downloadStatus = "error"
-			m.lastErr = code
-			m.logger.Warn("local_llm download failed", "model", spec.ID, "code", code)
+		if m.downloadGen == myGen {
+			m.downloadingID = ""
+			m.downloadCancel = nil
+			if err == nil {
+				m.downloadPercent = 100
+				m.downloadStatus = "ready"
+				m.lastErr = ""
+			} else if errors.Is(err, context.Canceled) {
+				m.downloadPercent = 0
+				m.downloadStatus = "cancelled"
+				m.lastErr = ""
+			} else {
+				code := classifyLocalLLMError(err)
+				m.downloadStatus = "error"
+				m.lastErr = code
+				m.logger.Warn("local_llm download failed", "model", spec.ID, "code", code)
+			}
 		}
 		m.mu.Unlock()
 	}()
 
-	return m.Status(), nil
+	return m.Status(), doneCh, nil
 }
 
 // DownloadModel performs a synchronous curated model + runtime download (primarily for tests & CLI).
 func (m *LocalLLMManager) DownloadModel(ctx context.Context, modelID string, useMirror bool) (ipc.LocalLLMStatusPayload, error) {
-	if _, err := m.StartDownload(modelID, useMirror); err != nil {
+	_, doneCh, err := m.startDownloadInternal(modelID, useMirror)
+	if err != nil {
 		return m.Status(), err
 	}
-	done := make(chan struct{})
-	go func() {
-		m.dlWg.Wait()
-		close(done)
-	}()
 	select {
-	case <-done:
+	case <-doneCh:
 	case <-ctx.Done():
 		m.CancelDownload()
-		<-done
+		<-doneCh
 		return m.Status(), ctx.Err()
 	}
 	st := m.Status()
@@ -573,7 +623,24 @@ type downloadJob struct {
 	binDir    string
 }
 
-func (m *LocalLLMManager) runDownloadPipeline(ctx context.Context, spec config.LocalModelSpec, useMirror bool, modelsDir string) error {
+func (m *LocalLLMManager) setDownloadPercentIfGen(gen uint64, pct int) {
+	if gen == 0 {
+		return
+	}
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 99 {
+		pct = 99
+	}
+	m.mu.Lock()
+	if m.downloadGen == gen && pct >= m.downloadPercent {
+		m.downloadPercent = pct
+	}
+	m.mu.Unlock()
+}
+
+func (m *LocalLLMManager) runDownloadPipeline(ctx context.Context, gen uint64, spec config.LocalModelSpec, useMirror bool, modelsDir string) error {
 	jobs := make([]downloadJob, 0, 3)
 
 	// 1. On Thin installs lacking a local llama-server binary, automatically fetch & verify pinned MIT runtime.
@@ -622,6 +689,9 @@ func (m *LocalLLMManager) runDownloadPipeline(ctx context.Context, spec config.L
 	}
 
 	for idx, job := range jobs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if !job.isArchive {
 			// Codex P0-1: NEVER skip download without verifying the existing file is non-symlink
 			// AND matches the pinned 64-hex SHA-256 digest!
@@ -630,22 +700,32 @@ func (m *LocalLLMManager) runDownloadPipeline(ctx context.Context, spec config.L
 				return verr
 			}
 			if ok {
+				donePct := ((idx + 1) * 100) / len(jobs)
+				m.setDownloadPercentIfGen(gen, donePct)
 				continue
 			}
 		}
 		if err := validateAllowedDownloadURL(job.url); err != nil {
 			return err
 		}
-		if err := m.downloadFileAtomic(ctx, job.url, job.dest, job.sha256, idx, len(jobs)); err != nil {
+		if err := m.downloadFileAtomicGen(ctx, gen, job.url, job.dest, job.sha256, idx, len(jobs)); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			if job.isArchive {
+				_ = os.Remove(job.dest)
+			}
 			return err
 		}
 		if job.isArchive {
-			err := extractLlamaRuntimeArchive(job.dest, job.archive, job.binDir)
+			err := extractLlamaRuntimeArchiveCtx(ctx, job.dest, job.archive, job.binDir)
 			_ = os.Remove(job.dest)
 			if err != nil {
 				return err
 			}
 		}
+		donePct := ((idx + 1) * 100) / len(jobs)
+		m.setDownloadPercentIfGen(gen, donePct)
 	}
 	return nil
 }
@@ -745,9 +825,16 @@ func verifyRegularFileSHA256(path, wantSHA string) (bool, error) {
 }
 
 func (m *LocalLLMManager) downloadFileAtomic(ctx context.Context, rawURL, destPath, wantSHA string, idx, total int) error {
+	return m.downloadFileAtomicGen(ctx, 0, rawURL, destPath, wantSHA, idx, total)
+}
+
+func (m *LocalLLMManager) downloadFileAtomicGen(ctx context.Context, gen uint64, rawURL, destPath, wantSHA string, idx, total int) error {
 	wantSHA = strings.ToLower(strings.TrimSpace(wantSHA))
 	if !isValidSHA256Hex(wantSHA) {
 		return errLocalSHA256Required
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	destDir := filepath.Dir(destPath)
 	if err := ensureNonSymlinkDir(destDir); err != nil {
@@ -756,6 +843,12 @@ func (m *LocalLLMManager) downloadFileAtomic(ctx context.Context, rawURL, destPa
 	if err := rejectExistingSymlink(destPath); err != nil {
 		return err
 	}
+	if total <= 0 {
+		total = 1
+	}
+	basePct := (idx * 100) / total
+	m.setDownloadPercentIfGen(gen, basePct)
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
@@ -763,11 +856,19 @@ func (m *LocalLLMManager) downloadFileAtomic(ctx context.Context, rawURL, destPa
 	req.Header.Set("User-Agent", "DiveMakeup/"+Version)
 	resp, err := m.httpCli.Do(req)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		return err
 	}
+	stopClose := context.AfterFunc(ctx, func() { _ = resp.Body.Close() })
+	defer stopClose()
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return localHTTPStatusError{Code: resp.StatusCode}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	// Codex P0-1: Create an exclusive random temporary file via os.CreateTemp (O_CREATE|O_EXCL)
@@ -791,8 +892,16 @@ func (m *LocalLLMManager) downloadFileAtomic(ctx context.Context, rawURL, destPa
 	var written int64
 	contentLen := resp.ContentLength
 	for {
+		if err := ctx.Err(); err != nil {
+			_ = f.Close()
+			return err
+		}
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			if err := ctx.Err(); err != nil {
+				_ = f.Close()
+				return err
+			}
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				_ = f.Close()
 				return fmt.Errorf("%w: write temp", errLocalDiskIO)
@@ -801,12 +910,9 @@ func (m *LocalLLMManager) downloadFileAtomic(ctx context.Context, rawURL, destPa
 			if contentLen > 0 {
 				pct := int((written * 100) / contentLen)
 				overall := (idx*100 + pct) / total
-				if overall > 99 {
-					overall = 99
-				}
-				m.mu.Lock()
-				m.downloadPercent = overall
-				m.mu.Unlock()
+				m.setDownloadPercentIfGen(gen, overall)
+			} else {
+				m.setDownloadPercentIfGen(gen, basePct)
 			}
 		}
 		if rerr == io.EOF {
@@ -814,6 +920,9 @@ func (m *LocalLLMManager) downloadFileAtomic(ctx context.Context, rawURL, destPa
 		}
 		if rerr != nil {
 			_ = f.Close()
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
 			return rerr
 		}
 	}
@@ -824,6 +933,9 @@ func (m *LocalLLMManager) downloadFileAtomic(ctx context.Context, rawURL, destPa
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("%w: close temp", errLocalDiskIO)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	gotSHA := hex.EncodeToString(h.Sum(nil))
 	if gotSHA != wantSHA {
 		return errLocalSHA256Mismatch
@@ -832,6 +944,9 @@ func (m *LocalLLMManager) downloadFileAtomic(ctx context.Context, rawURL, destPa
 		return err
 	}
 	if err := rejectExistingSymlink(destPath); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpPath, destPath); err != nil {
@@ -864,7 +979,47 @@ func safeRuntimeTargetName(entryName string) (string, bool) {
 	return base, true
 }
 
+func copyWithContext(ctx context.Context, dst io.Writer, src io.Reader) (int64, error) {
+	buf := make([]byte, 64*1024)
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			if err := ctx.Err(); err != nil {
+				return total, err
+			}
+			wn, werr := dst.Write(buf[:n])
+			total += int64(wn)
+			if werr != nil {
+				return total, fmt.Errorf("%w: write extract temp", errLocalDiskIO)
+			}
+			if wn != n {
+				return total, fmt.Errorf("%w: short write extract temp", errLocalDiskIO)
+			}
+		}
+		if rerr == io.EOF {
+			return total, nil
+		}
+		if rerr != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return total, ctxErr
+			}
+			return total, fmt.Errorf("%w: read extract stream", errLocalDiskIO)
+		}
+	}
+}
+
 func extractLlamaRuntimeArchive(archivePath, kind, destBinDir string) error {
+	return extractLlamaRuntimeArchiveCtx(context.Background(), archivePath, kind, destBinDir)
+}
+
+func extractLlamaRuntimeArchiveCtx(ctx context.Context, archivePath, kind, destBinDir string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := ensureNonSymlinkIfExists(destBinDir); err != nil {
 		return err
 	}
@@ -880,6 +1035,9 @@ func extractLlamaRuntimeArchive(archivePath, kind, destBinDir string) error {
 	serverName := llamaServerBinaryName()
 
 	writeFile := func(name string, r io.Reader, execPerm bool) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		// Codex P1-2 / Pi P2-3 / ZCode P2-1: NEVER open fixed destination with O_TRUNC (follows
 		// pre-planted symlinks!). Write to exclusive random temp file, verify target non-symlink, then atomic rename.
 		if err := ensureNonSymlinkDir(destBinDir); err != nil {
@@ -909,10 +1067,10 @@ func extractLlamaRuntimeArchive(archivePath, kind, destBinDir string) error {
 			return fmt.Errorf("%w: chmod extract temp", errLocalDiskIO)
 		}
 		lr := io.LimitReader(r, maxBytes-totalBytes+1)
-		n, err := io.Copy(out, lr)
+		n, err := copyWithContext(ctx, out, lr)
 		if err != nil {
 			_ = out.Close()
-			return fmt.Errorf("%w: write extract temp", errLocalDiskIO)
+			return err
 		}
 		totalBytes += n
 		if totalBytes > maxBytes {
@@ -925,6 +1083,9 @@ func extractLlamaRuntimeArchive(archivePath, kind, destBinDir string) error {
 		}
 		if err := out.Close(); err != nil {
 			return fmt.Errorf("%w: close extract temp", errLocalDiskIO)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if err := ensureNonSymlinkDir(destBinDir); err != nil {
 			return err
@@ -950,6 +1111,9 @@ func extractLlamaRuntimeArchive(archivePath, kind, destBinDir string) error {
 		}
 		defer zr.Close()
 		for _, zf := range zr.File {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if zf.FileInfo().IsDir() || zf.Mode()&os.ModeSymlink != 0 {
 				continue
 			}
@@ -980,6 +1144,9 @@ func extractLlamaRuntimeArchive(archivePath, kind, destBinDir string) error {
 		defer gz.Close()
 		tr := tar.NewReader(gz)
 		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			hdr, err := tr.Next()
 			if err == io.EOF {
 				break
@@ -1002,23 +1169,48 @@ func extractLlamaRuntimeArchive(archivePath, kind, destBinDir string) error {
 		return fmt.Errorf("local_llm: unsupported archive format %q", kind)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if !foundServer {
 		return fmt.Errorf("local_llm: verified archive did not contain %s", serverName)
 	}
 	return nil
 }
 
-// CancelDownload aborts an active model download cleanly.
+// CancelDownload aborts an active model download cleanly, clears UI progress immediately,
+// and waits boundedly (up to 500ms) for the worker goroutine to exit.
 func (m *LocalLLMManager) CancelDownload() ipc.LocalLLMStatusPayload {
 	m.mu.Lock()
-	cancel := m.downloadCancel
-	if cancel != nil {
-		m.downloadStatus = "cancelled"
-		m.lastErr = ""
+	if m.closed || (m.downloadCancel == nil && m.activeWorkerDone == nil) {
+		m.mu.Unlock()
+		return m.Status()
 	}
+	cancel := m.downloadCancel
+	doneCh := m.downloadDone
+	m.downloadGen++
+	m.downloadingID = ""
+	m.downloadPercent = 0
+	m.downloadCancel = nil
+	m.downloadDone = nil
+	m.downloadStatus = "cancelled"
+	m.lastErr = ""
 	m.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if doneCh != nil {
+		timer := time.NewTimer(500 * time.Millisecond)
+		select {
+		case <-doneCh:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		case <-timer.C:
+		}
 	}
 	return m.Status()
 }
