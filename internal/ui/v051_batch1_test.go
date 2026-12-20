@@ -31,6 +31,9 @@ func TestV051Batch0CustomPrimaryFitsViewport600AndPresetExpandToggle(t *testing.
 	defer tt.Close()
 	tt.Frame()
 
+	if info, ok := tt.AccessNamed(copyFor(LangZH).SettingsTestConnBtn); ok {
+		t.Logf("SettingsTestConnBtn bounds at 920x600: %+v offscreen=%v", info.Bounds, info.Offscreen)
+	}
 	if err := tt.Click(copyFor(LangZH).SettingsTestConnBtn); err != nil {
 		t.Fatalf("Batch 0 regression: SettingsTestConnBtn not clickable at 920x600: %v", err)
 	}

@@ -1136,9 +1136,11 @@ func (c *SessionCore) commitPlatformBundleInternal(
 	}
 	if staleSandboxEngine != nil {
 		c.overlays.SetSharingActive(false)
+		rep := staleSandboxEngine.StopSession(control.StopSourceSettingsChange, "sandbox retired after platform bundle update")
+		c.overlays.ClearAll(rep.NewEpoch)
 		c.overlays.NotifySessionStopped()
 		c.closeEngineAsync(staleSandboxEngine)
-		c.notifyPhase(control.SessionPhaseStopped, c.epochs.Current())
+		c.notifyPhase(control.SessionPhaseStopped, rep.NewEpoch)
 	}
 	if reauthTriggered {
 		c.teardownEngineForReauth(oldEngine, "platform bundle updated: "+strings.Join(diffs, ","))
@@ -1978,9 +1980,11 @@ func (c *SessionCore) commitConfigWhileTransitioning(clean config.Config) (reaut
 
 	if staleSandboxEngine != nil {
 		c.overlays.SetSharingActive(false)
-		c.overlays.ClearAll(c.epochs.Current())
+		rep := staleSandboxEngine.StopSession(control.StopSourceSettingsChange, "sandbox retired after config update")
+		c.overlays.ClearAll(rep.NewEpoch)
+		c.overlays.NotifySessionStopped()
 		c.closeEngineAsync(staleSandboxEngine)
-		c.notifyPhase(control.SessionPhaseStopped, c.epochs.Current())
+		c.notifyPhase(control.SessionPhaseStopped, rep.NewEpoch)
 	}
 
 	if reauthTriggered {

@@ -265,16 +265,17 @@ func PlannerCloudPresets() []CloudModelPreset {
 }
 
 // CustomPrimaryPresets returns curated cloud primary HTTP vision/chat presets.
+// Labels stay concise so the 3 collapsed chips + expand pill fit cleanly on a single row at 920px.
 func CustomPrimaryPresets() []CloudModelPreset {
 	return []CloudModelPreset{
-		{ID: "openrouter_free", Label: "OpenRouter Free", BaseURL: "https://openrouter.ai/api/v1", Model: "openrouter/free", Protocol: CustomProtocolOpenAI, FreeTier: true},
-		{ID: "openrouter_gemini35", Label: "OpenRouter Gemini 3.5 Flash", BaseURL: "https://openrouter.ai/api/v1", Model: "google/gemini-3.5-flash", Protocol: CustomProtocolOpenAI},
-		{ID: "bigmodel_glm5v_turbo", Label: "Zhipu GLM-5V-Turbo", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "GLM-5V-Turbo", Protocol: CustomProtocolOpenAI},
-		{ID: "bigmodel_glm46v", Label: "Zhipu GLM-4.6V", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "GLM-4.6V", Protocol: CustomProtocolOpenAI},
-		{ID: "modelscope_qwen3vl", Label: "ModelScope Qwen3-VL", BaseURL: "https://api-inference.modelscope.cn/v1", Model: "Qwen/Qwen3-VL-8B-Instruct", Protocol: CustomProtocolOpenAI, FreeTier: true},
-		{ID: "siliconflow_qwen3vl", Label: "SiliconFlow Qwen3-VL", BaseURL: "https://api.siliconflow.cn/v1", Model: "Qwen/Qwen3-VL-8B-Instruct", Protocol: CustomProtocolOpenAI, FreeTier: true},
 		{ID: "deepseek_flash", Label: "DeepSeek Flash", BaseURL: "https://api.deepseek.com/v1", Model: "deepseek-flash", Protocol: CustomProtocolOpenAI},
-		{ID: "vercel_gpt62", Label: "Vercel AI Gateway gpt-6.2-sol", BaseURL: "https://ai-gateway.vercel.sh/v1", Model: "gpt-6.2-sol", Protocol: CustomProtocolOpenAI},
+		{ID: "openrouter_free", Label: "OpenRouter Free", BaseURL: "https://openrouter.ai/api/v1", Model: "openrouter/free", Protocol: CustomProtocolOpenAI, FreeTier: true},
+		{ID: "bigmodel_glm5v_turbo", Label: "GLM-5V-Turbo", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "GLM-5V-Turbo", Protocol: CustomProtocolOpenAI},
+		{ID: "openrouter_gemini35", Label: "Gemini 3.5 (OR)", BaseURL: "https://openrouter.ai/api/v1", Model: "google/gemini-3.5-flash", Protocol: CustomProtocolOpenAI},
+		{ID: "bigmodel_glm46v", Label: "GLM-4.6V", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "GLM-4.6V", Protocol: CustomProtocolOpenAI},
+		{ID: "modelscope_qwen3vl", Label: "ModelScope VL", BaseURL: "https://api-inference.modelscope.cn/v1", Model: "Qwen/Qwen3-VL-8B-Instruct", Protocol: CustomProtocolOpenAI, FreeTier: true},
+		{ID: "siliconflow_qwen3vl", Label: "SiliconFlow VL", BaseURL: "https://api.siliconflow.cn/v1", Model: "Qwen/Qwen3-VL-8B-Instruct", Protocol: CustomProtocolOpenAI, FreeTier: true},
+		{ID: "vercel_gpt62", Label: "Vercel gpt-6.2", BaseURL: "https://ai-gateway.vercel.sh/v1", Model: "gpt-6.2-sol", Protocol: CustomProtocolOpenAI},
 	}
 }
 

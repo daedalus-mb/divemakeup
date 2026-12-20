@@ -1806,7 +1806,7 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 						p := pr
 						sel := strings.EqualFold(curURL, p.BaseURL) && strings.EqualFold(curMod, p.Model)
 						lbl := p.Label
-						if p.FreeTier {
+						if p.FreeTier && !strings.Contains(strings.ToLower(p.Label), "free") {
 							lbl = p.Label + " · " + v050Label(lang, "badge_free")
 						}
 						renderPresetChipStyled(lbl, sel, p.FreeTier, func() {
