@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -328,5 +329,19 @@ func TestDoubaoLateCancelledResponseNeverContaminatesNewTurn(t *testing.T) {
 		}
 	default:
 		t.Fatal("expected Turn 2 EventTurnComplete for resp_new")
+	}
+}
+
+func TestNewHardenedHTTPClientUsesProxyFromEnvironment(t *testing.T) {
+	client := newHardenedHTTPClient()
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok || tr == nil {
+		t.Fatalf("expected *http.Transport, got %T", client.Transport)
+	}
+	if tr.Proxy == nil {
+		t.Fatal("expected non-nil Proxy function on doubao HTTP transport")
+	}
+	if reflect.ValueOf(tr.Proxy).Pointer() != reflect.ValueOf(http.ProxyFromEnvironment).Pointer() {
+		t.Fatal("expected doubao HTTP transport Proxy to be http.ProxyFromEnvironment")
 	}
 }

@@ -403,6 +403,12 @@ func TestEscapeApprovalTextControlsBidiAndBounds(t *testing.T) {
 			want:     `top\u2028mid\u2029bot`,
 		},
 		{
+			name:     "invisible_text_runes_escaped",
+			raw:      "a\u115fb\u1160c\u3164d\uffa0e\u2800f\u034fg",
+			maxRunes: 160,
+			want:     `a\u115fb\u1160c\u3164d\uffa0e\u2800f\u034fg`,
+		},
+		{
 			name:     "fake_risk_line_injection",
 			raw:      "Delete DB\nRisk: low",
 			maxRunes: 160,

@@ -233,7 +233,7 @@ func (j *OpenAICompatTurnJudge) callClassifier(ctx context.Context, apiKey []byt
 		payload := map[string]any{
 			"model":       j.model,
 			"temperature": 0,
-			"max_tokens":  48,
+			"max_tokens":  512,
 			"messages": []map[string]string{
 				{
 					"role":    "system",
@@ -248,6 +248,9 @@ func (j *OpenAICompatTurnJudge) callClassifier(ctx context.Context, apiKey []byt
 		injected := false
 		if withDisableThinking {
 			injected = config.ApplyDisableThinkingPayload(payload, j.endpoint, j.localLLM)
+		}
+		if injected {
+			payload["max_tokens"] = 128
 		}
 		body, err := json.Marshal(payload)
 		if err != nil {

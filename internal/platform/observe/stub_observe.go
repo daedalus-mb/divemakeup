@@ -1,4 +1,4 @@
-//go:build !darwin && !windows
+//go:build !darwin && !windows && !linux
 
 package observe
 
@@ -14,6 +14,10 @@ type stubBackend struct{}
 
 func newPlatformBackend() platformBackend {
 	return stubBackend{}
+}
+
+func newPlatformBackendWithOptions(_ Options) platformBackend {
+	return newPlatformBackend()
 }
 
 func hostOS() string   { return runtime.GOOS }

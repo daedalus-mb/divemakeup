@@ -230,6 +230,7 @@ type setupPayload struct {
 type setupGenerationConfig struct {
 	ResponseModalities []string            `json:"responseModalities"`
 	MaxOutputTokens    int                 `json:"maxOutputTokens,omitempty"`
+	MediaResolution    string              `json:"mediaResolution,omitempty"`
 	ThinkingConfig     setupThinkingConfig `json:"thinkingConfig"`
 	SpeechConfig       *setupSpeechConfig  `json:"speechConfig,omitempty"`
 }
@@ -291,7 +292,9 @@ type setupSessionResumptionCfg struct {
 	Handle string `json:"handle,omitempty"`
 }
 
-func buildSetupPayload(model, voice, instructions, resumeHandle string, maxOutputTokens int, triggerTokens, targetTokens int64) ([]byte, error) {
+const defaultScreenMediaResolution = "MEDIA_RESOLUTION_HIGH"
+
+func buildSetupPayload(model, voice, instructions, resumeHandle string, maxOutputTokens int, triggerTokens, targetTokens int64, screenSharingAllowed bool) ([]byte, error) {
 	if strings.TrimSpace(voice) == "" {
 		voice = DefaultVoice
 	}
@@ -304,11 +307,16 @@ func buildSetupPayload(model, voice, instructions, resumeHandle string, maxOutpu
 	if targetTokens <= 0 || targetTokens >= triggerTokens {
 		targetTokens = triggerTokens / 2
 	}
+	var mediaResolution string
+	if screenSharingAllowed {
+		mediaResolution = defaultScreenMediaResolution
+	}
 	setup := setupPayload{
 		Model: model,
 		GenerationConfig: setupGenerationConfig{
 			ResponseModalities: []string{"AUDIO"},
 			MaxOutputTokens:    maxOutputTokens,
+			MediaResolution:    mediaResolution,
 			ThinkingConfig: setupThinkingConfig{
 				ThinkingLevel: DefaultThinkingLevel,
 			},

@@ -24,7 +24,7 @@
 <p>
   <a href="#buscas-una-alternativa-open-source-a-skydive">Alternativa a Skydive</a> ·
   <a href="#capturas-del-producto">Capturas</a> ·
-  <a href="#novedades-en-v072">Novedades v0.7.2</a> ·
+  <a href="#novedades-en-v073">Novedades v0.7.3</a> ·
   <a href="https://dive.makeup/es/skills">Catálogo de Skills</a> ·
   <a href="#descargas-y-plataformas-compatibles">Descargas</a> ·
   <a href="#inicio-rápido">Inicio rápido</a> ·
@@ -42,7 +42,7 @@
 
 Si te gusta el flujo de anotación de pantalla en vivo y guía por voz impulsado por **OpenAI Skydive**, pero necesitas **soporte para Windows 10/11 y Linux**, **compatibilidad con macOS 14+**, **auditabilidad open-source total** o **traer tus propios modelos (BYOK) y tutoría local de $0**, **Dive Makeup** está construido desde cero exactamente para ese propósito:
 
-| Dimensión | OpenAI Skydive (Propietario) | Dive Makeup v0.7.2 (Alternativa Open-Source) |
+| Dimensión | OpenAI Skydive (Propietario) | Dive Makeup v0.7.3 (Alternativa Open-Source) |
 | :--- | :--- | :--- |
 | **Sistemas soportados** | Solo macOS 26+ en el lanzamiento | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **Licencia y runtime** | Cliente cerrado dentro de ChatGPT | **100 % Clean-Room Apache-2.0** Go puro + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RSS, sin Electron/WebView) |
@@ -55,7 +55,7 @@ Si te gusta el flujo de anotación de pantalla en vivo y guía por voz impulsado
 
 ## Capturas del producto
 
-Todas las capturas siguientes fueron tomadas directamente de Dive Makeup `v0.7.2` ejecutándose de forma nativa en macOS (2× Retina CoreText) y Windows 11 24H2 (Direct3D 11).
+Todas las capturas siguientes fueron tomadas directamente de Dive Makeup `v0.7.3` ejecutándose de forma nativa en macOS (2× Retina CoreText) y Windows 11 24H2 (Direct3D 11).
 
 <table>
   <tr>
@@ -150,6 +150,18 @@ Todas las capturas siguientes fueron tomadas directamente de Dive Makeup `v0.7.2
 
 ---
 
+## Novedades en v0.7.3
+
+`v0.7.3` añade **captura nativa de solo lectura Linux M1 (Issue #14, `purego`, `CGO_ENABLED=0`)**, **auto-inicio de micrófono en reposo en todas las plataformas** y **mejoras clave de proxy, seguridad y modelos de razonamiento** (la ejecución controlada Linux M1.5 sigue en Preview / Planificado; macOS y Windows ofrecen M1.5 completo):
+
+| Pilar | Mejoras en v0.7.3 |
+| :--- | :--- |
+| **Captura nativa Linux M1 (Issue #14)** | Wayland (`org.freedesktop.portal.ScreenCast` + PipeWire + `restore_token` + bloqueo D-Bus) y X11 (`libX11`/`libXrandr` + enmascarado de ventanas propias/sensibles), 100 % `CGO_ENABLED=0`. Los paquetes conservan el sufijo `-preview`. |
+| **Micrófono en reposo y proxy/actualizaciones** | Pulsar Mic en reposo inicia la sesión sin el aviso engañoso `"Sensitive Settings Changed"`; `http.ProxyFromEnvironment` en OpenAI/Custom/Doubao; detección de límite GitHub 403/429 con fallback HTML sin autenticación. |
+| **Seguridad y modelos de razonamiento** | Escape/rechazo de rellenos Hangul (`U+115F`/`U+1160`/`U+3164`/`U+FFA0`); mayor `max_tokens` en `TurnJudge` (`512`/`128`) y VLM (`512`); tolerancia UTF-8 BOM; Gemini Live `mediaResolution`; `cloudflare/circl v1.6.3`. |
+
+---
+
 ## Novedades en v0.7.2
 
 `v0.7.2` ofrece **composición verdaderamente transparente de Isla Flotante y MiniOrb en Windows 11 (cero placa Acrylic DWM ni ghosting)**, **activación previa de `WDA_EXCLUDEFROMCAPTURE`** y **eliminación de interbloqueos AB-BA**, integrando además de `v0.7.1` la **configuración simétrica 2+2**, la **bóveda OS Keychain de 10 plataformas**, las **13 Desktop Skills en 8 idiomas** y la **aprobación aislada `460×280` sincronizada con Broker**:
@@ -235,7 +247,7 @@ Descarga los instaladores precompilados (Thin y Bundled) en **[GitHub Releases](
 | :--- | :--- | :--- | :--- |
 | **macOS 14+** | `arm64`, `amd64` | `.dmg`, `.app.tar.gz` | **Totalmente nativo** — ScreenCaptureKit, CoreGraphics, AudioCapture, CGEventTap, AX opcional; firma Developer ID y notarización Apple |
 | **Windows 10/11** | `amd64`, `arm64` | `.msix`, `-portable.zip` | **Totalmente nativo** — DXGI Desktop Duplication, mapeo HDR LUT, exclusión `WDA`, `SendInput`, Win32 UIA y hooks de bajo nivel |
-| **Linux (Wayland &amp; X11)** | `amd64`, `arm64` | `.deb`, `.rpm`, `.tar.gz` | **Soporte formal M4** — UI MyGo GTK4/Vulkan, XDG Desktop Portal / PipeWire y X11, geometría wlroots de 8 transformaciones, IPC `SO_PEERCRED`, MCP 2.0 |
+| **Linux (Wayland &amp; X11)** | `amd64`, `arm64` | `-preview.deb`, `-preview.rpm`, `-preview.tar.gz` | **Tutor M1 de solo lectura (`CGO_ENABLED=0` `purego`)** — Wayland nativo (Portal/PipeWire + `restore_token` + bloqueo D-Bus) y X11 (`libX11`/`libXrandr` + enmascarado sensible), geometría wlroots 8 transformaciones, IPC `SO_PEERCRED`, MCP 2.0. *Ejecución controlada M1.5 en Preview / Planificado (macOS y Windows tienen M1.5 completo).* |
 
 ---
 
@@ -265,9 +277,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.2 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.2 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.2 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.3 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.3 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.3 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -313,7 +325,8 @@ Para la verificación automatizada en escritorios reales, consulta **[`qa/README
 | **`v0.2` – `v0.5`** | Publicado | Aislamiento multiproceso (`ADR-0001`–`0006`), M1 solo lectura y M1.5 `SafetyBroker`, estudio de 4 niveles, motor local de 5 backends, Doubao/Responses, MCP 2.0, Linux M4 y S01–S32 |
 | **`v0.6.0`** | Publicado | **Ecosistema Desktop Skills** (`dive.makeup/es/skills`, 13 paquetes visuales Apache-2.0 firmados, `SKILL.md`, Record a Skill) y **cumplimiento / empaquetado dual-store** (consentimiento IA, MAS 0-SPI y MS Store WACK 24/24) |
 | **`v0.7.0`** | Publicado | **Isla Flotante (`260×44` + `368px` IslandSheet) y 8 filas de ajustes rápidos**, Onboarding de 4 pasos y 1+3 IA, registro de 10 plataformas, puentes CLI de solo lectura (`!mas && !msstore`), mascota RMS y movimiento overlay, `dive-approval` en 8 idiomas y **Issues #11 y #12** |
-| **`v0.7.1` – `v0.7.2`** | **Publicado (Actual)** | **Isla Flotante y `44×44` MiniOrb verdaderamente transparentes en Windows 11**, **configuración simétrica 2+2**, **bóveda OS Keychain de 10 plataformas** + puertos loopback persistentes, **13 Desktop Skills (8 idiomas UI)**, aprobación `460×280` sincronizada (`MsgApprovalWindowBounds`), `WDA_EXCLUDEFROMCAPTURE` pre-probe, eliminación de deadlock AB-BA, piso UAC/Polkit 8 idiomas, `RedactUserHomePath` sin regex y `LICENSE` `Apache-2.0` estándar |
+| **`v0.7.1` – `v0.7.2`** | Publicado | **Isla Flotante y `44×44` MiniOrb verdaderamente transparentes en Windows 11**, **configuración simétrica 2+2**, **bóveda OS Keychain de 10 plataformas** + puertos loopback persistentes, **13 Desktop Skills (8 idiomas UI)**, aprobación `460×280` sincronizada (`MsgApprovalWindowBounds`), `WDA_EXCLUDEFROMCAPTURE` pre-probe, eliminación de deadlock AB-BA, piso UAC/Polkit 8 idiomas, `RedactUserHomePath` sin regex y `LICENSE` `Apache-2.0` estándar |
+| **`v0.7.3`** | **Publicado (Actual)** | **Captura nativa Linux M1 de solo lectura (Issue #14, Wayland Portal/PipeWire + X11 `purego`, `CGO_ENABLED=0`; M1.5 Preview/Planificado)**, auto-inicio Mic en reposo, `ProxyFromEnvironment`, endurecimiento Hangul filler, `max_tokens` para razonamiento, tolerancia UTF-8 BOM, Gemini Live `mediaResolution`, fallback GitHub 403/429 y `cloudflare/circl v1.6.3` |
 | **`v0.8` – `v0.9`** | Planificado | Memoria cifrada de contexto por tarea, **`Dive Runtime`** SDK headless en Go para agentes y **`Dive Benchmark`** suite pública reproducible |
 | **`v1.0`** | Planificado | Certificación multiplataforma estable, auditoría externa de seguridad y distribución completa en tiendas y gestores de paquetes |
 
@@ -327,7 +340,7 @@ Dive Makeup es una implementación **100 % Clean-Room Apache-2.0** sin código n
 - [Política de privacidad (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [Centro de soporte (`dive.makeup/support`)](https://dive.makeup/support)
 - [Especificación de diseño Glacier Ceramic &amp; Liquid Glass](docs/DESIGN.md)
-- [Hoja de ruta del producto (`v0.7.2` – `v1.0`)](docs/ROADMAP.md)
+- [Hoja de ruta del producto (`v0.7.3` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: Línea base de arquitectura](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: Límites de solo lectura M1](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: Ejecución controlada M1.5 y SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/web-casa/divemakeup/internal/buildflags"
 )
@@ -119,6 +120,140 @@ func TestCheckLatestReleaseWithTransport_OptInAndErrorDistinction(t *testing.T) 
 	errRes := CheckLatestReleaseWithTransport(context.Background(), "0.4.1", true, OfficialReleaseAPIURL, rtErr)
 	if errRes.Checked || errRes.Error == "" {
 		t.Fatalf("expected Error set & Checked=false on HTTP 503, got %+v", errRes)
+	}
+}
+
+func TestCheckLatestReleaseWithTransport_RateLimitFallbackAndFailClosed(t *testing.T) {
+	if buildflags.DisableSelfUpdate {
+		t.Skip("self-update disabled in store build")
+	}
+
+	// 1. 403 primary rate limit -> HEAD OfficialReleaseHTMLRedirectURL 302 to valid v0.7.3 tag succeeds with zero Authorization header.
+	var sawFallbackAuth string
+	var sawFallbackMethod string
+	rtFallbackOK := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() == OfficialReleaseAPIURL {
+			h := make(http.Header)
+			h.Set("X-RateLimit-Remaining", "0")
+			return &http.Response{
+				StatusCode: http.StatusForbidden,
+				Header:     h,
+				Body:       io.NopCloser(strings.NewReader(`{"message":"API rate limit exceeded"}`)),
+			}, nil
+		}
+		if req.URL.String() == OfficialReleaseHTMLRedirectURL {
+			sawFallbackMethod = req.Method
+			sawFallbackAuth = req.Header.Get("Authorization")
+			h := make(http.Header)
+			h.Set("Location", "https://github.com/web-casa/divemakeup/releases/tag/v0.7.3")
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Header:     h,
+				Body:       io.NopCloser(strings.NewReader("")),
+			}, nil
+		}
+		t.Fatalf("unexpected request URL: %s", req.URL.String())
+		return nil, nil
+	})
+	res := CheckLatestReleaseWithTransport(context.Background(), "0.7.2", true, OfficialReleaseAPIURL, rtFallbackOK)
+	if !res.Checked || !res.UpdateAvail || res.LatestVersion != "0.7.3" || res.ReleaseURL != "https://github.com/web-casa/divemakeup/releases/tag/v0.7.3" || res.Error != "" {
+		t.Fatalf("expected 403->302 fallback success, got %+v", res)
+	}
+	if sawFallbackMethod != http.MethodHead || sawFallbackAuth != "" {
+		t.Fatalf("expected unauthenticated HEAD fallback, got method=%q auth=%q", sawFallbackMethod, sawFallbackAuth)
+	}
+
+	// 2. Malicious redirect host is rejected fail-closed and surfaces ErrGitHubRateLimited.
+	rtMalicious := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() == OfficialReleaseAPIURL {
+			h := make(http.Header)
+			h.Set("X-RateLimit-Remaining", "0")
+			return &http.Response{
+				StatusCode: http.StatusForbidden,
+				Header:     h,
+				Body:       io.NopCloser(strings.NewReader(`{}`)),
+			}, nil
+		}
+		h := make(http.Header)
+		h.Set("Location", "https://evil.example/web-casa/divemakeup/releases/tag/v9.9.9")
+		return &http.Response{
+			StatusCode: http.StatusFound,
+			Header:     h,
+			Body:       io.NopCloser(strings.NewReader("")),
+		}, nil
+	})
+	malRes := CheckLatestReleaseWithTransport(context.Background(), "0.7.2", true, OfficialReleaseAPIURL, rtMalicious)
+	if malRes.Checked || malRes.UpdateAvail || !strings.Contains(malRes.Error, ErrGitHubRateLimited.Error()) {
+		t.Fatalf("expected fail-closed rate-limit error on malicious redirect, got %+v", malRes)
+	}
+
+	// 3. 429 secondary rate limit without valid redirect reports clear ErrGitHubRateLimited + Retry-After duration.
+	rt429 := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() == OfficialReleaseAPIURL {
+			h := make(http.Header)
+			h.Set("Retry-After", "45")
+			return &http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Header:     h,
+				Body:       io.NopCloser(strings.NewReader(`{}`)),
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(``)),
+		}, nil
+	})
+	r429 := CheckLatestReleaseWithTransport(context.Background(), "0.7.2", true, OfficialReleaseAPIURL, rt429)
+	if r429.Checked || !strings.Contains(r429.Error, ErrGitHubRateLimited.Error()) || !strings.Contains(r429.Error, "45s") {
+		t.Fatalf("expected structured 429 rate-limit error with 45s wait, got %+v", r429)
+	}
+}
+
+func TestCheckLatestReleaseHTMLFallbackGetsFreshTimeoutBudget(t *testing.T) {
+	if buildflags.DisableSelfUpdate {
+		t.Skip("self-update disabled in store build")
+	}
+
+	var fallbackRemaining time.Duration
+	rtSlowAPI := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() == OfficialReleaseAPIURL {
+			time.Sleep(2200 * time.Millisecond)
+			h := make(http.Header)
+			h.Set("X-RateLimit-Remaining", "0")
+			return &http.Response{
+				StatusCode: http.StatusForbidden,
+				Header:     h,
+				Body:       io.NopCloser(strings.NewReader(`{"message":"API rate limit exceeded"}`)),
+			}, nil
+		}
+		if req.URL.String() == OfficialReleaseHTMLRedirectURL {
+			if deadline, ok := req.Context().Deadline(); ok {
+				fallbackRemaining = time.Until(deadline)
+			}
+			// Exceed the original 3s API reqCtx budget (2.2s + 1.0s = 3.2s) to prove fallback has a fresh budget.
+			time.Sleep(1000 * time.Millisecond)
+			if err := req.Context().Err(); err != nil {
+				return nil, err
+			}
+			h := make(http.Header)
+			h.Set("Location", "https://github.com/web-casa/divemakeup/releases/tag/v0.7.4")
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Header:     h,
+				Body:       io.NopCloser(strings.NewReader("")),
+			}, nil
+		}
+		t.Fatalf("unexpected request URL: %s", req.URL.String())
+		return nil, nil
+	})
+
+	res := CheckLatestReleaseWithTransport(context.Background(), "0.7.3", true, OfficialReleaseAPIURL, rtSlowAPI)
+	if !res.Checked || !res.UpdateAvail || res.LatestVersion != "0.7.4" || res.Error != "" {
+		t.Fatalf("expected fallback to succeed with fresh 3s timeout budget after slow API 403, got %+v", res)
+	}
+	if fallbackRemaining < 2*time.Second {
+		t.Fatalf("expected fresh fallback timeout budget >=2s, got %v", fallbackRemaining)
 	}
 }
 

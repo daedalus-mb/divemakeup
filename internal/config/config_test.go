@@ -442,3 +442,30 @@ func TestSessionPolicyImmutabilityAndReauthorizationDetection(t *testing.T) {
 		}
 	}
 }
+
+func TestParseStrictJSON_UTF8BOMTolerance(t *testing.T) {
+	cfg := DefaultConfig()
+	clean, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal default config: %v", err)
+	}
+	withBOM := append([]byte{0xEF, 0xBB, 0xBF}, clean...)
+
+	parsedClean, err := ParseStrictJSON(clean)
+	if err != nil {
+		t.Fatalf("ParseStrictJSON clean failed: %v", err)
+	}
+	parsedBOM, err := ParseStrictJSON(withBOM)
+	if err != nil {
+		t.Fatalf("ParseStrictJSON with UTF-8 BOM failed: %v", err)
+	}
+	cleanOut, _ := json.Marshal(parsedClean)
+	bomOut, _ := json.Marshal(parsedBOM)
+	if !bytes.Equal(cleanOut, bomOut) {
+		t.Fatalf("BOM-prefixed config parsed differently:\nclean=%s\nbom=%s", cleanOut, bomOut)
+	}
+
+	if _, err := ParseStrictJSON([]byte{0xEF, 0xBB, 0xBF, ' ', '\n'}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("BOM-only empty JSON should fail closed with ErrInvalidConfig, got %v", err)
+	}
+}

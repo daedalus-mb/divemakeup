@@ -16,7 +16,7 @@ const (
 	QuickSettingsDrawerWidth = 368
 	// MaxCustomInstructionsRunes caps user-entered guidance instructions safely.
 	MaxCustomInstructionsRunes = 2000
-	defaultQuickSettingsVer    = "v0.7.2"
+	defaultQuickSettingsVer    = "v0.7.3"
 )
 
 // QuickSettingsPage identifies the active page inside the inline Quick Settings drawer.

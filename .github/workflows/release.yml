@@ -409,7 +409,7 @@ jobs:
           | :--- | :--- | :--- | :--- |
           | **macOS 14+** | Apple Silicon (`arm64`) / Intel (`amd64`) | `.dmg`, `.app.tar.gz` | Native ScreenCaptureKit, CoreGraphics, AudioCapture, CGEventTap. Signed with Apple Developer ID Application (Hardened Runtime), Apple notarized, and stapled for Gatekeeper. |
           | **Windows 10/11** | `amd64` / `arm64` | `.msix`, `-portable.zip` | Native DXGI Duplication, HDR LUT tone-mapping, `WDA_EXCLUDEFROMCAPTURE=0x11`, SendInput, Win32 UIA grounding, WH_KEYBOARD_LL/WH_MOUSE_LL. (Unsigned until SignPath Foundation approval — see `docs/CODE_SIGNING_POLICY.md`.) |
-          | **Linux (Wayland & X11)** | `amd64` / `arm64` | `.tar.gz`, `.deb`, `.rpm` | Formal M4 support: MyGo GTK4/Vulkan UI, XDG Desktop Portal / PipeWire + X11 capture, 8-transform wlroots geometry, `SO_PEERCRED` IPC, 3 offline sandboxes, Replay, SQLite/VFS, and MCP 2.0. |
+          | **Linux (Wayland & X11)** | `amd64` / `arm64` | `-preview.tar.gz`, `-preview.deb`, `-preview.rpm` | **M1 Read-Only Live Tutor** (`CGO_ENABLED=0` via `purego`): native Wayland (`org.freedesktop.portal.ScreenCast` + PipeWire + persistent `restore_token` + D-Bus ScreenSaver lock check) & X11 (`libX11` + `libXrandr` + own-window/sensitive-window masking), 8-transform wlroots geometry, `SO_PEERCRED` IPC, 3 offline sandboxes, Replay, SQLite/VFS, and MCP 2.0. *M1.5 Controlled Execution / Takeover on Linux is Preview / Planned (macOS & Windows have full M1.5 execution).* |
 
           ## Checksum Verification
 

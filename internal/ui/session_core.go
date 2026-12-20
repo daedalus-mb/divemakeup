@@ -197,6 +197,9 @@ type SessionCore struct {
 	// so concurrent starts or saves can NEVER leak dual providers or start with stale authorization (Pi P1-2).
 	opMu          sync.Mutex
 	transitioning bool
+	stopSeq       atomic.Uint64
+	startGen      uint64
+	startCancel   context.CancelFunc // cancels any in-flight StartLiveSession on StopSession/Close (guarded by opMu)
 	// overlaySyncMu serializes OverlayManager.SetSharingActive* calls strictly outside opMu.
 	// Invariant: NEVER hold opMu and overlaySyncMu simultaneously, and NEVER acquire overlaySyncMu inside mygo.RunOnMain.
 	overlaySyncMu   sync.Mutex
@@ -1092,6 +1095,7 @@ func (c *SessionCore) commitPlatformBundleInternal(
 	}
 
 	oldRoute := c.cfg.Audio.OutputRoute
+	oldShare := c.cfg.Share
 	c.cfg = clean
 	c.rebuildDecisionRouterLocked()
 	var oldEngine *tutor.TutorEngine
@@ -1139,6 +1143,9 @@ func (c *SessionCore) commitPlatformBundleInternal(
 	locked = false
 
 	c.applyRuntimePreferences(clean)
+	if shareSelectionInvalidatesPortalToken(oldShare, clean.Share) {
+		c.clearPortalRestoreTokenIfLinux()
+	}
 	if oldRoute != clean.Audio.OutputRoute && gate != nil {
 		gate.SetRoute(toMediaRoute(clean.Audio.OutputRoute), c.epochs.Current())
 	}
@@ -1960,6 +1967,7 @@ func (c *SessionCore) commitConfigWhileTransitioning(clean config.Config) (reaut
 	}
 
 	oldRoute := c.cfg.Audio.OutputRoute
+	oldShare := c.cfg.Share
 	c.cfg = clean
 	c.rebuildDecisionRouterLocked()
 
@@ -2007,6 +2015,9 @@ func (c *SessionCore) commitConfigWhileTransitioning(clean config.Config) (reaut
 	locked = false
 
 	c.applyRuntimePreferences(clean)
+	if shareSelectionInvalidatesPortalToken(oldShare, clean.Share) {
+		c.clearPortalRestoreTokenIfLinux()
+	}
 	if oldRoute != clean.Audio.OutputRoute && gate != nil {
 		gate.SetRoute(toMediaRoute(clean.Audio.OutputRoute), c.epochs.Current())
 	}
@@ -2239,18 +2250,31 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 		return errors.New("session: cannot start screen sharing while Replay window is open without verified capture exclusion")
 	}
 	c.transitioning = true
+	myStopSeq := c.stopSeq.Load()
+	c.startGen++
+	myStartGen := c.startGen
+	startCtx, startCancel := context.WithCancel(ctx)
+	c.startCancel = startCancel
 	cfg := c.cfg.Clone()
 	startConsentRev := c.consentRev.Load()
 	liveDisplays := slices.Clone(c.liveDisplays)
 	prev := c.activeEngine
 	c.opMu.Unlock()
 
+	isAborted := func() bool {
+		return c.stopSeq.Load() != myStopSeq || startCtx.Err() != nil
+	}
+
 	holdingTransition := true
 	defer func() {
+		startCancel()
 		if !holdingTransition {
 			return
 		}
 		c.opMu.Lock()
+		if c.startGen == myStartGen {
+			c.startCancel = nil
+		}
 		c.transitioning = false
 		c.opMu.Unlock()
 	}()
@@ -2347,6 +2371,25 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 		return err
 	}
 	if probePol.ScreenSharingAllowed() {
+		if isAborted() {
+			return context.Canceled
+		}
+		if c.observer != nil {
+			if prep, ok := c.observer.(capturePreparer); ok {
+				if err := c.runPrepareCapture(startCtx, prep); err != nil {
+					if !errors.Is(err, context.Canceled) && c.stopSeq.Load() == myStopSeq {
+						c.emitIssue(control.ClassifyError(err))
+					}
+					if isAborted() {
+						return context.Canceled
+					}
+					return err
+				}
+			}
+		}
+		if isAborted() {
+			return context.Canceled
+		}
 		// Enable OS capture-exclusion protection (e.g. Windows WDA_EXCLUDEFROMCAPTURE) on our own
 		// windows BEFORE running the self-pollution verification probe so visible own windows are
 		// not falsely reported as unprotected/degraded on the first capture.
@@ -2354,15 +2397,28 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 			preparedLiveProtection = true
 			if !c.cb.OnPrepareLiveCaptureProtection(true) {
 				err := errors.New("session: timed out applying window capture protection before live capture")
-				c.emitIssue(control.ClassifyError(err))
-				return err
+				if !isAborted() {
+					c.emitIssue(control.ClassifyError(err))
+					return err
+				}
+				return context.Canceled
 			}
+		}
+		if isAborted() {
+			return context.Canceled
 		}
 		if c.observer != nil {
-			if err := c.verifyExclusionHealth(ctx, probePol, true); err != nil {
+			if err := c.verifyExclusionHealth(startCtx, probePol, true); err != nil {
+				if isAborted() || errors.Is(err, context.Canceled) {
+					return context.Canceled
+				}
 				return err
 			}
 		}
+	}
+
+	if isAborted() {
+		return context.Canceled
 	}
 
 	// Validation & ExclusionHealth succeeded: now tear down prior engine cleanly before connecting new provider.
@@ -2431,8 +2487,15 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 		return err
 	}
 
-	if err := eng.Start(ctx); err != nil {
+	if isAborted() {
 		_ = eng.Close()
+		return context.Canceled
+	}
+	if err := eng.Start(startCtx); err != nil {
+		_ = eng.Close()
+		if isAborted() || errors.Is(err, context.Canceled) {
+			return context.Canceled
+		}
 		c.emitIssue(control.ClassifyError(err))
 		return err
 	}
@@ -2442,6 +2505,11 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 		c.opMu.Unlock()
 		_ = eng.Close()
 		return errors.New("session: core closed")
+	}
+	if c.stopSeq.Load() != myStopSeq || startCtx.Err() != nil {
+		c.opMu.Unlock()
+		_ = eng.Close()
+		return context.Canceled
 	}
 	// Codex P1-1: Re-check replayVisible atomically under opMu right before installing the live engine!
 	if c.replayVisible.Load() && pol.ScreenSharingAllowed() && !c.IsExclusionVerified() {
@@ -2507,6 +2575,11 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 	// Hands-Free startup, sharing-border activation, and phase notification complete (Shard B P1-2).
 	c.opMu.Unlock()
 
+	if isAborted() {
+		c.uninstallAbortedStartupEngine(eng, pol.SessionID(), false)
+		return context.Canceled
+	}
+
 	// Schedule automatic background idle power watcher (Tier 1 sleep + Tier 2 hard disconnect; Codex P1).
 	c.startIdlePowerWatcher(pol.SessionID())
 
@@ -2514,8 +2587,16 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 	var hfErr error
 	if pol.HandsFreeAllowed() && c.mic != nil {
 		if _, ok := c.mic.(HandsFreeStreamHandle); ok {
+			if isAborted() {
+				c.uninstallAbortedStartupEngine(eng, pol.SessionID(), false)
+				return context.Canceled
+			}
 			if hfErr = c.startHandsFreeInternal(true); hfErr != nil {
 				c.logger.Warn("failed to start hands-free mic stream", "err", hfErr)
+			}
+			if isAborted() {
+				c.uninstallAbortedStartupEngine(eng, pol.SessionID(), true)
+				return context.Canceled
 			}
 		}
 	}
@@ -2523,18 +2604,24 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 	// Re-verify session ownership under opMu before illuminating sharing borders or emitting active phase.
 	// Never notify c.overlays while holding c.opMu (prevents AB-BA deadlock with UI main thread).
 	c.opMu.Lock()
-	stillValid := !c.closed && c.activeEngine == eng && c.activePolicy != nil && c.activePolicy.Epoch() == ep
+	abortedNow := c.stopSeq.Load() != myStopSeq || startCtx.Err() != nil
+	stillValid := !c.closed && !abortedNow && c.activeEngine == eng && c.activePolicy != nil && c.activePolicy.Epoch() == ep
 	var startGen uint64
 	if stillValid {
 		startGen = c.sharingStateGen.Add(1)
 	}
 	c.opMu.Unlock()
 	if !stillValid {
+		if abortedNow {
+			c.uninstallAbortedStartupEngine(eng, pol.SessionID(), true)
+			return context.Canceled
+		}
 		return errors.New("session: startup superseded by stop or close")
 	}
 	c.applySharingOverlayIfLatest(startGen, pol.ScreenSharingAllowed(), pol.AuthorizedDisplayIDs())
 	c.opMu.Lock()
-	stillValid = !c.closed && c.activeEngine == eng && c.activePolicy != nil && c.activePolicy.Epoch() == ep
+	abortedNow = c.stopSeq.Load() != myStopSeq || startCtx.Err() != nil
+	stillValid = !c.closed && !abortedNow && c.activeEngine == eng && c.activePolicy != nil && c.activePolicy.Epoch() == ep
 	var rollbackGen uint64
 	if !stillValid {
 		rollbackGen = c.sharingStateGen.Add(1)
@@ -2542,6 +2629,10 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 	c.opMu.Unlock()
 	if !stillValid {
 		c.applySharingOverlayIfLatest(rollbackGen, false, nil)
+		if abortedNow {
+			c.uninstallAbortedStartupEngine(eng, pol.SessionID(), true)
+			return context.Canceled
+		}
 		return errors.New("session: startup superseded by stop or close")
 	}
 
@@ -2564,6 +2655,134 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 		startedOK = true
 	}
 	return nil
+}
+
+type capturePreparer interface {
+	PrepareCapture(ctx context.Context) error
+}
+
+func (c *SessionCore) uninstallAbortedStartupEngine(eng *tutor.TutorEngine, sessionID string, stopVoice bool) {
+	c.opMu.Lock()
+	owned := c.activeEngine == eng
+	var stopGen uint64
+	if owned {
+		c.activeEngine = nil
+		c.activePolicy = nil
+		c.activeSandboxID = ""
+		c.prevTargetRect = domain.Rect{}
+		stopGen = c.sharingStateGen.Add(1)
+	}
+	c.opMu.Unlock()
+	if !owned {
+		return
+	}
+	if stopVoice {
+		c.pttMu.Lock()
+		leaseMatches := c.pttLease.Active && c.pttLease.SessionID == sessionID
+		c.pttMu.Unlock()
+		if leaseMatches {
+			c.revokeAllVoicePipelinesSync()
+		} else {
+			c.pttMu.Lock()
+			idleCancel := c.idleCancel
+			c.idleCancel = nil
+			c.pttMu.Unlock()
+			if idleCancel != nil {
+				idleCancel()
+			}
+		}
+	} else {
+		c.pttMu.Lock()
+		idleCancel := c.idleCancel
+		c.idleCancel = nil
+		c.pttMu.Unlock()
+		if idleCancel != nil {
+			idleCancel()
+		}
+	}
+	c.applySharingOverlayIfLatest(stopGen, false, nil)
+	_ = eng.Close()
+}
+
+func shareSelectionInvalidatesPortalToken(prev, next config.ShareConfig) bool {
+	if !slices.Equal(prev.AuthorizedDisplayIDs, next.AuthorizedDisplayIDs) {
+		return true
+	}
+	return next.DefaultShareMode == domain.ShareDisabled && prev.DefaultShareMode != domain.ShareDisabled
+}
+
+func (c *SessionCore) clearPortalRestoreTokenIfLinux() {
+	if c.hostOS != "linux" {
+		return
+	}
+	tokPath, err := config.DefaultPortalRestoreTokenPath()
+	if err != nil {
+		if c.logger != nil {
+			c.logger.Warn("resolve portal restore token path failed", "err", err)
+		}
+		return
+	}
+	if err := config.RemovePortalRestoreToken(tokPath); err != nil {
+		if c.logger != nil {
+			c.logger.Warn("remove stale portal restore token failed", "err", err)
+		}
+	}
+}
+
+func (c *SessionCore) runPrepareCapture(ctx context.Context, prep capturePreparer) error {
+	prepCtx, prepCancel := context.WithTimeout(ctx, 60*time.Second)
+	defer prepCancel()
+	err := prep.PrepareCapture(prepCtx)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return fmt.Errorf("portal screencast: capture preparation timed out: %w", err)
+	}
+	return err
+}
+
+// PrecheckPTT performs non-invasive eligibility checks before idle PTT auto-start so
+// disabled/denied microphone or text-only Custom HTTP providers never trigger a Wayland
+// Portal dialog or cloud connection.
+func (c *SessionCore) PrecheckPTT() error {
+	if c == nil {
+		return ErrSessionNotActive
+	}
+	c.opMu.Lock()
+	if c.closed {
+		c.opMu.Unlock()
+		return errors.New("session: core closed")
+	}
+	if c.transitioning {
+		c.opMu.Unlock()
+		return ErrReauthInProgress
+	}
+	cfg := c.cfg.Clone()
+	c.opMu.Unlock()
+
+	if cfg.Provider.Active == config.ProviderCustom && !cfg.Speech.CanTranscribeAudio() {
+		c.emitIssue(control.NewLocalizedIssue(control.IssueCustomHTTPTextOnly, c.nowFn()))
+		return tutor.ErrAudioInputNotSupported
+	}
+	if !cfg.Audio.MicEnabled {
+		c.emitIssue(control.NewIssue(control.IssueMicPermissionDenied))
+		return ErrPTTBlockedSafety
+	}
+	if !c.queryPermissions().MicGranted() {
+		c.emitIssue(control.NewIssue(control.IssueMicPermissionDenied))
+		return ErrPTTBlockedSafety
+	}
+	return nil
+}
+
+// HasActiveSession reports whether a live or sandbox Tutor session is currently installed.
+// Lock-only and non-blocking; safe to call from background workers before deciding to auto-start.
+func (c *SessionCore) HasActiveSession() bool {
+	if c == nil {
+		return false
+	}
+	c.opMu.Lock()
+	active := c.activeEngine != nil && c.activePolicy != nil
+	c.opMu.Unlock()
+	return active
 }
 
 // verifyExclusionHealth executes a verification observation via DetailedObserver.
@@ -2596,6 +2815,9 @@ func (c *SessionCore) verifyExclusionHealth(ctx context.Context, pol config.Sess
 	dispRev, _ := c.overlays.CurrentRevisions()
 	obsRev := max(out.DisplayRevision, dispRev)
 	health := c.exclHealth.RecordObservation(probeGen, obsRev, out.Exclusion, out.SelfPollution, capErr)
+	if errors.Is(capErr, context.Canceled) && health != privacy.HealthBlocked {
+		return capErr
+	}
 	switch health {
 	case privacy.HealthHealthy:
 		return nil
@@ -2943,8 +3165,11 @@ func (c *SessionCore) BeginPTT(source PTTSource) (uint64, error) {
 	sandbox := c.activeSandboxID
 	c.opMu.Unlock()
 
-	if trans || eng == nil || pol == nil {
-		c.emitIssue(control.NewIssue(control.IssueReauthorizationRequired))
+	if trans {
+		return 0, ErrReauthInProgress
+	}
+	if eng == nil || pol == nil {
+		c.emitIssue(control.NewIssue(control.IssueSessionNotStarted))
 		return 0, ErrSessionNotActive
 	}
 	if !pol.MicAllowed() {
@@ -3960,8 +4185,11 @@ func (c *SessionCore) InterruptReply(source control.StopSource, detail string) c
 // mutes audio, clears overlays, and revokes epoch (<1ms), then closes the network provider
 // asynchronously so the UI main thread never freezes (Pi P2-3).
 func (c *SessionCore) StopSession(source control.StopSource, detail string) control.StopReport {
+	c.stopSeq.Add(1)
 	c.revokeAllVoicePipelinesSync()
 	c.opMu.Lock()
+	startCancel := c.startCancel
+	c.startCancel = nil
 	eng := c.activeEngine
 	gate := c.echoGate
 	c.activeEngine = nil
@@ -3970,6 +4198,9 @@ func (c *SessionCore) StopSession(source control.StopSource, detail string) cont
 	c.prevTargetRect = domain.Rect{}
 	stopGen := c.sharingStateGen.Add(1)
 	c.opMu.Unlock()
+	if startCancel != nil {
+		startCancel()
+	}
 	c.applySharingOverlayIfLatest(stopGen, false, nil)
 	c.overlays.NotifySessionStopped()
 
@@ -4020,6 +4251,7 @@ func (c *SessionCore) VerifySandbox(sandboxID string, overlayInset domain.Point)
 
 // Close shuts down any active TutorEngine, pending async closes, microphone, observer, and audio sink cleanly (Pi P2-4).
 func (c *SessionCore) Close() {
+	c.stopSeq.Add(1)
 	c.revokeAllVoicePipelinesSync()
 	c.hfLoopWg.Wait()
 
@@ -4029,11 +4261,16 @@ func (c *SessionCore) Close() {
 		return
 	}
 	c.closed = true
+	startCancel := c.startCancel
+	c.startCancel = nil
 	eng := c.activeEngine
 	c.activeEngine = nil
 	c.activePolicy = nil
 	closeGen := c.sharingStateGen.Add(1)
 	c.opMu.Unlock()
+	if startCancel != nil {
+		startCancel()
+	}
 	c.applySharingOverlayIfLatest(closeGen, false, nil)
 
 	if eng != nil {

@@ -303,7 +303,7 @@ func EscapeApprovalTextWithTruncated(raw string, maxRunes int) (string, bool) {
 		} else if r == '\t' {
 			tok = `\t`
 			tokRunes = 2
-		} else if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
+		} else if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) || domain.IsInvisibleTextRune(r) {
 			if r <= 0xFFFF {
 				tok = fmt.Sprintf(`\u%04x`, r)
 				tokRunes = 6

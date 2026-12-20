@@ -17,7 +17,7 @@ const (
 	IssueSeverityCritical IssueSeverity = "critical"
 )
 
-// IssueCode uniquely identifies one of the 17 structured M1 Tutor runtime issues.
+// IssueCode uniquely identifies one of the 19 structured M1 Tutor runtime issues.
 type IssueCode string
 
 const (
@@ -38,6 +38,8 @@ const (
 	IssueHotkeyUnavailable             IssueCode = "hotkey_unavailable"
 	IssueTogglePTTTimeout              IssueCode = "toggle_ptt_timeout"
 	IssueReauthorizationRequired       IssueCode = "reauthorization_required"
+	IssueSessionNotStarted             IssueCode = "session_not_started"
+	IssueCaptureBackendUnavailable     IssueCode = "capture_backend_unavailable"
 )
 
 // IssueActionKind enumerates purely declarative user-clickable actions attached to an Issue.
@@ -175,7 +177,7 @@ func ActionLabels(kind IssueActionKind) (zh, en string) {
 	}
 }
 
-// AllIssueCodes returns all 17 canonical M1 IssueCode values in deterministic order.
+// AllIssueCodes returns all 19 canonical M1 IssueCode values in deterministic order.
 func AllIssueCodes() []IssueCode {
 	return []IssueCode{
 		IssueScreenPermissionRequired,
@@ -195,6 +197,8 @@ func AllIssueCodes() []IssueCode {
 		IssueHotkeyUnavailable,
 		IssueTogglePTTTimeout,
 		IssueReauthorizationRequired,
+		IssueSessionNotStarted,
+		IssueCaptureBackendUnavailable,
 	}
 }
 
@@ -318,8 +322,8 @@ func NewIssue(code IssueCode) Issue {
 			Severity:   IssueSeverityWarning,
 			TitleZH:    "已启用自有窗口遮罩兜底（降级模式）",
 			TitleEN:    "Fallback Own-Window Masking Active (Degraded)",
-			SummaryZH:  "部分小型自有窗口未能通过系统级排除，Dive Makeup 已自动涂黑对应区域后再编码上传，确保不发生自污染。",
-			SummaryEN:  "Some non-fullscreen Dive Makeup windows were not OS-excluded; Dive Makeup automatically masks their regions before encoding to prevent self-pollution.",
+			SummaryZH:  "部分自有窗口（或缺乏系统级排除能力的 Linux Wayland/X11 会话）未能通过系统级排除；Dive Makeup 已自动启用遮罩兜底及/或自污染标记检测，确保不发生自污染。",
+			SummaryEN:  "Some non-fullscreen Dive Makeup windows (or Linux Wayland/X11 sessions without OS-level exclusion) are not OS-excluded; Dive Makeup automatically applies fallback masking and/or self-pollution marker scanning before encoding.",
 			Actions:    []IssueAction{makeAction(ActionDismiss, true), makeAction(ActionEndSession, false)},
 			OccurredAt: now,
 		}
@@ -389,6 +393,28 @@ func NewIssue(code IssueCode) Issue {
 			Actions:    []IssueAction{makeAction(ActionRetrySession, true), makeAction(ActionDismiss, false)},
 			OccurredAt: now,
 		}
+	case IssueSessionNotStarted:
+		return Issue{
+			Code:       code,
+			Severity:   IssueSeverityInfo,
+			TitleZH:    "尚未启动实时会话",
+			TitleEN:    "No Active Live Session",
+			SummaryZH:  "请先启动实时会话后再使用语音录入，或前往设置检查模型配置。",
+			SummaryEN:  "Start a live session before using voice capture, or configure your AI model in Settings.",
+			Actions:    []IssueAction{makeAction(ActionRetrySession, true), makeAction(ActionDismiss, false)},
+			OccurredAt: now,
+		}
+	case IssueCaptureBackendUnavailable:
+		return Issue{
+			Code:       code,
+			Severity:   IssueSeverityError,
+			TitleZH:    "当前桌面环境暂无法采集屏幕",
+			TitleEN:    "Screen Capture Unavailable on This Desktop",
+			SummaryZH:  "当前桌面会话无法启动原生屏幕采集（Linux Wayland 请确认已安装 xdg-desktop-portal 与 PipeWire；X11 请确认 DISPLAY 正常）。您也可以在设置中将屏幕共享设为「关闭」，以纯语音/文字模式继续使用。",
+			SummaryEN:  "Native desktop capture is unavailable in this environment (on Linux Wayland check xdg-desktop-portal and PipeWire; on X11 check DISPLAY). You can switch Screen Sharing to Disabled in Settings for voice/text-only mode.",
+			Actions:    []IssueAction{makeAction(ActionOpenSettings, true), makeAction(ActionRetrySession, false), makeAction(ActionDismiss, false)},
+			OccurredAt: now,
+		}
 	default:
 		return Issue{
 			Code:       IssueNetworkDisconnected,
@@ -413,13 +439,19 @@ func ClassifyError(err error) Issue {
 	if errors.Is(err, ErrBudgetExhausted) {
 		return NewIssue(IssueBudgetHardLimitReached)
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return NewIssue(IssueNetworkDisconnected)
-	}
 
 	// Inspect lowercased error message strictly for classification; NEVER copy any slice of msg into Issue.
+	// Specific capture/portal/reauth keywords run BEFORE generic context.DeadlineExceeded so wrapped
+	// Wayland Portal / PipeWire timeouts never misclassify as IssueNetworkDisconnected.
 	msg := strings.ToLower(err.Error())
 	switch {
+	case strings.Contains(msg, "portal screencast canceled") || strings.Contains(msg, "screencast canceled") ||
+		strings.Contains(msg, "screencast cancelled") || strings.Contains(msg, "portal permission denied"):
+		return NewIssue(IssueScreenPermissionRequired)
+	case strings.Contains(msg, "native desktop capture") || strings.Contains(msg, "capture backend unavailable") ||
+		strings.Contains(msg, "portal screencast") || strings.Contains(msg, "pipewire") ||
+		strings.Contains(msg, "x11 capture") || strings.Contains(msg, "headless linux session"):
+		return NewIssue(IssueCaptureBackendUnavailable)
 	case strings.Contains(msg, "self-pollut") || strings.Contains(msg, "self_pollut") ||
 		strings.Contains(msg, "exclusion failed") || strings.Contains(msg, "exclusion unverified"):
 		return NewIssue(IssueSelfPollutionDetected)
@@ -452,7 +484,8 @@ func ClassifyError(err error) Issue {
 		return NewIssue(IssueHotkeyUnavailable)
 	case strings.Contains(msg, "budget") || strings.Contains(msg, "hard limit"):
 		return NewIssue(IssueBudgetHardLimitReached)
-	case strings.Contains(msg, "turn already in progress") || strings.Contains(msg, "reauth in progress"):
+	case strings.Contains(msg, "turn already in progress") || strings.Contains(msg, "reauth in progress") ||
+		strings.Contains(msg, "reauthorization in progress") || strings.Contains(msg, "lifecycle transition"):
 		return Issue{
 			Code:       IssueReauthorizationRequired,
 			Severity:   IssueSeverityInfo,
@@ -463,6 +496,10 @@ func ClassifyError(err error) Issue {
 			Actions:    []IssueAction{makeAction(ActionDismiss, true)},
 			OccurredAt: time.Now(),
 		}
+	case strings.Contains(msg, "no active tutor session"):
+		return NewIssue(IssueSessionNotStarted)
+	case errors.Is(err, context.DeadlineExceeded):
+		return NewIssue(IssueNetworkDisconnected)
 	default:
 		return NewIssue(IssueNetworkDisconnected)
 	}

@@ -669,6 +669,7 @@ func (p *Provider) dialAndSetup(ctx context.Context, resumeHandle string) (*conn
 		targetURL = p.testDialURL
 	}
 	model := p.normalizedModel
+	screenSharingAllowed := p.policy.ScreenSharingAllowed()
 	p.mu.Unlock()
 
 	dialCtx, dialCancel := context.WithTimeout(ctx, p.opts.DialTimeout)
@@ -755,6 +756,7 @@ func (p *Provider) dialAndSetup(ctx context.Context, resumeHandle string) (*conn
 		p.opts.MaxOutputTokens,
 		p.opts.CompressionTriggerTokens,
 		p.opts.CompressionTargetTokens,
+		screenSharingAllowed,
 	)
 	if err != nil {
 		p.teardownInstance(inst, true)

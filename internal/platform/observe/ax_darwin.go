@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -158,7 +159,7 @@ func SnapshotUIElements(ctx context.Context, runner *BoundedAXRunner, pid int) (
 	if !IsAccessibilityTrusted() {
 		return AXSnapshot{}, ErrAccessibilityNotGranted
 	}
-	if pid <= 0 {
+	if pid <= 0 || pid == os.Getpid() {
 		return AXSnapshot{PID: pid, CapturedAt: time.Now()}, nil
 	}
 	if runner == nil {

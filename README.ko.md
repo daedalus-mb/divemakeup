@@ -24,7 +24,7 @@
 <p>
   <a href="#오픈소스-skydive-대안을-찾고-계신가요">Skydive 비교</a> ·
   <a href="#제품-스크린샷">스크린샷</a> ·
-  <a href="#v072-주요-업데이트">v0.7.2 새 기능</a> ·
+  <a href="#v073-주요-업데이트">v0.7.3 새 기능</a> ·
   <a href="https://dive.makeup/ko/skills">스킬 카탈로그</a> ·
   <a href="#다운로드-및-지원-플랫폼">다운로드</a> ·
   <a href="#빠른-시작">빠른 시작</a> ·
@@ -42,7 +42,7 @@
 
 **OpenAI Skydive**가 선보인 실시간 화면 주석과 음성 데스크톱 가이드 워크플로를 좋아하지만 **Windows 10/11 및 Linux 지원**, **macOS 14+ 호환성**, **완전한 오픈소스 감사 가능성**, 또는 **BYOK(개인 API 키 사용) 및 내장 로컬 모델 기반 $0 튜터링**이 필요하다면 **Dive Makeup**이 바로 그 목적을 위해 클린룸 방식으로 처음부터 설계된 대안입니다.
 
-| 비교 항목 | OpenAI Skydive (독점 소프트웨어) | Dive Makeup v0.7.2 (오픈소스 대안) |
+| 비교 항목 | OpenAI Skydive (독점 소프트웨어) | Dive Makeup v0.7.3 (오픈소스 대안) |
 | :--- | :--- | :--- |
 | **지원 OS** | 출시 기준 macOS 26+ 전용 | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **라이선스 및 런타임** | ChatGPT 내장 클로즈드 클라이언트 | **100% 클린룸 Apache-2.0** 순수 Go + MyGo `v1.0.0-beta.14` 네이티브 GPU (~30 MB RSS, Electron/WebView 없음) |
@@ -55,7 +55,7 @@
 
 ## 제품 스크린샷
 
-아래 스크린샷은 모두 실제 macOS(2× Retina CoreText) 및 Windows 11 24H2(Direct3D 11) 환경에서 실행된 Dive Makeup `v0.7.2` 화면을 직접 캡처한 것입니다.
+아래 스크린샷은 모두 실제 macOS(2× Retina CoreText) 및 Windows 11 24H2(Direct3D 11) 환경에서 실행된 Dive Makeup `v0.7.3` 화면을 직접 캡처한 것입니다.
 
 <table>
   <tr>
@@ -150,6 +150,18 @@
 
 ---
 
+## v0.7.3 주요 업데이트
+
+`v0.7.3`은 **Linux M1 네이티브 읽기 전용 화면 캡처(Issue #14, `purego`, `CGO_ENABLED=0`)**, **전 플랫폼 유휴 상태 마이크 자동 시작**, **프록시/보안/추론 모델 수정**을 제공합니다(Linux M1.5 제어 실행은 Preview / 계획 중, macOS·Windows는 전체 M1.5 지원):
+
+| 핵심 축 | v0.7.3 개선 사항 |
+| :--- | :--- |
+| **Linux M1 네이티브 캡처 (Issue #14)** | Wayland(`org.freedesktop.portal.ScreenCast` + PipeWire + `restore_token` + D-Bus 화면 잠금 확인) &amp; X11(`libX11` + `libXrandr` + 자창/민감 창 마스킹), 100% `CGO_ENABLED=0`. 배포물은 `-preview` 접미사 유지. |
+| **마이크 자동 시작 &amp; 프록시/업데이트** | 유휴 상태 마이크 클릭 시 잘못된 `"Sensitive Settings Changed"` 없이 세션 시작; OpenAI/Custom/Doubao에 `http.ProxyFromEnvironment` 추가; GitHub 403/429 제한 시 비인증 HTML 리디렉션 폴백. |
+| **보안 &amp; 추론 모델 수정** | 한글 필러(`U+115F`/`U+1160`/`U+3164`/`U+FFA0`) 승인 이스케이프/워크플로 차단; `TurnJudge`(`512`/`128`) &amp; VLM(`512`) `max_tokens` 확장; UTF-8 BOM 허용; Gemini Live `mediaResolution`; `cloudflare/circl v1.6.3`. |
+
+---
+
 ## v0.7.2 주요 업데이트
 
 `v0.7.2`는 **Windows 11 완전 투명 플로팅 아일랜드 &amp; MiniOrb 합성(DWM 아크릴 슬랩/잔상 제거)**, **프로브 전 `WDA_EXCLUDEFROMCAPTURE` 활성화**, **AB-BA 교착 상태 제거**를 제공하며, `v0.7.1`의 **대칭 2+2 모델 설정**, **10개 플랫폼 OS 키체인 보관함**, **8개 언어 데스크톱 스킬**, **Broker 동기화 `460×280` 안전 코너 격리 승인**을 통합합니다:
@@ -235,7 +247,7 @@
 | :--- | :--- | :--- | :--- |
 | **macOS 14+** | `arm64`, `amd64` | `.dmg`, `.app.tar.gz` | **완전 네이티브** — ScreenCaptureKit, CoreGraphics, AudioCapture, CGEventTap, 선택적 AX 그라운딩; Apple Developer ID 서명 및 공증 |
 | **Windows 10/11** | `amd64`, `arm64` | `.msix`, `-portable.zip` | **완전 네이티브** — DXGI Desktop Duplication, HDR LUT 톤매핑, `WDA` 제외, `SendInput`, Win32 UIA, 저수준 입력 훅 |
-| **Linux (Wayland &amp; X11)** | `amd64`, `arm64` | `.deb`, `.rpm`, `.tar.gz` | **M4 정식 지원** — MyGo GTK4/Vulkan UI, XDG Desktop Portal / PipeWire &amp; X11, wlroots 8변환 좌표, `SO_PEERCRED` IPC, MCP 2.0 |
+| **Linux (Wayland &amp; X11)** | `amd64`, `arm64` | `-preview.deb`, `-preview.rpm`, `-preview.tar.gz` | **M1 읽기 전용 라이브 튜터 (`CGO_ENABLED=0` `purego`)** — 네이티브 Wayland(Portal/PipeWire + `restore_token` + D-Bus 잠금 확인) &amp; X11(`libX11`/`libXrandr` + 민감 창 마스킹), wlroots 8변환 좌표, `SO_PEERCRED` IPC, MCP 2.0. *M1.5 제어 실행은 Preview / 계획 중(macOS·Windows는 전체 M1.5 지원).* |
 
 ---
 
@@ -268,9 +280,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.2 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.2 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.2 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.3 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.3 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.3 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -316,7 +328,8 @@ make visual-offline
 | **`v0.2` – `v0.5`** | 출시됨 | 멀티프로세스 격리(`ADR-0001`–`0006`), M1 읽기 전용 및 M1.5 `SafetyBroker`, 4단계 모델 스튜디오, 5백엔드 로컬 엔진, Doubao/Responses, MCP 2.0, Linux M4, S01–S32 보안 강화 |
 | **`v0.6.0`** | 출시됨 | **데스크톱 스킬 생태계**(`dive.makeup/ko/skills`, 13개 서명 Apache-2.0 시각 팩, `SKILL.md` 호환, Record a Skill) 및 **듀얼 스토어 준수/패키징**(동의 게이트, MAS 0-SPI, MS Store WACK 24/24) |
 | **`v0.7.0`** | 출시됨 | **플로팅 아일랜드(`260×44` + `368px` IslandSheet) &amp; 8행 빠른 설정**, 4단계 온보딩 &amp; 1+3 AI 설정, 10개 플랫폼 키 레지스트리, 읽기 전용 CLI 브리지(`!mas && !msstore`), 오디오 RMS 마스코트 &amp; 오버레이 모션, 8개 언어 강화 `dive-approval`, **Issues #11 &amp; #12** 수정 |
-| **`v0.7.1` – `v0.7.2`** | **출시됨 (최신)** | **Windows 11 완전 투명 플로팅 아일랜드 &amp; `44×44` MiniOrb 합성**, **대칭 2+2 모델 설정**, **10개 플랫폼 OS 키체인** + 사용자 지정 루프백 포트 영구 저장, **13개 공식 데스크톱 스킬 (8개 언어 UI)**, Broker 동기화 `460×280` 승인(`MsgApprovalWindowBounds`), 프로브 전 `WDA_EXCLUDEFROMCAPTURE`, AB-BA 교착 상태 제거, 8개 언어 UAC/Polkit 하한, 정규식 없는 `RedactUserHomePath`, 표준 `Apache-2.0` `LICENSE` |
+| **`v0.7.1` – `v0.7.2`** | 출시됨 | **Windows 11 완전 투명 플로팅 아일랜드 &amp; `44×44` MiniOrb 합성**, **대칭 2+2 모델 설정**, **10개 플랫폼 OS 키체인** + 사용자 지정 루프백 포트 영구 저장, **13개 공식 데스크톱 스킬 (8개 언어 UI)**, Broker 동기화 `460×280` 승인(`MsgApprovalWindowBounds`), 프로브 전 `WDA_EXCLUDEFROMCAPTURE`, AB-BA 교착 상태 제거, 8개 언어 UAC/Polkit 하한, 정규식 없는 `RedactUserHomePath`, 표준 `Apache-2.0` `LICENSE` |
+| **`v0.7.3`** | **출시됨 (최신)** | **Linux M1 네이티브 읽기 전용 캡처 (Issue #14, Wayland Portal/PipeWire + X11 `purego`, `CGO_ENABLED=0`; M1.5 Preview/계획 중)**, 유휴 마이크 자동 시작, `ProxyFromEnvironment`, 한글 필러 차단, 추론 모델 `max_tokens` 확장, UTF-8 BOM 허용, Gemini Live `mediaResolution`, GitHub 403/429 폴백, `cloudflare/circl v1.6.3` |
 | **`v0.8` – `v0.9`** | 계획됨 | 작업 범위 암호화 컨텍스트 메모리, **`Dive Runtime`** 헤드리스 Go SDK 및 **`Dive Benchmark`** 재현 가능한 공개 평가 스위트 |
 | **`v1.0`** | 계획됨 | 크로스플랫폼 안정성 인증, 외부 보안 감사 및 스토어·패키지 매니저 전체 배포 |
 
@@ -330,7 +343,7 @@ Dive Makeup은 AGPL, GPL, 미허가 또는 독점 코드와 자산을 전혀 포
 - [개인정보 처리방침 (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [지원 센터 (`dive.makeup/support`)](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass 디자인 사양](docs/DESIGN.md)
-- [제품 로드맵 (`v0.7.2` – `v1.0`)](docs/ROADMAP.md)
+- [제품 로드맵 (`v0.7.3` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: 아키텍처 베이스라인](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 읽기 전용 경계](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 제어 실행 및 SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

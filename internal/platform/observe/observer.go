@@ -21,8 +21,8 @@ import (
 )
 
 var (
-	// ErrUnsupportedPlatform indicates native capture is not implemented on the host OS (e.g. Linux in M0).
-	ErrUnsupportedPlatform = errors.New("observe: native desktop capture not implemented on this OS in M0")
+	// ErrUnsupportedPlatform indicates native desktop capture is unavailable on this OS or headless desktop session.
+	ErrUnsupportedPlatform = errors.New("observe: native desktop capture unavailable on this OS or headless desktop session")
 
 	// ErrCaptureTimeout indicates the OS screen capture backend failed to produce a frame before deadline.
 	ErrCaptureTimeout = errors.New("observe: screen capture timed out")
@@ -31,12 +31,21 @@ var (
 	ErrObservationChanged = errors.New("observe: target or display topology changed during capture (retry required)")
 )
 
+// PortalTokenStore persists Linux XDG Portal ScreenCast restore tokens outside the read-only
+// observe package (backed by internal/config/portal_token.go).
+type PortalTokenStore struct {
+	Load  func() (string, error)
+	Save  func(token string) error
+	Clear func() error
+}
+
 // Options configures the platform read-only observer.
 type Options struct {
 	ExcludePIDs      []int
 	ExcludeWindowIDs []uint64
 	Privacy          privacy.Policy
 	CaptureTimeout   time.Duration
+	PortalTokenStore *PortalTokenStore
 }
 
 // RedactedWindowSummary strips raw window titles so diagnostic probe reports NEVER leak
@@ -100,6 +109,10 @@ type windowLookupBackend interface {
 	LookupWindow(ctx context.Context, windowID string, excludePIDs []int) (domain.WindowIdentity, error)
 }
 
+type capturePreparer interface {
+	PrepareCapture(ctx context.Context) error
+}
+
 // Observer implements ports.Observer by combining OS-native read-only capture with
 // transactional consistency checks, monotonic topology/target revisions, and the privacy pipeline.
 type Observer struct {
@@ -125,7 +138,7 @@ var _ ports.Observer = (*Observer)(nil)
 
 // New creates the host-platform read-only Observer with conservative privacy defaults.
 func New(opts Options) *Observer {
-	return newWithBackend(newPlatformBackend(), opts)
+	return newWithBackend(newPlatformBackendWithOptions(opts), opts)
 }
 
 func newWithBackend(backend platformBackend, opts Options) *Observer {
@@ -233,6 +246,18 @@ func (o *Observer) Close() error {
 		return nil
 	}
 	return o.backend.Close()
+}
+
+// PrepareCapture initializes any interactive OS capture session (such as Linux Wayland XDG Desktop
+// Portal ScreenCast consent) without holding capMu so concurrent cancel/close cannot deadlock.
+func (o *Observer) PrepareCapture(ctx context.Context) error {
+	if o == nil || o.backend == nil {
+		return nil
+	}
+	if p, ok := o.backend.(capturePreparer); ok {
+		return p.PrepareCapture(ctx)
+	}
+	return nil
 }
 
 // BackendName identifies the active OS capture backend (e.g. darwin-screencapturekit, windows-dxgi-duplication).

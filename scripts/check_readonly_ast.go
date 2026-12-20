@@ -174,6 +174,51 @@ var allowedNativeSymbols = map[string]struct{}{
 	"BitBlt":                        {},
 	"GetDIBits":                     {},
 	"GetProcessTimes":               {},
+	// Linux read-only X11 / XRandR / PipeWire libraries
+	"libX11.so.6":          {},
+	"libXrandr.so.2":       {},
+	"libpipewire-0.3.so.0": {},
+	// Linux read-only X11 / XRandR symbols
+	"XOpenDisplay":          {},
+	"XCloseDisplay":         {},
+	"XDefaultRootWindow":    {},
+	"XDefaultScreen":        {},
+	"XDisplayWidth":         {},
+	"XDisplayHeight":        {},
+	"XSetErrorHandler":      {},
+	"XInternAtom":           {},
+	"XGetWindowProperty":    {},
+	"XGetWindowAttributes":  {},
+	"XQueryTree":            {},
+	"XTranslateCoordinates": {},
+	"XGetImage":             {},
+	"XDestroyImage":         {},
+	"XFree":                 {},
+	"XSync":                 {},
+	"XRRGetMonitors":        {},
+	"XRRFreeMonitors":       {},
+	// Linux read-only PipeWire stream consumer symbols
+	"pw_init":                  {},
+	"pw_thread_loop_new":       {},
+	"pw_thread_loop_get_loop":  {},
+	"pw_thread_loop_start":     {},
+	"pw_thread_loop_stop":      {},
+	"pw_thread_loop_lock":      {},
+	"pw_thread_loop_unlock":    {},
+	"pw_thread_loop_destroy":   {},
+	"pw_context_new":           {},
+	"pw_context_connect_fd":    {},
+	"pw_context_destroy":       {},
+	"pw_core_disconnect":       {},
+	"pw_properties_new_string": {},
+	"pw_stream_new":            {},
+	"pw_stream_add_listener":   {},
+	"pw_stream_connect":        {},
+	"pw_stream_disconnect":     {},
+	"pw_stream_destroy":        {},
+	"pw_stream_dequeue_buffer": {},
+	"pw_stream_queue_buffer":   {},
+	"pw_stream_update_params":  {},
 }
 
 // FFI lookup call names and the argument index holding the native symbol/library string.
@@ -255,6 +300,12 @@ func main() {
 			collectStringConsts(f, consts)
 			totalFiles++
 		}
+		bindings := newDualUseBindings()
+		if *mode == "readonly-ffi" {
+			for _, f := range parsed {
+				collectDualUseBindings(f, consts, bindings)
+			}
+		}
 		for _, f := range parsed {
 			switch *mode {
 			case "pure-core":
@@ -264,7 +315,7 @@ func main() {
 			case "uiclient-readonly":
 				violations = append(violations, inspectUIClientReadOnlyFile(fset, f, consts)...)
 			default:
-				violations = append(violations, inspectFile(fset, f, consts)...)
+				violations = append(violations, inspectReadOnlyFFIFile(fset, f, consts, bindings)...)
 			}
 		}
 	}
@@ -364,12 +415,284 @@ func evalIntExpr(expr ast.Expr, consts map[string]int64) (int64, bool) {
 	case *ast.ParenExpr:
 		return evalIntExpr(e.X, consts)
 	case *ast.CallExpr:
-		// Allow explicit uintptr(...) constant conversion.
-		if id, ok := e.Fun.(*ast.Ident); ok && (id.Name == "uintptr" || id.Name == "uint32" || id.Name == "int") && len(e.Args) == 1 {
+		// Allow explicit uintptr/uint32/int/int32(...) constant conversions.
+		if id, ok := e.Fun.(*ast.Ident); ok && (id.Name == "uintptr" || id.Name == "uint32" || id.Name == "int" || id.Name == "int32") && len(e.Args) == 1 {
 			return evalIntExpr(e.Args[0], consts)
 		}
 	}
 	return 0, false
+}
+
+func evalBoolOrIntExpr(expr ast.Expr, consts map[string]int64) (int64, bool) {
+	switch e := expr.(type) {
+	case *ast.Ident:
+		if e.Name == "true" {
+			return 1, true
+		}
+		if e.Name == "false" {
+			return 0, true
+		}
+	case *ast.ParenExpr:
+		return evalBoolOrIntExpr(e.X, consts)
+	}
+	return evalIntExpr(expr, consts)
+}
+
+var forbiddenReadOnlyFSFuncs = map[string]struct{}{
+	"WriteFile":  {},
+	"Create":     {},
+	"CreateTemp": {},
+	"Remove":     {},
+	"RemoveAll":  {},
+	"Rename":     {},
+	"Mkdir":      {},
+	"MkdirAll":   {},
+	"Truncate":   {},
+	"Chmod":      {},
+	"Chown":      {},
+	"Symlink":    {},
+	"Link":       {},
+}
+
+type dualUseBindings struct {
+	internAtomVars  map[string]struct{}
+	internAtomProcs map[string]struct{}
+	getWinPropVars  map[string]struct{}
+	getWinPropProcs map[string]struct{}
+}
+
+func newDualUseBindings() *dualUseBindings {
+	return &dualUseBindings{
+		internAtomVars:  map[string]struct{}{"XInternAtom": {}},
+		internAtomProcs: make(map[string]struct{}),
+		getWinPropVars:  map[string]struct{}{"XGetWindowProperty": {}},
+		getWinPropProcs: make(map[string]struct{}),
+	}
+}
+
+func extractAddrTargetName(expr ast.Expr) string {
+	ue, ok := expr.(*ast.UnaryExpr)
+	if !ok || ue.Op != token.AND {
+		return ""
+	}
+	switch x := ue.X.(type) {
+	case *ast.Ident:
+		return x.Name
+	case *ast.SelectorExpr:
+		return x.Sel.Name
+	}
+	return ""
+}
+
+func matchFFILookupSymbol(expr ast.Expr, consts map[string]string) (string, bool) {
+	ce, ok := expr.(*ast.CallExpr)
+	if !ok {
+		return "", false
+	}
+	argIdx, tracked := ffiLookupArgIdx[callName(ce.Fun)]
+	if !tracked || argIdx >= len(ce.Args) {
+		return "", false
+	}
+	return evalStringExpr(ce.Args[argIdx], consts)
+}
+
+func collectDualUseBindings(f *ast.File, consts map[string]string, b *dualUseBindings) {
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.CallExpr:
+			fn := callName(node.Fun)
+			if (fn == "registerLibFuncSafe" || fn == "RegisterLibFunc") && len(node.Args) >= 3 {
+				sym, ok := evalStringExpr(node.Args[2], consts)
+				if !ok {
+					return true
+				}
+				target := extractAddrTargetName(node.Args[0])
+				if target == "" {
+					return true
+				}
+				switch sym {
+				case "XInternAtom":
+					b.internAtomVars[target] = struct{}{}
+				case "XGetWindowProperty":
+					b.getWinPropVars[target] = struct{}{}
+				}
+			}
+		case *ast.ValueSpec:
+			for i, name := range node.Names {
+				if i >= len(node.Values) {
+					continue
+				}
+				if sym, ok := matchFFILookupSymbol(node.Values[i], consts); ok {
+					switch sym {
+					case "XInternAtom":
+						b.internAtomProcs[name.Name] = struct{}{}
+					case "XGetWindowProperty":
+						b.getWinPropProcs[name.Name] = struct{}{}
+					}
+				}
+			}
+		case *ast.AssignStmt:
+			for i, lhs := range node.Lhs {
+				if id, ok := lhs.(*ast.Ident); ok && i < len(node.Rhs) {
+					if sym, ok := matchFFILookupSymbol(node.Rhs[i], consts); ok {
+						switch sym {
+						case "XInternAtom":
+							b.internAtomProcs[id.Name] = struct{}{}
+						case "XGetWindowProperty":
+							b.getWinPropProcs[id.Name] = struct{}{}
+						}
+					}
+				}
+			}
+		}
+		return true
+	})
+}
+
+func inspectReadOnlyFFIFile(fset *token.FileSet, f *ast.File, consts map[string]string, bindings *dualUseBindings) []string {
+	var errs []string
+	intConsts := make(map[string]int64)
+	collectIntConsts(f, intConsts)
+
+	osAliases := make(map[string]struct{})
+	for _, imp := range f.Imports {
+		path, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			continue
+		}
+		if path == "os" {
+			if imp.Name != nil && imp.Name.Name == "." {
+				errs = append(errs, fmt.Sprintf("%s: readonly-ffi forbids dot-import of \"os\"", fset.Position(imp.Pos())))
+				continue
+			}
+			alias := "os"
+			if imp.Name != nil && imp.Name.Name != "_" {
+				alias = imp.Name.Name
+			}
+			osAliases[alias] = struct{}{}
+		}
+	}
+
+	validateXInternAtom := func(pos token.Pos, args []ast.Expr) {
+		if len(args) < 3 {
+			errs = append(errs, fmt.Sprintf("%s: XInternAtom must pass at least 3 arguments with constant non-zero onlyIfExists", fset.Position(pos)))
+			return
+		}
+		val, ok := evalBoolOrIntExpr(args[2], intConsts)
+		if !ok || val == 0 {
+			errs = append(errs, fmt.Sprintf("%s: XInternAtom onlyIfExists (arg 2) must be constant non-zero/true (atom creation forbidden)", fset.Position(pos)))
+		}
+	}
+	validateXGetWindowProperty := func(pos token.Pos, args []ast.Expr) {
+		if len(args) < 6 {
+			errs = append(errs, fmt.Sprintf("%s: XGetWindowProperty must pass at least 6 arguments with constant 0/false delete flag", fset.Position(pos)))
+			return
+		}
+		val, ok := evalBoolOrIntExpr(args[5], intConsts)
+		if !ok || val != 0 {
+			errs = append(errs, fmt.Sprintf("%s: XGetWindowProperty delete (arg 5) must be constant 0/false (destructive read forbidden)", fset.Position(pos)))
+		}
+	}
+
+	// Track legal direct call nodes, declarations, and &field registration nodes so non-call aliases are rejected.
+	directCallFuns := make(map[ast.Node]struct{})
+	directCallIdents := make(map[*ast.Ident]struct{})
+	allowedAddrExprs := make(map[ast.Node]struct{})
+	declIdents := make(map[*ast.Ident]struct{})
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.CallExpr:
+			directCallFuns[node.Fun] = struct{}{}
+			switch fn := node.Fun.(type) {
+			case *ast.Ident:
+				directCallIdents[fn] = struct{}{}
+			case *ast.SelectorExpr:
+				directCallIdents[fn.Sel] = struct{}{}
+			}
+			fnName := callName(node.Fun)
+			if (fnName == "registerLibFuncSafe" || fnName == "RegisterLibFunc") && len(node.Args) >= 3 {
+				if ue, ok := node.Args[0].(*ast.UnaryExpr); ok && ue.Op == token.AND {
+					allowedAddrExprs[ue.X] = struct{}{}
+					if sel, ok := ue.X.(*ast.SelectorExpr); ok {
+						allowedAddrExprs[sel.Sel] = struct{}{}
+					}
+				}
+			}
+		case *ast.Field:
+			for _, id := range node.Names {
+				declIdents[id] = struct{}{}
+			}
+		case *ast.ValueSpec:
+			for _, id := range node.Names {
+				declIdents[id] = struct{}{}
+			}
+		}
+		return true
+	})
+
+	isTrackedXlibVar := func(name string) bool {
+		_, a := bindings.internAtomVars[name]
+		_, g := bindings.getWinPropVars[name]
+		return a || g
+	}
+
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.SelectorExpr:
+			if xIdent, ok := node.X.(*ast.Ident); ok {
+				if _, isOS := osAliases[xIdent.Name]; isOS {
+					if _, bad := forbiddenReadOnlyFSFuncs[node.Sel.Name]; bad {
+						errs = append(errs, fmt.Sprintf("%s: readonly-ffi forbids filesystem mutation %s.%s", fset.Position(node.Pos()), xIdent.Name, node.Sel.Name))
+					}
+				}
+			}
+			if isTrackedXlibVar(node.Sel.Name) {
+				if _, isCall := directCallFuns[node]; !isCall {
+					if _, isReg := allowedAddrExprs[node]; !isReg {
+						errs = append(errs, fmt.Sprintf("%s: non-call reference/alias to read-only-constrained Xlib symbol %q is forbidden", fset.Position(node.Pos()), node.Sel.Name))
+					}
+				}
+			}
+		case *ast.Ident:
+			if isTrackedXlibVar(node.Name) {
+				_, isCall := directCallIdents[node]
+				_, isReg := allowedAddrExprs[node]
+				_, isDecl := declIdents[node]
+				if !isCall && !isReg && !isDecl {
+					errs = append(errs, fmt.Sprintf("%s: non-call reference/alias to read-only-constrained Xlib symbol %q is forbidden", fset.Position(node.Pos()), node.Name))
+				}
+			}
+		case *ast.CallExpr:
+			name := callName(node.Fun)
+			if _, isIntern := bindings.internAtomVars[name]; isIntern {
+				validateXInternAtom(node.Pos(), node.Args)
+			}
+			if _, isGetProp := bindings.getWinPropVars[name]; isGetProp {
+				validateXGetWindowProperty(node.Pos(), node.Args)
+			}
+			if sel, ok := node.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Call" {
+				if id, ok := sel.X.(*ast.Ident); ok {
+					if _, isIntern := bindings.internAtomProcs[id.Name]; isIntern {
+						validateXInternAtom(node.Pos(), node.Args)
+					}
+					if _, isGetProp := bindings.getWinPropProcs[id.Name]; isGetProp {
+						validateXGetWindowProperty(node.Pos(), node.Args)
+					}
+				} else if sym, ok := matchFFILookupSymbol(sel.X, consts); ok {
+					switch sym {
+					case "XInternAtom":
+						validateXInternAtom(node.Pos(), node.Args)
+					case "XGetWindowProperty":
+						validateXGetWindowProperty(node.Pos(), node.Args)
+					}
+				}
+			}
+		}
+		return true
+	})
+
+	errs = append(errs, inspectFile(fset, f, consts)...)
+	return errs
 }
 
 func callName(fun ast.Expr) string {
@@ -1112,6 +1435,66 @@ func runSelfTests() error {
 			wantFailure: true,
 		},
 		{
+			name:        "readonly_ffi_forbids_os_writefile",
+			mode:        "readonly-ffi",
+			src:         `package p; import "os"; func f() { _ = os.WriteFile("/tmp/x", nil, 0o600) }`,
+			wantFailure: true,
+		},
+		{
+			name:        "readonly_ffi_forbids_os_create_alias",
+			mode:        "readonly-ffi",
+			src:         `package p; import myos "os"; func f() { _, _ = myos.Create("/tmp/x") }`,
+			wantFailure: true,
+		},
+		{
+			name:        "readonly_ffi_forbids_os_dot_import",
+			mode:        "readonly-ffi",
+			src:         `package p; import . "os"; func f() { _ = Remove("/tmp/x") }`,
+			wantFailure: true,
+		},
+		{
+			name:        "readonly_ffi_forbids_xinternatom_zero",
+			mode:        "readonly-ffi",
+			src:         `package p; type s struct{ xInternAtom func(uintptr, *byte, int32) uintptr }; func (x *s) init(lib uintptr) { _ = registerLibFuncSafe(&x.xInternAtom, lib, "XInternAtom"); _ = x.xInternAtom(0, nil, 0) }`,
+			wantFailure: true,
+		},
+		{
+			name:        "readonly_ffi_forbids_xinternatom_dynamic",
+			mode:        "readonly-ffi",
+			src:         `package p; type s struct{ xInternAtom func(uintptr, *byte, int32) uintptr }; func (x *s) init(lib uintptr, flag int32) { _ = registerLibFuncSafe(&x.xInternAtom, lib, "XInternAtom"); _ = x.xInternAtom(0, nil, flag) }`,
+			wantFailure: true,
+		},
+		{
+			name:        "readonly_ffi_allows_xinternatom_one",
+			mode:        "readonly-ffi",
+			src:         `package p; type s struct{ xInternAtom func(uintptr, *byte, int32) uintptr }; func (x *s) init(lib uintptr) { _ = registerLibFuncSafe(&x.xInternAtom, lib, "XInternAtom"); _ = x.xInternAtom(0, nil, 1) }`,
+			wantFailure: false,
+		},
+		{
+			name:        "readonly_ffi_forbids_xgetwindowproperty_delete_one",
+			mode:        "readonly-ffi",
+			src:         `package p; type s struct{ xGetWindowProperty func(uintptr, uintptr, uintptr, int64, int64, int32, uintptr) int32 }; func (x *s) init(lib uintptr) { _ = registerLibFuncSafe(&x.xGetWindowProperty, lib, "XGetWindowProperty"); _ = x.xGetWindowProperty(0, 0, 0, 0, 1024, 1, 0) }`,
+			wantFailure: true,
+		},
+		{
+			name:        "readonly_ffi_forbids_xgetwindowproperty_dynamic_delete",
+			mode:        "readonly-ffi",
+			src:         `package p; type s struct{ xGetWindowProperty func(uintptr, uintptr, uintptr, int64, int64, int32, uintptr) int32 }; func (x *s) init(lib uintptr, del int32) { _ = registerLibFuncSafe(&x.xGetWindowProperty, lib, "XGetWindowProperty"); _ = x.xGetWindowProperty(0, 0, 0, 0, 1024, del, 0) }`,
+			wantFailure: true,
+		},
+		{
+			name:        "readonly_ffi_allows_xgetwindowproperty_delete_zero",
+			mode:        "readonly-ffi",
+			src:         `package p; type s struct{ xGetWindowProperty func(uintptr, uintptr, uintptr, int64, int64, int32, uintptr) int32 }; func (x *s) init(lib uintptr) { _ = registerLibFuncSafe(&x.xGetWindowProperty, lib, "XGetWindowProperty"); _ = x.xGetWindowProperty(0, 0, 0, 0, 1024, 0, 0) }`,
+			wantFailure: false,
+		},
+		{
+			name:        "readonly_ffi_allows_xquerytree",
+			mode:        "readonly-ffi",
+			src:         `package p; type s struct{ xQueryTree func() int32 }; func (x *s) init(lib uintptr) { _ = registerLibFuncSafe(&x.xQueryTree, lib, "XQueryTree") }`,
+			wantFailure: false,
+		},
+		{
 			name:        "uiclient_allows_readonly_messages",
 			mode:        "uiclient-readonly",
 			src:         `package p; import "github.com/web-casa/divemakeup/internal/ipc"; func f(c *ipc.Client) { _ = c.Call(nil, ipc.MsgUserIntent, nil, nil); _ = c.Call(nil, ipc.MsgTaskList, nil, nil); _ = c.Call(nil, ipc.MsgTaskSteps, nil, nil); _ = c.Call(nil, ipc.MsgVFSRead, nil, nil); _ = c.Call(nil, ipc.MsgEmergencyStop, nil, nil); _ = c.Call(nil, ipc.MsgBrokerStatus, nil, nil); _ = c.Call(nil, ipc.MsgDataClear, nil, nil); _ = c.Call(nil, ipc.MsgCLIBridge, nil, nil) }`,
@@ -1136,7 +1519,9 @@ func runSelfTests() error {
 		case "uiclient-readonly":
 			violations = inspectUIClientReadOnlyFile(fset, f, consts)
 		default:
-			violations = inspectFile(fset, f, consts)
+			bindings := newDualUseBindings()
+			collectDualUseBindings(f, consts, bindings)
+			violations = inspectReadOnlyFFIFile(fset, f, consts, bindings)
 		}
 		failed := len(violations) > 0
 		if failed != tc.wantFailure {

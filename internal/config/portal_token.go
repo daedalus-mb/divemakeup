@@ -24,6 +24,40 @@ func checkNoSymlinkPath(path string) error {
 	return nil
 }
 
+// DefaultPortalRestoreTokenPath returns the default XDG state path for the Linux Wayland
+// Desktop Portal ScreenCast restore token ($XDG_STATE_HOME/dive-makeup/portal_screencast_token
+// or ~/.local/state/dive-makeup/portal_screencast_token).
+func DefaultPortalRestoreTokenPath() (string, error) {
+	if stateHome := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); stateHome != "" {
+		return filepath.Join(stateHome, "dive-makeup", "portal_screencast_token"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(home) == "" {
+		return "", ErrInvalidPortalTokenPath
+	}
+	return filepath.Join(home, ".local", "state", "dive-makeup", "portal_screencast_token"), nil
+}
+
+// RemovePortalRestoreToken deletes a persisted XDG Portal restore_token while rejecting symlink
+// targets or symlink parent directories. Returns nil when the file does not exist.
+func RemovePortalRestoreToken(path string) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ErrInvalidPortalTokenPath
+	}
+	if err := checkNoSymlinkPath(path); err != nil {
+		return err
+	}
+	err := os.Remove(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 // SavePortalRestoreToken atomically persists a Linux XDG Portal restore_token with 0600 permissions
 // inside internal/config (keeping internal/platform/observe 100% read-only; Pi P1-1 & P1-3).
 func SavePortalRestoreToken(path, token string) error {

@@ -2114,3 +2114,21 @@ func TestV071GeminiNullToolArgsAndMixedCaseMIMEType(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildSetupPayloadMediaResolution(t *testing.T) {
+	rawEnabled, err := buildSetupPayload("models/gemini-2.5-flash", "Puck", "", "", 1024, 32000, 16000, true)
+	if err != nil {
+		t.Fatalf("buildSetupPayload enabled: %v", err)
+	}
+	if !strings.Contains(string(rawEnabled), `"mediaResolution":"MEDIA_RESOLUTION_HIGH"`) {
+		t.Fatalf("expected mediaResolution MEDIA_RESOLUTION_HIGH when screen sharing enabled, got %s", rawEnabled)
+	}
+
+	rawDisabled, err := buildSetupPayload("models/gemini-2.5-flash", "Puck", "", "", 1024, 32000, 16000, false)
+	if err != nil {
+		t.Fatalf("buildSetupPayload disabled: %v", err)
+	}
+	if strings.Contains(string(rawDisabled), "mediaResolution") {
+		t.Fatalf("expected mediaResolution omitted when screen sharing disabled, got %s", rawDisabled)
+	}
+}

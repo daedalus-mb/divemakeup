@@ -36,5 +36,53 @@ func TestPortalRestoreTokenAtomic0600SymlinkAndSizeCap(t *testing.T) {
 		if _, err := LoadPortalRestoreToken(link); !errors.Is(err, ErrInvalidPortalTokenPath) {
 			t.Fatalf("symlink restore_token load must be rejected, got %v", err)
 		}
+		if err := RemovePortalRestoreToken(link); !errors.Is(err, ErrInvalidPortalTokenPath) {
+			t.Fatalf("symlink restore_token remove must be rejected, got %v", err)
+		}
+		symDir := filepath.Join(dir, "sym_dir")
+		realDir := filepath.Join(dir, "real_dir")
+		_ = os.MkdirAll(realDir, 0o700)
+		_ = os.Symlink(realDir, symDir)
+		if err := RemovePortalRestoreToken(filepath.Join(symDir, "tok")); !errors.Is(err, ErrInvalidPortalTokenPath) {
+			t.Fatalf("symlink parent dir restore_token remove must be rejected, got %v", err)
+		}
+	}
+
+	if err := RemovePortalRestoreToken(""); !errors.Is(err, ErrInvalidPortalTokenPath) {
+		t.Fatalf("empty restore_token remove path must be rejected, got %v", err)
+	}
+	if err := RemovePortalRestoreToken(tokPath); err != nil {
+		t.Fatalf("RemovePortalRestoreToken existing file failed: %v", err)
+	}
+	if err := RemovePortalRestoreToken(tokPath); err != nil {
+		t.Fatalf("RemovePortalRestoreToken must be idempotent on missing file, got %v", err)
+	}
+	if _, err := os.Stat(tokPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected token file removed, stat err=%v", err)
+	}
+}
+
+func TestDefaultPortalRestoreTokenPath(t *testing.T) {
+	xdgDir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", xdgDir)
+	got, err := DefaultPortalRestoreTokenPath()
+	if err != nil {
+		t.Fatalf("DefaultPortalRestoreTokenPath(XDG_STATE_HOME): %v", err)
+	}
+	want := filepath.Join(xdgDir, "dive-makeup", "portal_screencast_token")
+	if got != want {
+		t.Fatalf("DefaultPortalRestoreTokenPath = %q, want %q", got, want)
+	}
+
+	homeDir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("HOME", homeDir)
+	got, err = DefaultPortalRestoreTokenPath()
+	if err != nil {
+		t.Fatalf("DefaultPortalRestoreTokenPath(HOME): %v", err)
+	}
+	want = filepath.Join(homeDir, ".local", "state", "dive-makeup", "portal_screencast_token")
+	if got != want {
+		t.Fatalf("DefaultPortalRestoreTokenPath fallback = %q, want %q", got, want)
 	}
 }

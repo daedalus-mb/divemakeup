@@ -19,11 +19,16 @@ import (
 const (
 	// OfficialReleaseAPIURL is the sole fixed GitHub API endpoint queried by opt-in update checks.
 	OfficialReleaseAPIURL = "https://api.github.com/repos/web-casa/divemakeup/releases/latest"
-	officialReleaseHost   = "api.github.com"
-	officialReleasePath   = "/repos/web-casa/divemakeup/releases/latest"
-	officialHTMLHost      = "github.com"
-	officialHTMLPathPref  = "/web-casa/divemakeup/releases/"
-	maxReleaseRespBytes   = 64 * 1024
+	// OfficialReleaseHTMLRedirectURL is the sole fixed GitHub HTML redirect endpoint used when the
+	// unauthenticated GitHub REST API returns HTTP 403/429 rate-limit responses.
+	OfficialReleaseHTMLRedirectURL = "https://github.com/web-casa/divemakeup/releases/latest"
+	officialReleaseHost            = "api.github.com"
+	officialReleasePath            = "/repos/web-casa/divemakeup/releases/latest"
+	officialHTMLHost               = "github.com"
+	officialHTMLPathPref           = "/web-casa/divemakeup/releases/"
+	officialHTMLTagPref            = "/web-casa/divemakeup/releases/tag/"
+	maxReleaseRespBytes            = 64 * 1024
+	maxRateLimitWait               = 24 * time.Hour
 )
 
 var (
@@ -33,6 +38,8 @@ var (
 	ErrDisallowedReleaseURL = errors.New("config: release URL outside official GitHub allowlist")
 	// ErrSelfUpdateDisabled indicates in-app GitHub Releases update checks are disabled on store channels (MAS / Microsoft Store).
 	ErrSelfUpdateDisabled = errors.New("config: self-update check disabled in store build")
+	// ErrGitHubRateLimited indicates GitHub API primary (403 X-RateLimit-Remaining: 0) or secondary (429 / Retry-After) rate limiting.
+	ErrGitHubRateLimited = errors.New("config: github api rate limited")
 )
 
 // ReleaseCheckResult describes a strictly read-only, opt-in GitHub Release check outcome.
@@ -266,6 +273,19 @@ func CheckLatestReleaseWithTransport(ctx context.Context, currentVersion string,
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+			if fbRes, ok := checkLatestReleaseHTMLRedirect(ctx, client, cur); ok {
+				return fbRes
+			}
+		}
+		if limited, wait := classifyGitHubRateLimit(resp, time.Now()); limited {
+			if wait > 0 {
+				res.Error = fmt.Sprintf("%s (HTTP %d, retry after %s)", ErrGitHubRateLimited.Error(), resp.StatusCode, wait.Round(time.Second))
+			} else {
+				res.Error = fmt.Sprintf("%s (HTTP %d)", ErrGitHubRateLimited.Error(), resp.StatusCode)
+			}
+			return res
+		}
 		res.Error = fmt.Sprintf("github api returned HTTP %d", resp.StatusCode)
 		return res
 	}
@@ -293,4 +313,126 @@ func CheckLatestReleaseWithTransport(ctx context.Context, currentVersion string,
 		res.VerifyHint = "Download from official GitHub Releases and verify SHA256SUMS before replacing."
 	}
 	return res
+}
+
+func classifyGitHubRateLimit(resp *http.Response, now time.Time) (bool, time.Duration) {
+	if resp == nil {
+		return false, 0
+	}
+	retryAfter := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	remaining := strings.TrimSpace(resp.Header.Get("X-RateLimit-Remaining"))
+
+	limited := false
+	switch resp.StatusCode {
+	case http.StatusTooManyRequests:
+		limited = true
+	case http.StatusForbidden:
+		if remaining == "0" || retryAfter != "" {
+			limited = true
+		}
+	}
+	if !limited {
+		return false, 0
+	}
+
+	if retryAfter != "" {
+		if secs, err := strconv.Atoi(retryAfter); err == nil && secs >= 0 {
+			wait := time.Duration(secs) * time.Second
+			if wait > maxRateLimitWait {
+				wait = maxRateLimitWait
+			}
+			return true, wait
+		}
+		if when, err := http.ParseTime(retryAfter); err == nil && when.After(now) {
+			wait := when.Sub(now)
+			if wait > maxRateLimitWait {
+				wait = maxRateLimitWait
+			}
+			return true, wait
+		}
+	}
+	if resetRaw := strings.TrimSpace(resp.Header.Get("X-RateLimit-Reset")); resetRaw != "" {
+		if unixSec, err := strconv.ParseInt(resetRaw, 10, 64); err == nil && unixSec > now.Unix() {
+			wait := time.Duration(unixSec-now.Unix()) * time.Second
+			if wait > maxRateLimitWait {
+				wait = maxRateLimitWait
+			}
+			return true, wait
+		}
+	}
+	return true, 0
+}
+
+func parseOfficialReleaseTagLocation(rawLoc string) (version string, canonicalURL string, err error) {
+	trimmed := strings.TrimSpace(rawLoc)
+	if trimmed == "" {
+		return "", "", fmt.Errorf("%w: empty redirect location", ErrDisallowedReleaseURL)
+	}
+	if err := ValidateReleaseHTMLURL(trimmed); err != nil {
+		return "", "", err
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %v", ErrDisallowedReleaseURL, err)
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return "", "", fmt.Errorf("%w: query and fragment are forbidden on redirect target", ErrDisallowedReleaseURL)
+	}
+	if !strings.HasPrefix(u.Path, officialHTMLTagPref) {
+		return "", "", fmt.Errorf("%w: redirect path must start with %s", ErrDisallowedReleaseURL, officialHTMLTagPref)
+	}
+	tag := strings.TrimPrefix(u.Path, officialHTMLTagPref)
+	if tag == "" || !strings.HasPrefix(tag, "v") || strings.ContainsRune(tag, '/') {
+		return "", "", fmt.Errorf("%w: redirect tag must match v<semver>", ErrDisallowedReleaseURL)
+	}
+	ver := strings.TrimPrefix(tag, "v")
+	if _, err := parseStrictSemver(ver); err != nil {
+		return "", "", err
+	}
+	return ver, "https://" + officialHTMLHost + officialHTMLTagPref + tag, nil
+}
+
+// checkLatestReleaseHTMLRedirect performs an unauthenticated HEAD request (no redirects followed)
+// against the pinned official GitHub Releases HTML endpoint and strictly validates the Location header.
+func checkLatestReleaseHTMLRedirect(parentCtx context.Context, client *http.Client, cur string) (ReleaseCheckResult, bool) {
+	fallbackCtx, cancel := context.WithTimeout(parentCtx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(fallbackCtx, http.MethodHead, OfficialReleaseHTMLRedirectURL, nil)
+	if err != nil {
+		return ReleaseCheckResult{}, false
+	}
+	req.Header.Set("User-Agent", "DiveMakeup-ReleaseCheck")
+	resp, err := client.Do(req)
+	if err != nil {
+		return ReleaseCheckResult{}, false
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusMovedPermanently &&
+		resp.StatusCode != http.StatusFound &&
+		resp.StatusCode != http.StatusSeeOther &&
+		resp.StatusCode != http.StatusTemporaryRedirect &&
+		resp.StatusCode != http.StatusPermanentRedirect {
+		return ReleaseCheckResult{}, false
+	}
+
+	latest, canonicalURL, err := parseOfficialReleaseTagLocation(resp.Header.Get("Location"))
+	if err != nil {
+		return ReleaseCheckResult{}, false
+	}
+	cmp, err := CompareSemver(latest, cur)
+	if err != nil {
+		return ReleaseCheckResult{}, false
+	}
+	res := ReleaseCheckResult{
+		Checked:        true,
+		CurrentVersion: cur,
+		LatestVersion:  latest,
+		UpdateAvail:    cmp > 0,
+		ReleaseURL:     canonicalURL,
+	}
+	if res.UpdateAvail {
+		res.VerifyHint = "Download from official GitHub Releases and verify SHA256SUMS before replacing."
+	}
+	return res, true
 }

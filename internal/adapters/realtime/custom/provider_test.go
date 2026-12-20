@@ -393,3 +393,52 @@ func TestCustomLANPlaintextKeylessPolicyAndConnect(t *testing.T) {
 		t.Fatalf("expected opted-in LAN probe to pass key/policy gate, got %v", probeErr)
 	}
 }
+
+func TestNewHardenedHTTPClientProxyBypassesLoopbackAndPrivateLAN(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://proxy.example.com:8080")
+	t.Setenv("HTTPS_PROXY", "http://proxy.example.com:8080")
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("http_proxy", "http://proxy.example.com:8080")
+	t.Setenv("https_proxy", "http://proxy.example.com:8080")
+	t.Setenv("no_proxy", "")
+
+	client := newHardenedHTTPClient()
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok || tr == nil {
+		t.Fatalf("expected *http.Transport, got %T", client.Transport)
+	}
+	if tr.Proxy == nil {
+		t.Fatal("expected non-nil Proxy function on custom HTTP transport")
+	}
+
+	bypassURLs := []string{
+		"http://localhost:11434/v1/chat/completions",
+		"http://127.0.0.1:11434/v1/chat/completions",
+		"http://[::1]:11434/v1/chat/completions",
+		"http://192.168.1.50:11434/v1/chat/completions",
+		"http://10.0.0.5:11434/v1/chat/completions",
+		"http://172.16.0.10:11434/v1/chat/completions",
+		"http://[fd00::1]:11434/v1/chat/completions",
+		"http://169.254.1.1:8080/v1/chat/completions",
+		"http://[::ffff:192.168.1.50]:11434/v1/chat/completions",
+	}
+	for _, raw := range bypassURLs {
+		req, err := http.NewRequest(http.MethodPost, raw, nil)
+		if err != nil {
+			t.Fatalf("NewRequest(%q): %v", raw, err)
+		}
+		got, err := tr.Proxy(req)
+		if err != nil || got != nil {
+			t.Fatalf("expected direct connection (nil proxy) for %q, got (%v, %v)", raw, got, err)
+		}
+	}
+
+	pubReq, err := http.NewRequest(http.MethodPost, "https://api.openai.com/v1/chat/completions", nil)
+	if err != nil {
+		t.Fatalf("NewRequest(public): %v", err)
+	}
+	gotPub, err := tr.Proxy(pubReq)
+	if err != nil || gotPub == nil || gotPub.String() != "http://proxy.example.com:8080" {
+		t.Fatalf("expected public host to delegate to http.ProxyFromEnvironment, got (%v, %v)", gotPub, err)
+	}
+}

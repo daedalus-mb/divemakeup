@@ -45,6 +45,20 @@ func TestWorkflowsAtomicSaveOriginGuardAndParamRendering(t *testing.T) {
 	if _, err := loaded[0].RenderSteps(map[string]string{"month": "2026-12\u2028inject"}); !errors.Is(err, ErrInvalidWorkflow) {
 		t.Fatalf("Unicode line separator U+2028 must fail closed, got %v", err)
 	}
+	for _, bad := range []string{
+		"2026-12\u200bspoof", // Unicode Cf (ZWSP)
+		"2026-12\u202espoof", // Unicode Cf (RLO)
+		"2026-12\u115fspoof", // HANGUL CHOSEONG FILLER
+		"2026-12\u1160spoof", // HANGUL JUNGSEONG FILLER
+		"2026-12\u3164spoof", // HANGUL FILLER (Lo)
+		"2026-12\uffa0spoof", // HALFWIDTH HANGUL FILLER
+		"2026-12\u2800spoof", // BRAILLE PATTERN BLANK
+		"2026-12\u034fspoof", // COMBINING GRAPHEME JOINER
+	} {
+		if _, err := loaded[0].RenderSteps(map[string]string{"month": bad}); !errors.Is(err, ErrInvalidWorkflow) {
+			t.Fatalf("invisible Cf/Hangul filler %q must fail closed, got %v", bad, err)
+		}
+	}
 	steps, err := loaded[0].RenderSteps(map[string]string{"month": "2026-12"})
 	if err != nil || len(steps) != 2 || !strings.Contains(steps[0], "2026-12") {
 		t.Fatalf("valid RenderSteps failed: %+v err=%v", steps, err)

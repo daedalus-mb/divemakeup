@@ -567,12 +567,15 @@ type DesktopApp struct {
 	liveBarPTTSeq            uint64
 	liveBarOpening           bool
 	liveBarToken             uint64
+	liveBarAutoCancel        context.CancelFunc
 	togglePTTSeq             uint64
 	toggleOpening            bool
 	toggleToken              uint64
+	toggleAutoCancel         context.CancelFunc
 	quickInputPTTSeq         uint64
 	quickInputOpening        bool
 	quickInputToken          uint64
+	quickInputAutoCancel     context.CancelFunc
 	handsFreeOpening         bool
 	handsFreeSeq             uint64
 	handsFreeMutedByLocalCmd atomic.Bool
@@ -723,18 +726,36 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 		secrets = mygoadapter.NewSecretStore(config.DefaultServiceID)
 	}
 
-	// Production self-pollution scan mode (Pi P0-1):
-	// When --self-pollution-marker=false, use MarkerScanOSExclusionOnly so normal desktop magenta
-	// content never causes false SafetyStop while keeping OS exact-WindowID exclusion + OwnWindowRegions
-	// masking + ExclusionFailed fail-closed intact.
+	// Production self-pollution scan mode (Pi P0-1, Codex P1-1):
+	// When --self-pollution-marker=false on platforms with OS-level exclusion (macOS/Windows), use
+	// MarkerScanOSExclusionOnly so normal desktop magenta content never causes false SafetyStop.
+	// On Linux Wayland (no OS-level capture exclusion or OwnWindowRegions masking), keep
+	// MarkerScanDefault enabled for real 2D self-pollution marker detection.
 	markerMode := privacy.MarkerScanOSExclusionOnly
-	if opts.EnableSelfPollutionMarker {
+	if opts.EnableSelfPollutionMarker || (runtime.GOOS == "linux" && strings.HasPrefix(string(observe.DetectLinuxDesktopSession(nil)), "wayland")) {
 		markerMode = privacy.MarkerScanDefault
+	}
+	var portalTokenStore *observe.PortalTokenStore
+	if !opts.SmokeExit && runtime.GOOS == "linux" {
+		if tokPath, err := config.DefaultPortalRestoreTokenPath(); err == nil && tokPath != "" {
+			portalTokenStore = &observe.PortalTokenStore{
+				Load: func() (string, error) {
+					return config.LoadPortalRestoreToken(tokPath)
+				},
+				Save: func(token string) error {
+					return config.SavePortalRestoreToken(tokPath, token)
+				},
+				Clear: func() error {
+					return config.RemovePortalRestoreToken(tokPath)
+				},
+			}
+		}
 	}
 	obs := observe.New(observe.Options{
 		Privacy: privacy.Policy{
 			MarkerScanMode: markerMode,
 		},
+		PortalTokenStore: portalTokenStore,
 	})
 
 	var audioSink tutor.AudioSink
@@ -1371,67 +1392,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 		})
 	}
 	lb.OnTogglePTT = func(listening bool) {
-		if listening {
-			// Audit P1-4 & Codex P1-2: Open microphone hardware off the UI main thread with atomic
-			// pttStateMu ownership so fast release/abort while opening NEVER leaks an open recording.
-			app.pttStateMu.Lock()
-			app.liveBarPTTSeq++
-			mySeq := app.liveBarPTTSeq
-			app.liveBarOpening = true
-			app.pttStateMu.Unlock()
-
-			go func(seq uint64) {
-				tok, err := app.Core.BeginPTT(PTTSourceLiveBar)
-				app.pttStateMu.Lock()
-				if err != nil {
-					if app.liveBarPTTSeq == seq {
-						app.liveBarOpening = false
-					}
-					app.pttStateMu.Unlock()
-					app.Dispatcher.Post(WindowRoleLiveBar, func() { lb.Listening.Set(false) })
-					return
-				}
-				if app.liveBarPTTSeq != seq || !app.liveBarOpening {
-					// User released or aborted before hardware finished opening: abort cleanly!
-					app.pttStateMu.Unlock()
-					app.Core.AbortPTT(PTTSourceLiveBar, tok, false)
-					return
-				}
-				app.liveBarOpening = false
-				app.liveBarToken = tok
-				app.pttStateMu.Unlock()
-			}(mySeq)
-			return
-		}
-
-		app.pttStateMu.Lock()
-		app.liveBarPTTSeq++
-		app.liveBarOpening = false
-		lbTok := app.liveBarToken
-		app.liveBarToken = 0
-		var gTok uint64
-		if lbTok == 0 {
-			// Audit P1-3: If Global Toggle is opening or active, clicking LiveBar PTT stops it cleanly.
-			if app.toggleOpening {
-				app.togglePTTSeq++
-				app.toggleOpening = false
-			}
-			gTok = app.toggleToken
-			app.toggleToken = 0
-		}
-		app.pttStateMu.Unlock()
-
-		if lbTok != 0 {
-			go func(t uint64) {
-				_, _, _ = app.Core.CommitPTT(context.Background(), PTTSourceLiveBar, t)
-			}(lbTok)
-			return
-		}
-		if gTok != 0 {
-			go func(t uint64) {
-				_, _, _ = app.Core.CommitPTT(context.Background(), PTTSourceGlobalToggle, t)
-			}(gTok)
-		}
+		app.handleLiveBarTogglePTT(lb, listening)
 	}
 	lb.OnAbortPTT = func() {
 		app.handleLiveBarAbortPTT()
@@ -2875,6 +2836,53 @@ func (a *DesktopApp) enqueueSessionAction(fn func()) {
 	}
 }
 
+// enqueueSessionActionErr runs a cancellable Start/Stop action strictly FIFO on the session
+// action worker while unblocking immediately if ctx is canceled by the initiating gesture.
+func (a *DesktopApp) enqueueSessionActionErr(ctx context.Context, fn func(context.Context) error) error {
+	if fn == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ch := a.ensureSessionActionWorker()
+	if ch == nil {
+		return errors.New("session: core closed")
+	}
+	resCh := make(chan error, 1)
+	work := func() {
+		if err := ctx.Err(); err != nil {
+			resCh <- err
+			return
+		}
+		resCh <- fn(ctx)
+	}
+	a.sessionActionMu.Lock()
+	if a.sessionActionStop || a.sessionActionCh == nil {
+		a.sessionActionMu.Unlock()
+		return errors.New("session: core closed")
+	}
+	select {
+	case a.sessionActionCh <- work:
+		a.sessionActionMu.Unlock()
+	case <-ctx.Done():
+		a.sessionActionMu.Unlock()
+		return ctx.Err()
+	default:
+		a.sessionActionMu.Unlock()
+		if a.Logger != nil {
+			a.Logger.Warn("dropping UI session action: queue full")
+		}
+		return ErrReauthInProgress
+	}
+	select {
+	case err := <-resCh:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (a *DesktopApp) stopSessionActionWorker() {
 	a.sessionActionMu.Lock()
 	if a.sessionActionStop {
@@ -2921,6 +2929,26 @@ func (a *DesktopApp) Close() {
 		}
 		if a.Core != nil {
 			a.Core.SetExtraExcludePIDs(nil)
+		}
+		a.pttStateMu.Lock()
+		lbAutoCancel := a.liveBarAutoCancel
+		a.liveBarAutoCancel = nil
+		a.liveBarOpening = false
+		qiAutoCancel := a.quickInputAutoCancel
+		a.quickInputAutoCancel = nil
+		a.quickInputOpening = false
+		tgAutoCancel := a.toggleAutoCancel
+		a.toggleAutoCancel = nil
+		a.toggleOpening = false
+		a.pttStateMu.Unlock()
+		if lbAutoCancel != nil {
+			lbAutoCancel()
+		}
+		if qiAutoCancel != nil {
+			qiAutoCancel()
+		}
+		if tgAutoCancel != nil {
+			tgAutoCancel()
 		}
 		a.stopSessionActionWorker()
 		a.Dispatcher.Close()
@@ -3436,10 +3464,159 @@ func (a *DesktopApp) cancelQuickInputPTT() {
 	a.quickInputPTTSeq++
 	a.quickInputOpening = false
 	a.quickInputToken = 0
+	autoCancel := a.quickInputAutoCancel
+	a.quickInputAutoCancel = nil
 	a.pttStateMu.Unlock()
+	if autoCancel != nil {
+		autoCancel()
+	}
 	if a.Core != nil {
 		// Strictly abort ONLY QuickInput-owned mic leases; never kill LiveBar / GlobalToggle / HandsFree!
 		a.Core.AbortMicIfOwnedBy(PTTSourceQuickInput)
+	}
+}
+
+func (a *DesktopApp) handleLiveBarTogglePTT(lb *LiveBarState, listening bool) {
+	if a == nil || a.Core == nil {
+		return
+	}
+	postClearListeningIfInactive := func(seq uint64) {
+		if a.Dispatcher == nil || lb == nil || lb.Listening == nil {
+			return
+		}
+		a.Dispatcher.Post(WindowRoleLiveBar, func() {
+			a.pttStateMu.Lock()
+			superseded := a.liveBarPTTSeq != seq || a.liveBarOpening || a.liveBarToken != 0
+			a.pttStateMu.Unlock()
+			if superseded || a.Core.PTTLeaseSnapshot().Active {
+				return
+			}
+			lb.Listening.Set(false)
+		})
+	}
+	if listening {
+		// Audit P1-4 & Codex P1-2: Open microphone hardware off the UI main thread with atomic
+		// pttStateMu ownership so fast release/abort while opening NEVER leaks an open recording.
+		autoCtx, autoCancel := context.WithCancel(context.Background())
+		a.pttStateMu.Lock()
+		prevAutoCancel := a.liveBarAutoCancel
+		a.liveBarPTTSeq++
+		mySeq := a.liveBarPTTSeq
+		a.liveBarOpening = true
+		a.liveBarAutoCancel = autoCancel
+		a.pttStateMu.Unlock()
+		if prevAutoCancel != nil {
+			prevAutoCancel()
+		}
+
+		go func(seq uint64, ctx context.Context, cancel context.CancelFunc) {
+			defer cancel()
+			clearAutoCancel := func() {
+				if a.liveBarPTTSeq == seq {
+					a.liveBarOpening = false
+					a.liveBarAutoCancel = nil
+				}
+			}
+			if !a.Core.HasActiveSession() && a.Core.Config().Provider.Active != config.ProviderMock {
+				if err := a.enqueueSessionActionErr(ctx, func(runCtx context.Context) error {
+					if a.Core.HasActiveSession() {
+						return nil
+					}
+					if err := a.Core.PrecheckPTT(); err != nil {
+						return err
+					}
+					return a.Core.StartLiveSession(runCtx)
+				}); err != nil {
+					if !errors.Is(err, context.Canceled) && a.Logger != nil {
+						a.Logger.Warn("auto-start live session from LiveBar PTT failed", "err", err)
+					}
+					a.pttStateMu.Lock()
+					clearAutoCancel()
+					a.pttStateMu.Unlock()
+					postClearListeningIfInactive(seq)
+					return
+				}
+				a.triggerTrayRefresh()
+				a.pttStateMu.Lock()
+				canceled := a.liveBarPTTSeq != seq || !a.liveBarOpening || ctx.Err() != nil
+				if canceled {
+					clearAutoCancel()
+				}
+				a.pttStateMu.Unlock()
+				if canceled {
+					return
+				}
+				lease := a.Core.PTTLeaseSnapshot()
+				if a.Core.Config().Audio.HandsFreeEnabled || (lease.Active && lease.Source == PTTSourceHandsFree) {
+					a.pttStateMu.Lock()
+					clearAutoCancel()
+					a.pttStateMu.Unlock()
+					// Leave lb.Listening reflecting the active Hands-Free lease instead of clearing it.
+					return
+				}
+			}
+
+			tok, err := a.Core.BeginPTT(PTTSourceLiveBar)
+			a.pttStateMu.Lock()
+			if err != nil {
+				clearAutoCancel()
+				a.pttStateMu.Unlock()
+				postClearListeningIfInactive(seq)
+				return
+			}
+			if a.liveBarPTTSeq != seq || !a.liveBarOpening || ctx.Err() != nil {
+				// User released or aborted before hardware finished opening: abort cleanly!
+				clearAutoCancel()
+				a.pttStateMu.Unlock()
+				a.Core.AbortPTT(PTTSourceLiveBar, tok, false)
+				return
+			}
+			a.liveBarOpening = false
+			a.liveBarAutoCancel = nil
+			a.liveBarToken = tok
+			a.pttStateMu.Unlock()
+		}(mySeq, autoCtx, autoCancel)
+		return
+	}
+
+	a.pttStateMu.Lock()
+	a.liveBarPTTSeq++
+	a.liveBarOpening = false
+	lbAutoCancel := a.liveBarAutoCancel
+	a.liveBarAutoCancel = nil
+	lbTok := a.liveBarToken
+	a.liveBarToken = 0
+	var gTok uint64
+	var toggleAutoCancel context.CancelFunc
+	if lbTok == 0 {
+		// Audit P1-3: If Global Toggle is opening or active, clicking LiveBar PTT stops it cleanly.
+		if a.toggleOpening {
+			a.togglePTTSeq++
+			a.toggleOpening = false
+			toggleAutoCancel = a.toggleAutoCancel
+			a.toggleAutoCancel = nil
+		}
+		gTok = a.toggleToken
+		a.toggleToken = 0
+	}
+	a.pttStateMu.Unlock()
+	if lbAutoCancel != nil {
+		lbAutoCancel()
+	}
+	if toggleAutoCancel != nil {
+		toggleAutoCancel()
+	}
+
+	if lbTok != 0 {
+		go func(t uint64) {
+			_, _, _ = a.Core.CommitPTT(context.Background(), PTTSourceLiveBar, t)
+		}(lbTok)
+		return
+	}
+	if gTok != 0 {
+		go func(t uint64) {
+			_, _, _ = a.Core.CommitPTT(context.Background(), PTTSourceGlobalToggle, t)
+		}(gTok)
 	}
 }
 
@@ -3451,7 +3628,12 @@ func (a *DesktopApp) handleLiveBarAbortPTT() {
 	a.liveBarPTTSeq++
 	a.liveBarOpening = false
 	a.liveBarToken = 0
+	autoCancel := a.liveBarAutoCancel
+	a.liveBarAutoCancel = nil
 	a.pttStateMu.Unlock()
+	if autoCancel != nil {
+		autoCancel()
+	}
 	if a.Core != nil {
 		// Strictly abort ONLY LiveBar-owned mic leases; never cancel PTTSourceGlobalToggle / QuickInput / HandsFree (Shard B P1-4).
 		a.Core.AbortMicIfOwnedBy(PTTSourceLiveBar)
@@ -3494,7 +3676,12 @@ func (a *DesktopApp) handleInputHide() {
 	a.quickInputPTTSeq++
 	a.quickInputOpening = false
 	a.quickInputToken = 0
+	autoCancel := a.quickInputAutoCancel
+	a.quickInputAutoCancel = nil
 	a.pttStateMu.Unlock()
+	if autoCancel != nil {
+		autoCancel()
+	}
 	if a.Core != nil && a.islandHandoff.ShouldAbortMicOnInputHide(leaseSource) {
 		a.Core.AbortMicIfOwnedBy(PTTSourceQuickInput)
 	}
@@ -3509,7 +3696,12 @@ func (a *DesktopApp) handleQuickInputToggleMic() {
 	if a.quickInputOpening {
 		a.quickInputPTTSeq++
 		a.quickInputOpening = false
+		autoCancel := a.quickInputAutoCancel
+		a.quickInputAutoCancel = nil
 		a.pttStateMu.Unlock()
+		if autoCancel != nil {
+			autoCancel()
+		}
 		return
 	}
 	curTok := a.quickInputToken
@@ -3536,41 +3728,100 @@ func (a *DesktopApp) handleQuickInputToggleMic() {
 		// Lease already ended elsewhere; clear stale token without committing another owner.
 		a.quickInputToken = 0
 	}
+	autoCtx, autoCancel := context.WithCancel(context.Background())
+	prevAutoCancel := a.quickInputAutoCancel
 	a.quickInputPTTSeq++
 	mySeq := a.quickInputPTTSeq
 	a.quickInputOpening = true
+	a.quickInputAutoCancel = autoCancel
 	a.pttStateMu.Unlock()
+	if prevAutoCancel != nil {
+		prevAutoCancel()
+	}
 
-	go func(seq uint64) {
+	postQIError := func(seq uint64, err error) {
+		if errors.Is(err, context.Canceled) || a.Dispatcher == nil {
+			return
+		}
+		a.Dispatcher.Post(WindowRoleQuickInput, func() {
+			a.pttStateMu.Lock()
+			stale := a.quickInputPTTSeq != seq
+			a.pttStateMu.Unlock()
+			if stale {
+				return
+			}
+			if a.QuickInput != nil && a.QuickInput.ErrorText != nil {
+				iss := control.ClassifyError(err)
+				a.QuickInput.ErrorText.Set(iss.Title(string(a.QuickInput.Lang.Get())))
+			}
+		})
+	}
+
+	go func(seq uint64, ctx context.Context, cancel context.CancelFunc) {
+		defer cancel()
+		clearAutoCancel := func() {
+			if a.quickInputPTTSeq == seq {
+				a.quickInputOpening = false
+				a.quickInputAutoCancel = nil
+			}
+		}
+		if !a.Core.HasActiveSession() && a.Core.Config().Provider.Active != config.ProviderMock {
+			if err := a.enqueueSessionActionErr(ctx, func(runCtx context.Context) error {
+				if a.Core.HasActiveSession() {
+					return nil
+				}
+				if err := a.Core.PrecheckPTT(); err != nil {
+					return err
+				}
+				return a.Core.StartLiveSession(runCtx)
+			}); err != nil {
+				if !errors.Is(err, context.Canceled) && a.Logger != nil {
+					a.Logger.Warn("auto-start live session from QuickInput PTT failed", "err", err)
+				}
+				a.pttStateMu.Lock()
+				clearAutoCancel()
+				a.pttStateMu.Unlock()
+				postQIError(seq, err)
+				return
+			}
+			a.triggerTrayRefresh()
+			a.pttStateMu.Lock()
+			canceled := a.quickInputPTTSeq != seq || !a.quickInputOpening || !a.islandHandoff.IsActive() || ctx.Err() != nil
+			if canceled {
+				clearAutoCancel()
+			}
+			a.pttStateMu.Unlock()
+			if canceled {
+				return
+			}
+			lease := a.Core.PTTLeaseSnapshot()
+			if a.Core.Config().Audio.HandsFreeEnabled || (lease.Active && lease.Source == PTTSourceHandsFree) {
+				a.pttStateMu.Lock()
+				clearAutoCancel()
+				a.pttStateMu.Unlock()
+				return
+			}
+		}
+
 		tok, err := a.Core.BeginPTT(PTTSourceQuickInput)
 		a.pttStateMu.Lock()
 		if err != nil {
-			if a.quickInputPTTSeq == seq {
-				a.quickInputOpening = false
-			}
+			clearAutoCancel()
 			a.pttStateMu.Unlock()
-			if a.Dispatcher != nil {
-				a.Dispatcher.Post(WindowRoleQuickInput, func() {
-					if a.QuickInput != nil && a.QuickInput.ErrorText != nil {
-						iss := control.ClassifyError(err)
-						a.QuickInput.ErrorText.Set(iss.Title(string(a.QuickInput.Lang.Get())))
-					}
-				})
-			}
+			postQIError(seq, err)
 			return
 		}
-		if a.quickInputPTTSeq != seq || !a.quickInputOpening || !a.islandHandoff.IsActive() {
-			if a.quickInputPTTSeq == seq {
-				a.quickInputOpening = false
-			}
+		if a.quickInputPTTSeq != seq || !a.quickInputOpening || !a.islandHandoff.IsActive() || ctx.Err() != nil {
+			clearAutoCancel()
 			a.pttStateMu.Unlock()
 			a.Core.AbortPTT(PTTSourceQuickInput, tok, false)
 			return
 		}
 		a.quickInputOpening = false
+		a.quickInputAutoCancel = nil
 		a.quickInputToken = tok
 		a.pttStateMu.Unlock()
-	}(mySeq)
+	}(mySeq, autoCtx, autoCancel)
 }
 
 func (a *DesktopApp) handleTogglePTTHotkey(showLiveBar func(), openPrompt func()) {
@@ -3600,7 +3851,12 @@ func (a *DesktopApp) handleTogglePTTHotkey(showLiveBar func(), openPrompt func()
 	if a.toggleOpening {
 		a.togglePTTSeq++
 		a.toggleOpening = false
+		autoCancel := a.toggleAutoCancel
+		a.toggleAutoCancel = nil
 		a.pttStateMu.Unlock()
+		if autoCancel != nil {
+			autoCancel()
+		}
 		return
 	}
 	if tok := a.toggleToken; tok != 0 {
@@ -3611,30 +3867,80 @@ func (a *DesktopApp) handleTogglePTTHotkey(showLiveBar func(), openPrompt func()
 		}(tok)
 		return
 	}
+	autoCtx, autoCancel := context.WithCancel(context.Background())
+	prevAutoCancel := a.toggleAutoCancel
 	a.togglePTTSeq++
 	mySeq := a.togglePTTSeq
 	a.toggleOpening = true
+	a.toggleAutoCancel = autoCancel
 	a.pttStateMu.Unlock()
+	if prevAutoCancel != nil {
+		prevAutoCancel()
+	}
 
-	go func(seq uint64) {
+	go func(seq uint64, ctx context.Context, cancel context.CancelFunc) {
+		defer cancel()
+		clearAutoCancel := func() {
+			if a.togglePTTSeq == seq {
+				a.toggleOpening = false
+				a.toggleAutoCancel = nil
+			}
+		}
+		if !a.Core.HasActiveSession() && a.Core.Config().Provider.Active != config.ProviderMock {
+			if err := a.enqueueSessionActionErr(ctx, func(runCtx context.Context) error {
+				if a.Core.HasActiveSession() {
+					return nil
+				}
+				if err := a.Core.PrecheckPTT(); err != nil {
+					return err
+				}
+				return a.Core.StartLiveSession(runCtx)
+			}); err != nil {
+				if !errors.Is(err, context.Canceled) && a.Logger != nil {
+					a.Logger.Warn("auto-start live session from global toggle PTT failed", "err", err)
+				}
+				a.pttStateMu.Lock()
+				clearAutoCancel()
+				a.pttStateMu.Unlock()
+				return
+			}
+			a.triggerTrayRefresh()
+			a.pttStateMu.Lock()
+			canceled := a.togglePTTSeq != seq || !a.toggleOpening || ctx.Err() != nil
+			if canceled {
+				clearAutoCancel()
+			}
+			a.pttStateMu.Unlock()
+			if canceled {
+				return
+			}
+			lease := a.Core.PTTLeaseSnapshot()
+			if a.Core.Config().Audio.HandsFreeEnabled || (lease.Active && lease.Source == PTTSourceHandsFree) {
+				a.pttStateMu.Lock()
+				clearAutoCancel()
+				a.pttStateMu.Unlock()
+				return
+			}
+		}
+
 		tok, err := a.Core.BeginPTT(PTTSourceGlobalToggle)
 		a.pttStateMu.Lock()
 		if err != nil {
-			if a.togglePTTSeq == seq {
-				a.toggleOpening = false
-			}
+			clearAutoCancel()
 			a.pttStateMu.Unlock()
 			return
 		}
-		if a.togglePTTSeq != seq || !a.toggleOpening {
+		if a.togglePTTSeq != seq || !a.toggleOpening || ctx.Err() != nil {
+			clearAutoCancel()
 			a.pttStateMu.Unlock()
 			a.Core.AbortPTT(PTTSourceGlobalToggle, tok, false)
 			return
 		}
 		a.toggleOpening = false
+		a.toggleAutoCancel = nil
 		a.toggleToken = tok
 		a.pttStateMu.Unlock()
-	}(mySeq)
+	}(mySeq, autoCtx, autoCancel)
 }
 
 func (a *DesktopApp) hasActiveSkillRun() bool {

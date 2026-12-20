@@ -218,3 +218,48 @@ func TestOpenAICompatVLMResolverSecurityAndHybridIntegration(t *testing.T) {
 		t.Fatalf("expected HitTest ErrHitTestSensitiveTarget after 1 VLM call, got err=%v calls=%d", err, calls.Load())
 	}
 }
+
+func TestOpenAICompatVLMResolverMaxTokensHeadroom(t *testing.T) {
+	frame := makeTestJPEG(t, 640, 480)
+	cases := []struct {
+		name     string
+		protocol config.CustomProtocol
+		field    string
+		want     float64
+	}{
+		{name: "chat_completions", protocol: config.CustomProtocolOpenAI, field: "max_tokens", want: 512},
+		{name: "responses_api", protocol: config.CustomProtocolOpenAIResponses, field: "max_output_tokens", want: 512},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotVal float64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				gotVal, _ = body[tc.field].(float64)
+				w.Header().Set("Content-Type", "application/json")
+				if tc.protocol == config.CustomProtocolOpenAIResponses {
+					_, _ = w.Write([]byte(`{"output":[{"type":"message","content":[{"type":"output_text","text":"{\"found\":true,\"x\":500,\"y\":500,\"confidence\":0.9}"}]}]}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"found\":true,\"x\":500,\"y\":500,\"confidence\":0.9}"}}]}`))
+			}))
+			defer srv.Close()
+
+			res, err := NewOpenAICompatVLMResolver(OpenAICompatVLMOptions{
+				Endpoint: srv.URL + "/v1",
+				Model:    "local-vlm",
+				Protocol: tc.protocol,
+			})
+			if err != nil {
+				t.Fatalf("NewOpenAICompatVLMResolver: %v", err)
+			}
+			if _, _, err := res.Resolve(context.Background(), "OK", frame); err != nil {
+				t.Fatalf("Resolve failed: %v", err)
+			}
+			if gotVal != tc.want {
+				t.Fatalf("expected %s=%v, got %v", tc.field, tc.want, gotVal)
+			}
+		})
+	}
+}

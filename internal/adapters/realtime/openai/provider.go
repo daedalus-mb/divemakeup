@@ -219,6 +219,20 @@ func buildAuthHeaders(apiKey []byte) (http.Header, error) {
 
 // Connect dials OpenAI Realtime, authenticates using SecretKeyOpenAIAPIKey (zeroed immediately),
 // and completes the session.created -> session.update handshake.
+func newHardenedHTTPClient() *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy:           http.ProxyFromEnvironment,
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+			IdleConnTimeout: 30 * time.Second,
+			MaxIdleConns:    2,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return ErrRedirectDisallowed
+		},
+	}
+}
+
 func (p *Provider) Connect(ctx context.Context, policy config.SessionPolicy) error {
 	p.mu.Lock()
 	if p.closed {
@@ -256,16 +270,7 @@ func (p *Provider) Connect(ctx context.Context, policy config.SessionPolicy) err
 		return hErr
 	}
 
-	httpClient := &http.Client{
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-			IdleConnTimeout: 30 * time.Second,
-			MaxIdleConns:    2,
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return ErrRedirectDisallowed
-		},
-	}
+	httpClient := newHardenedHTTPClient()
 
 	dialCtx, dialCancel := context.WithTimeout(ctx, p.opts.DialTimeout)
 	defer dialCancel()

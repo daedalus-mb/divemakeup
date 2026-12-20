@@ -1012,8 +1012,8 @@ func TestOnboardingV070_All8LocalesRenderedAndClean(t *testing.T) {
 
 func TestOnboardingV070_GaugeOrderFullHeightRailFooterPinAndVersion(t *testing.T) {
 	mygoui.TakeTurn(t)
-	if AppVersion != "0.7.2" {
-		t.Fatalf("expected AppVersion='0.7.2', got %q", AppVersion)
+	if AppVersion != "0.7.3" {
+		t.Fatalf("expected AppVersion='0.7.3', got %q", AppVersion)
 	}
 
 	// Gauge index order MUST match OnboardingMachine progression monotonically.

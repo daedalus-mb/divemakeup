@@ -165,6 +165,7 @@ func (p *Provider) nextEventID(prefix string) string {
 func newHardenedHTTPClient() *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
+			Proxy:           http.ProxyFromEnvironment,
 			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error {

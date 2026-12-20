@@ -183,6 +183,8 @@ func (s *Store) Save(cfg Config) error {
 //   - Rejects trailing garbage after the root JSON object;
 //   - Runs full Config.Validate().
 func ParseStrictJSON(raw []byte) (Config, error) {
+	// Tolerate optional UTF-8 BOM (e.g., Windows PowerShell 5.1 Out-File/Set-Content UTF8).
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return Config{}, fmt.Errorf("%w: empty config json", ErrInvalidConfig)
 	}

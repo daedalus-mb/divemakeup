@@ -24,7 +24,7 @@
 <p>
   <a href="#オープンソースの-skydive-代替をお探しですか">Skydive 比較</a> ·
   <a href="#スクリーンショット">スクリーンショット</a> ·
-  <a href="#v072-の主な新機能">v0.7.2 新機能</a> ·
+  <a href="#v073-の主な新機能">v0.7.3 新機能</a> ·
   <a href="https://dive.makeup/ja/skills">スキルカタログ</a> ·
   <a href="#ダウンロードと対応プラットフォーム">ダウンロード</a> ·
   <a href="#クイックスタート">クイックスタート</a> ·
@@ -42,7 +42,7 @@
 
 **OpenAI Skydive** が切り開いたリアルタイム画面注釈と音声デスクトップ案内ワークフローが気に入っているものの、**Windows 10/11 や Linux 対応**、**macOS 14+ 互換性**、**完全なオープンソース監査性**、あるいは **BYOK（自分の API キー持ち込み）や内蔵ローカルモデルによる $0 指導** を求める方のために、**Dive Makeup** はゼロからクリーンルーム設計で開発されました。
 
-| 比較項目 | OpenAI Skydive（プロプライエタリ） | Dive Makeup v0.7.2（オープンソース代替） |
+| 比較項目 | OpenAI Skydive（プロプライエタリ） | Dive Makeup v0.7.3（オープンソース代替） |
 | :--- | :--- | :--- |
 | **対応 OS** | ローンチ時は macOS 26+ 限定 | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **ライセンス・基盤** | ChatGPT 付属のクローズドクライアント | **100% クリーンルーム Apache-2.0** 純 Go + MyGo `v1.0.0-beta.14` ネイティブ GPU（約 30 MB RSS、Electron/WebView 不使用） |
@@ -55,7 +55,7 @@
 
 ## スクリーンショット
 
-以下のスクリーンショットはすべて、実機の macOS（2× Retina CoreText）および Windows 11 24H2（Direct3D 11）上で動作する Dive Makeup `v0.7.2` から直接取得したものです。
+以下のスクリーンショットはすべて、実機の macOS（2× Retina CoreText）および Windows 11 24H2（Direct3D 11）上で動作する Dive Makeup `v0.7.3` から直接取得したものです。
 
 <table>
   <tr>
@@ -150,6 +150,18 @@
 
 ---
 
+## v0.7.3 の主な新機能
+
+`v0.7.3` では **Linux M1 ネイティブ読み取り専用キャプチャ（Issue #14、`purego`・`CGO_ENABLED=0`）**、**全プラットフォームでの待機時マイク自動開始**、**プロキシ/セキュリティ/推論モデル改善** を提供します（Linux M1.5 制御実行は Preview / 計画中、macOS/Windows は完全 M1.5 対応）。
+
+| 柱 | v0.7.3 の主な改善 |
+| :--- | :--- |
+| **Linux M1 ネイティブキャプチャ（Issue #14）** | Wayland（Portal/PipeWire + `restore_token` + D-Bus ロック確認）&amp; X11（`libX11`/`libXrandr` + 自窓/機密窓マスク）を `CGO_ENABLED=0` で実装。配布物は `-preview` を維持。 |
+| **待機時マイク &amp; プロキシ / 更新耐性** | 待機時のマイク操作で誤った `"Sensitive Settings Changed"` を出さず自動開始；OpenAI/Custom/Doubao に `http.ProxyFromEnvironment` を追加；GitHub 403/429 レート制限時に無認証 HTML リダイレクトへフォールバック。 |
+| **セキュリティ &amp; 推論モデル** | ハングルフィラー（`U+115F`/`U+1160`/`U+3164`/`U+FFA0`）の承認エスケープ/ワークフロー拒否；`TurnJudge`（`512`/`128`）・VLM（`512`）の `max_tokens` 拡張；UTF-8 BOM 対応；Gemini Live `mediaResolution`；`cloudflare/circl v1.6.3`。 |
+
+---
+
 ## v0.7.2 の主な新機能
 
 `v0.7.2` では **Windows 11 での真透過フローティングアイランド＆MiniOrb 合成（DWM アクリル板・残像ゼロ）**、**プローブ前の `WDA_EXCLUDEFROMCAPTURE` 有効化**、**AB-BA デッドロック解消** を実装し、`v0.7.1` の **対称 2+2 モデルセットアップ**、**10 プラットフォーム OS キーチェーン保管庫**、**8 言語デスクトップスキル**、**Broker 同期 `460×280` 安全コーナー承認** を統合しています：
@@ -235,7 +247,7 @@
 | :--- | :--- | :--- | :--- |
 | **macOS 14+** | `arm64`, `amd64` | `.dmg`, `.app.tar.gz` | **完全ネイティブ** — ScreenCaptureKit、CoreGraphics、AudioCapture、CGEventTap、任意 AX 位置特定；Apple Developer ID 署名＆公証済み |
 | **Windows 10/11** | `amd64`, `arm64` | `.msix`, `-portable.zip` | **完全ネイティブ** — DXGI Desktop Duplication、HDR LUT トーンマッピング、`WDA` 除外、`SendInput`、Win32 UIA、低レベル入力フック |
-| **Linux (Wayland &amp; X11)** | `amd64`, `arm64` | `.deb`, `.rpm`, `.tar.gz` | **M4 正式サポート** — MyGo GTK4/Vulkan UI、XDG Desktop Portal / PipeWire &amp; X11、wlroots 8 変換幾何、`SO_PEERCRED` IPC、MCP 2.0 |
+| **Linux (Wayland &amp; X11)** | `amd64`, `arm64` | `-preview.deb`, `-preview.rpm`, `-preview.tar.gz` | **M1 読み取り専用ライブチューター（`CGO_ENABLED=0` `purego`）** — Wayland（Portal/PipeWire + `restore_token` + D-Bus ロック確認）&amp; X11（`libX11`/`libXrandr` + 機密窓マスク）、wlroots 8 変換幾何、`SO_PEERCRED` IPC、MCP 2.0。*M1.5 制御実行は Preview / 計画中（macOS・Windows は完全 M1.5 対応）。* |
 
 ---
 
@@ -275,9 +287,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.2 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.2 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.2 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.3 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.3 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.3 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -323,7 +335,8 @@ make visual-offline
 | **`v0.2` – `v0.5`** | 提供済み | マルチプロセス隔離（`ADR-0001`–`0006`）、M1 読み取り専用＆M1.5 `SafetyBroker`、4 層モデルスタジオ、5 バックエンドローカルエンジン、Doubao/Responses、MCP 2.0、Linux M4、S01–S32 防御 |
 | **`v0.6.0`** | 提供済み | **デスクトップスキルエコシステム**（`dive.makeup/ja/skills`、13 種の署名済み視覚パック、`SKILL.md` 互換、Record a Skill）＆ **デュアルストア準拠／パッケージング**（同意ゲート・MAS 0-SPI・MS Store WACK 24/24） |
 | **`v0.7.0`** | 提供済み | **フローティングアイランド（`260×44` + `368px` IslandSheet）＆ 8 行クイック設定**、4 ステップオンボーディング＆ 1+3 AI 設定、10 プラットフォームキーレジストリ、読み取り専用 CLI ブリッジ（`!mas && !msstore`）、音声 RMS マスコット＆オーバーレイ演出、8 言語化 `dive-approval`、**Issues #11 &amp; #12** 修正 |
-| **`v0.7.1` – `v0.7.2`** | **提供済み（最新）** | **Windows 11 真透過フローティングアイランド＆ `44×44` MiniOrb 合成**、**対称 2+2 モデル設定**、**10 プラットフォーム OS キーチェーン** + カスタムループバックポート永続化、**13 種の公式デスクトップスキル（8 言語 UI）**、Broker 同期 `460×280` 承認（`MsgApprovalWindowBounds`）、プローブ前 `WDA_EXCLUDEFROMCAPTURE`、AB-BA デッドロック解消、8 言語 UAC/Polkit フロア、正規表現ゼロ `RedactUserHomePath`、標準 `Apache-2.0` `LICENSE` |
+| **`v0.7.1` – `v0.7.2`** | 提供済み | **Windows 11 真透過フローティングアイランド＆ `44×44` MiniOrb 合成**、**対称 2+2 モデル設定**、**10 プラットフォーム OS キーチェーン** + カスタムループバックポート永続化、**13 種の公式デスクトップスキル（8 言語 UI）**、Broker 同期 `460×280` 承認（`MsgApprovalWindowBounds`）、プローブ前 `WDA_EXCLUDEFROMCAPTURE`、AB-BA デッドロック解消、8 言語 UAC/Polkit フロア、正規表現ゼロ `RedactUserHomePath`、標準 `Apache-2.0` `LICENSE` |
+| **`v0.7.3`** | **提供済み（最新）** | **Linux M1 ネイティブ読み取り専用キャプチャ（Issue #14、`purego`・`CGO_ENABLED=0`、M1.5 は Preview/計画中）**、待機時マイク自動開始、`ProxyFromEnvironment`、ハングルフィラー防護、推論モデル `max_tokens` 拡張、UTF-8 BOM 対応、Gemini Live `mediaResolution`、GitHub 403/429 フォールバック、`cloudflare/circl v1.6.3` |
 | **`v0.8` – `v0.9`** | 計画中 | タスク単位暗号化コンテキストメモリ、**`Dive Runtime`** ヘッドレス Go SDK ＆ **`Dive Benchmark`** 再現可能な公開評価ベンチマーク |
 | **`v1.0`** | 計画中 | クロスプラットフォーム安定版認定、第三者セキュリティ監査＆各ストア・パッケージマネージャー配信 |
 
@@ -337,7 +350,7 @@ Dive Makeup は AGPL・GPL・未許諾・プロプライエタリコードを一
 - [プライバシーポリシー（`dive.makeup/privacy`）](https://dive.makeup/privacy)
 - [サポートセンター（`dive.makeup/support`）](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass デザイン仕様](docs/DESIGN.md)
-- [プロダクトロードマップ（`v0.7.2` – `v1.0`）](docs/ROADMAP.md)
+- [プロダクトロードマップ（`v0.7.3` – `v1.0`）](docs/ROADMAP.md)
 - [ADR-0001: アーキテクチャベースライン](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 読み取り専用境界](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 制御実行と SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

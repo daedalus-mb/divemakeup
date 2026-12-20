@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/web-casa/divemakeup/internal/domain"
 )
 
 const (
@@ -58,7 +60,7 @@ func (w Workflow) Validate() error {
 
 func hasForbiddenWorkflowRune(s string) bool {
 	for _, r := range s {
-		if unicode.IsControl(r) || r == '\u0085' || r == '\u2028' || r == '\u2029' {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u0085' || r == '\u2028' || r == '\u2029' || domain.IsInvisibleTextRune(r) {
 			return true
 		}
 	}

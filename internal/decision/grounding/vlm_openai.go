@@ -185,7 +185,7 @@ func (r *OpenAICompatVLMResolver) Resolve(ctx context.Context, target string, fr
 			"model":             r.model,
 			"store":             false,
 			"temperature":       0,
-			"max_output_tokens": 160,
+			"max_output_tokens": 512,
 			"instructions":      "You are a precise UI visual grounding engine. Reply with strict JSON only, no markdown or commentary.",
 			"input": []map[string]any{
 				{
@@ -202,7 +202,7 @@ func (r *OpenAICompatVLMResolver) Resolve(ctx context.Context, target string, fr
 		payload = map[string]any{
 			"model":       r.model,
 			"temperature": 0,
-			"max_tokens":  160,
+			"max_tokens":  512,
 			"messages": []map[string]any{
 				{
 					"role":    "system",

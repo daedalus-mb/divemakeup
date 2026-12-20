@@ -388,6 +388,10 @@ func newPlatformBackend() platformBackend {
 	return &darwinBackend{syms: &globalDarwinSyms}
 }
 
+func newPlatformBackendWithOptions(_ Options) platformBackend {
+	return newPlatformBackend()
+}
+
 func hostOS() string   { return runtime.GOOS }
 func hostArch() string { return runtime.GOARCH }
 

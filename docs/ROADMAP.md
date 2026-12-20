@@ -19,7 +19,16 @@
 
 ---
 
-## Current Release — `v0.7.0` (Floating Island, 1+3 AI Setup, CLI Bridges & 8-Locale Reliability)
+## Current Release — `v0.7.3` (Native Linux M1 Capture, Idle Mic Auto-Start, Proxy & Reasoning Fixes)
+
+- **`v0.7.3`**:
+  - **Linux M1 Read-Only Live Tutor (Issue #14, `CGO_ENABLED=0` via `purego`)**: Native Wayland (`org.freedesktop.portal.ScreenCast` + PipeWire + persistent `restore_token` + D-Bus ScreenSaver lock check) and X11 (`libX11` + `libXrandr` + own-window/sensitive-window masking) screen capture. Linux release packages keep the `-preview` suffix; **Linux M1.5 Controlled Execution / Takeover is Preview / Planned** (macOS & Windows have full M1.5 controlled execution).
+  - **Full-Platform Idle Mic Auto-Start**: Pressing Mic while idle starts the session cleanly instead of showing misleading `"Sensitive Settings Changed"`.
+  - **Proxy, Security & Reasoning-Model Fixes**: `http.ProxyFromEnvironment` on OpenAI / Custom / Doubao HTTP transports; Hangul filler (`U+115F`/`U+1160`/`U+3164`/`U+FFA0`) escaping in `cmd/dive-approval` and rejection in workflow variables; reasoning-model `max_tokens` headroom in `TurnJudge` (`512` when thinking isn't disabled, `128` when disabled) and OpenAI-compat VLM grounding (`512`); UTF-8 BOM tolerance in strict config JSON parsing; Gemini Live `mediaResolution: "MEDIA_RESOLUTION_HIGH"` when screen sharing is allowed; GitHub release check rate-limit detection + unauthenticated HTML redirect fallback; and `cloudflare/circl v1.6.3`.
+
+---
+
+## Previous Release — `v0.7.0` – `v0.7.2` (Floating Island, 1+3 AI Setup, CLI Bridges & 8-Locale Reliability)
 
 | Pillar | Delivered Capabilities | Architectural Guardrail |
 | :--- | :--- | :--- |

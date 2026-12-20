@@ -281,6 +281,10 @@ func newPlatformBackend() platformBackend {
 	return &windowsBackend{dxgi: newDXGICapturer()}
 }
 
+func newPlatformBackendWithOptions(_ Options) platformBackend {
+	return newPlatformBackend()
+}
+
 func hostOS() string   { return runtime.GOOS }
 func hostArch() string { return runtime.GOARCH }
 
