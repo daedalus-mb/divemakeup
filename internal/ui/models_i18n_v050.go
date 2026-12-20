@@ -311,9 +311,9 @@ var v050Dict = map[string]locale8{
 		es: "Decisión rápida · Whisper STT", fr: "Décision rapide · Whisper STT",
 	},
 	"vendor_siliconflow": {
-		zh: "硅基流动 SiliconFlow（免费开源模型）", tw: "矽基流動 SiliconFlow（免費開源模型）",
+		zh: "硅基流动（免费开源模型）", tw: "矽基流動（免費開源模型）",
 		en: "SiliconFlow (Free OSS models)", ja: "SiliconFlow（無料OSSモデル）",
-		de: "SiliconFlow (Gratis OSS-Modelle)", ko: "SiliconFlow (무료 오픈소스 모델)",
+		de: "SiliconFlow (Gratis-OSS-Modelle)", ko: "SiliconFlow (무료 오픈소스 모델)",
 		es: "SiliconFlow (Modelos OSS gratis)", fr: "SiliconFlow (Modèles OSS gratuits)",
 	},
 	"roles_siliconflow": {
@@ -343,12 +343,12 @@ var v050Dict = map[string]locale8{
 		fr: "Sans installation externe : serveur visuel isolé sur 127.0.0.1 hors ligne, avec détection auto d'Ollama et LM Studio.",
 	},
 	"local_flavor_thin": {
-		zh: "Thin 轻量包 · 按需下载", tw: "Thin 輕量包 · 按需下載", en: "Thin Package · On-Demand", ja: "Thin 軽量版・オンデマンド",
-		de: "Thin-Paket · Bei Bedarf", ko: "Thin 경량 패키지 · 필요 시 다운로드", es: "Paquete Thin · Bajo demanda", fr: "Pack Thin · À la demande",
+		zh: "轻量包 · 按需下载", tw: "輕量包 · 按需下載", en: "Thin Package · On-Demand", ja: "軽量版・オンデマンド",
+		de: "Schlank-Paket · Bei Bedarf", ko: "경량 패키지 · 필요 시 다운로드", es: "Paquete ligero · Bajo demanda", fr: "Pack léger · À la demande",
 	},
 	"local_flavor_bundled": {
 		zh: "预置模型包 · 离线开箱即用", tw: "預置模型包 · 離線開箱即用", en: "Bundled Pack · Offline Ready", ja: "モデル同梱版・オフライン対応",
-		de: "Bundled-Paket · Offline bereit", ko: "사전 탑재 패키지 · 오프라인 즉시 사용", es: "Paquete completo · Listo sin red", fr: "Pack complet · Prêt hors ligne",
+		de: "Komplettpaket · Offline bereit", ko: "사전 탑재 패키지 · 오프라인 즉시 사용", es: "Paquete completo · Listo sin red", fr: "Pack complet · Prêt hors ligne",
 	},
 	"local_running": {
 		zh: "● 运行中", tw: "● 執行中", en: "● Running", ja: "● 実行中",
@@ -421,7 +421,7 @@ var v050Dict = map[string]locale8{
 	},
 	"key_status_need_short": {
 		zh: "待配密钥", tw: "待配金鑰", en: "Key Needed", ja: "キー必要",
-		de: "Key fehlt", ko: "키 필요", es: "Falta clave", fr: "Clé requise",
+		de: "Schlüssel fehlt", ko: "키 필요", es: "Falta clave", fr: "Clé requise",
 	},
 	"key_count_fmt": {
 		zh: "%d 已存", tw: "%d 已存", en: "%d saved", ja: "%d 件保存",
@@ -488,7 +488,7 @@ var v050Dict = map[string]locale8{
 	},
 	"local_flavor_thin_short": {
 		zh: "轻量", tw: "輕量", en: "Thin", ja: "軽量",
-		de: "Thin", ko: "경량", es: "Ligero", fr: "Léger",
+		de: "Leicht", ko: "경량", es: "Ligero", fr: "Léger",
 	},
 	"local_flavor_bundled_short": {
 		zh: "预置", tw: "預置", en: "Bundled", ja: "内蔵",
@@ -520,7 +520,7 @@ var v050Dict = map[string]locale8{
 	},
 	"beginner_try_local": {
 		zh: "使用内置本地模型（免密钥）", tw: "使用內建本機模型（免金鑰）", en: "Use Built-in Local Engine (No Key)", ja: "内蔵ローカルモデルを使う（キー不要）",
-		de: "Lokale Engine nutzen (ohne Key)", ko: "내장 로컬 엔진 사용 (키 불필요)", es: "Usar motor local (sin clave)", fr: "Moteur local (sans clé)",
+		de: "Lokale Engine nutzen (ohne Schlüssel)", ko: "내장 로컬 엔진 사용 (키 불필요)", es: "Usar motor local (sin clave)", fr: "Moteur local (sans clé)",
 	},
 	"local_quickstart_steps": {
 		zh: "三步免配上手：① 点下方「一键下载」（自动配齐引擎）→ ② 点「启动本地引擎」→ ③ 点「设为默认主模型」并点右下角「保存更改」。",
@@ -566,7 +566,7 @@ var v050Dict = map[string]locale8{
 	},
 	"vendor_doubao": {
 		zh: "豆包实时语音（火山语音）", tw: "豆包即時語音（火山語音）", en: "Doubao Voice (openspeech)", ja: "Doubao 音声 (openspeech)",
-		de: "Doubao Voice (openspeech)", ko: "Doubao 음성 (openspeech)", es: "Doubao Voz (openspeech)", fr: "Doubao Voix (openspeech)",
+		de: "Doubao Sprache (openspeech)", ko: "Doubao 음성 (openspeech)", es: "Doubao Voz (openspeech)", fr: "Doubao Voix (openspeech)",
 	},
 	"roles_doubao": {
 		zh: "仅用于主实时模型（Doubao-Seed-Realtime-1.0，与火山方舟密钥隔离）",
@@ -579,7 +579,7 @@ var v050Dict = map[string]locale8{
 		fr: "Modèle principal temps réel uniquement (isolé de Volcengine Ark)",
 	},
 	"vendor_volc_ark": {
-		zh: "火山方舟（Volcengine Ark）", tw: "火山方舟（Volcengine Ark）", en: "Volcengine Ark", ja: "Volcengine Ark",
+		zh: "火山方舟", tw: "火山方舟", en: "Volcengine Ark", ja: "Volcengine Ark",
 		de: "Volcengine Ark", ko: "Volcengine Ark", es: "Volcengine Ark", fr: "Volcengine Ark",
 	},
 	"roles_volc_ark": {
@@ -587,7 +587,7 @@ var v050Dict = map[string]locale8{
 		tw: "僅用於方舟自訂 / L3 規劃模型（ark.cn-beijing.volces.com）",
 		en: "Custom / L3 Planner on ark.cn-beijing.volces.com ONLY",
 		ja: "カスタム / L3 プランナー専用（ark.cn-beijing.volces.com）",
-		de: "Nur für Custom / L3 Planer auf ark.cn-beijing.volces.com",
+		de: "Nur für eigene Modelle / L3-Planer auf ark.cn-beijing.volces.com",
 		ko: "ark.cn-beijing.volces.com 커스텀 / L3 플래너 전용",
 		es: "Solo modelos personalizados / L3 en ark.cn-beijing.volces.com",
 		fr: "Modèles personnalisés / L3 sur ark.cn-beijing.volces.com uniquement",
@@ -601,7 +601,7 @@ var v050Dict = map[string]locale8{
 		tw: "僅包含版本、系統架構、權限狀態與金鑰槽是否存在（不含任何金鑰、截圖、對話或自訂網域）。",
 		en: "Contains only version, OS/arch, permissions, and key-slot presence (zero secrets, screenshots, transcripts, or custom hosts).",
 		ja: "バージョン・OS/アーキテクチャ・権限状態・キー有無のみ含みます（キー・画面・会話・独自ホストは一切含まれません）。",
-		de: "Enthält nur Version, OS/Arch, Berechtigungen und Key-Slot-Status (keine Secrets, Screenshots, Texte oder Custom-Hosts).",
+		de: "Enthält nur Version, OS/Arch, Berechtigungen und Schlüsselstatus (keine Geheimnisse, Bildschirmfotos, Texte oder eigenen Hosts).",
 		ko: "버전, OS/아키텍처, 권한 상태, 키 설정 여부만 포함됩니다 (키·스크린샷·대화·사용자 도메인 미포함).",
 		es: "Solo incluye versión, SO/arquitectura, permisos y estado de claves (cero secretos, capturas, textos ni hosts).",
 		fr: "Contient uniquement version, OS/arch, autorisations et état des clés (zéro secret, capture, texte ou hôte).",
@@ -660,7 +660,7 @@ var v050Dict = map[string]locale8{
 		tw: "目前架構暫不支援官方預編譯內建引擎，請直接切換上方 Ollama 或 LM Studio。",
 		en: "Prebuilt embedded runtime is unavailable for this CPU architecture; switch to Ollama or LM Studio above.",
 		ja: "このCPUアーキテクチャでは内蔵ランタイム非対応です。上の Ollama または LM Studio をご利用ください。",
-		de: "Für diese CPU-Architektur ist keine integrierte Runtime verfügbar; nutze oben Ollama oder LM Studio.",
+		de: "Für diese CPU-Architektur ist keine integrierte Laufzeit verfügbar; nutze oben Ollama oder LM Studio.",
 		ko: "이 CPU 아키텍처는 내장 런타임을 지원하지 않습니다. 위에서 Ollama 또는 LM Studio로 전환하세요.",
 		es: "No hay binario integrado para esta arquitectura; cambia a Ollama o LM Studio arriba.",
 		fr: "Aucun moteur intégré pour cette architecture ; basculez sur Ollama ou LM Studio ci-dessus.",
@@ -853,7 +853,7 @@ var v050Dict = map[string]locale8{
 		tw: "尚未安裝內建推理引擎，請先點擊下方任一模型的「一鍵下載」。",
 		en: "Embedded runtime not installed yet. Click Download on any model below first.",
 		ja: "内蔵エンジンが未導入です。下のモデルから「ダウンロード」を押してください。",
-		de: "Integrierte Runtime fehlt noch. Lade zuerst ein Modell unten herunter.",
+		de: "Integrierte Laufzeit fehlt noch. Lade zuerst ein Modell unten herunter.",
 		ko: "내장 런타임이 아직 설치되지 않았습니다. 아래에서 모델을 먼저 다운로드하세요.",
 		es: "Motor integrado aún no instalado. Descarga un modelo abajo primero.",
 		fr: "Moteur intégré non installé. Téléchargez d'abord un modèle ci-dessous.",
@@ -1002,6 +1002,240 @@ var v050Dict = map[string]locale8{
 	"local_omlx_endpoint_label": {
 		zh: "本机地址", tw: "本機位址", en: "Loopback URL", ja: "ローカル URL",
 		de: "Loopback-URL", ko: "루프백 URL", es: "URL local", fr: "URL locale",
+	},
+	"clef_account_placeholder": {
+		zh: "32 位十六进制 Cloudflare 账户 ID", tw: "32 位十六進位 Cloudflare 帳戶 ID",
+		en: "32-hex Cloudflare Account ID", ja: "32桁16進数の Cloudflare アカウント ID",
+		de: "32-stellige Cloudflare-Konto-ID (Hex)", ko: "32자리 16진수 Cloudflare 계정 ID",
+		es: "ID de cuenta de Cloudflare (32 hex)", fr: "ID de compte Cloudflare (32 hex)",
+	},
+	// v0.7.1: 5 additional Key Vault entries (BigModel, ModelScope, Vercel AI Gateway, Local Lemonade, Local oMLX)
+	"vendor_bigmodel": {
+		zh: "智谱开放平台", tw: "智譜開放平台", en: "Zhipu BigModel (GLM)", ja: "Zhipu BigModel (GLM)",
+		de: "Zhipu BigModel (GLM)", ko: "Zhipu BigModel (GLM)", es: "Zhipu BigModel (GLM)", fr: "Zhipu BigModel (GLM)",
+	},
+	"roles_bigmodel": {
+		zh: "主视觉模型 · 元素定位 · 复杂规划（GLM-5V-Turbo / GLM-4.6V / GLM-5.4）",
+		tw: "主視覺模型 · 元素定位 · 複雜規劃（GLM-5V-Turbo / GLM-4.6V / GLM-5.4）",
+		en: "Vision Primary · Grounding · Planner (GLM-5V-Turbo / GLM-4.6V / GLM-5.4)",
+		ja: "視覚メイン・要素特定・計画（GLM-5V-Turbo / GLM-4.6V / GLM-5.4）",
+		de: "Vision · Ortung · Planer (GLM-5V-Turbo / GLM-4.6V / GLM-5.4)",
+		ko: "시각 기본 · 위치 지정 · 계획 (GLM-5V-Turbo / GLM-4.6V / GLM-5.4)",
+		es: "Visión · Ubicación · Planificador (GLM-5V-Turbo / GLM-4.6V / GLM-5.4)",
+		fr: "Vision · Repérage · Planificateur (GLM-5V-Turbo / GLM-4.6V / GLM-5.4)",
+	},
+	"vendor_modelscope": {
+		zh: "魔搭社区（免费开源额度）", tw: "魔搭社群（免費開源額度）", en: "ModelScope (Free OSS tier)", ja: "ModelScope（無料OSS枠）",
+		de: "ModelScope (Gratis-OSS-Tarif)", ko: "ModelScope (무료 오픈소스 할당)", es: "ModelScope (Nivel OSS gratis)", fr: "ModelScope (Offre OSS gratuite)",
+	},
+	"roles_modelscope": {
+		zh: "主视觉模型 · 快速决策 · 元素定位 · 复杂规划（需实名认证）",
+		tw: "主視覺模型 · 快速決策 · 元素定位 · 複雜規劃（需實名認證）",
+		en: "Vision Primary · Decision · Grounding · Planner (verification required)",
+		ja: "視覚メイン・判定・特定・計画（本人確認が必要）",
+		de: "Vision · Entscheidung · Ortung · Planer (Verifizierung nötig)",
+		ko: "시각 기본 · 결정 · 위치 · 계획 (실명 인증 필요)",
+		es: "Visión · Decisión · Ubicación · Planificador (requiere verificación)",
+		fr: "Vision · Décision · Repérage · Planificateur (vérification requise)",
+	},
+	"vendor_vercel_gateway": {
+		zh: "Vercel AI 网关", tw: "Vercel AI 閘道", en: "Vercel AI Gateway", ja: "Vercel AI Gateway",
+		de: "Vercel AI Gateway", ko: "Vercel AI Gateway", es: "Vercel AI Gateway", fr: "Vercel AI Gateway",
+	},
+	"roles_vercel_gateway": {
+		zh: "仅用于 ai-gateway.vercel.sh（与自定义端点密钥严格隔离）",
+		tw: "僅用於 ai-gateway.vercel.sh（與自訂端點金鑰嚴格隔離）",
+		en: "ai-gateway.vercel.sh ONLY (strictly isolated from custom endpoint keys)",
+		ja: "ai-gateway.vercel.sh 専用（カスタム端点のキーとは分離）",
+		de: "Nur für ai-gateway.vercel.sh (strikt von eigenen Endpunkten getrennt)",
+		ko: "ai-gateway.vercel.sh 전용 (커스텀 엔드포인트 키와 엄격 분리)",
+		es: "Solo ai-gateway.vercel.sh (estrictamente aislado de claves personalizadas)",
+		fr: "ai-gateway.vercel.sh uniquement (strictement isolé des clés personnalisées)",
+	},
+	"vendor_local_lemonade": {
+		zh: "本地 Lemonade 令牌", tw: "本機 Lemonade 權杖", en: "Local Lemonade Token", ja: "ローカル Lemonade トークン",
+		de: "Lokales Lemonade-Token", ko: "로컬 Lemonade 토큰", es: "Token local de Lemonade", fr: "Jeton local Lemonade",
+	},
+	"roles_local_lemonade": {
+		zh: "可选 · 仅发往本机 Lemonade 端口（绝不与云端密钥混用）",
+		tw: "可選 · 僅發往本機 Lemonade 連接埠（絕不與雲端金鑰混用）",
+		en: "Optional · Sent only to local Lemonade loopback port (isolated from cloud keys)",
+		ja: "任意・ローカル Lemonade ポート専用（クラウドキーと分離）",
+		de: "Optional · Nur für lokalen Lemonade-Port (von Cloud-Schlüsseln getrennt)",
+		ko: "선택 · 로컬 Lemonade 포트로만 전송 (클라우드 키와 분리)",
+		es: "Opcional · Solo al puerto local de Lemonade (aislado de claves en la nube)",
+		fr: "Optionnel · Port local Lemonade uniquement (isolé des clés cloud)",
+	},
+	"vendor_local_omlx": {
+		zh: "本地 oMLX 令牌", tw: "本機 oMLX 權杖", en: "Local oMLX Token", ja: "ローカル oMLX トークン",
+		de: "Lokales oMLX-Token", ko: "로컬 oMLX 토큰", es: "Token local de oMLX", fr: "Jeton local oMLX",
+	},
+	"roles_local_omlx": {
+		zh: "可选 · 仅发往本机 oMLX 端口（绝不与云端密钥混用）",
+		tw: "可選 · 僅發往本機 oMLX 連接埠（絕不與雲端金鑰混用）",
+		en: "Optional · Sent only to local oMLX loopback port (isolated from cloud keys)",
+		ja: "任意・ローカル oMLX ポート専用（クラウドキーと分離）",
+		de: "Optional · Nur für lokalen oMLX-Port (von Cloud-Schlüsseln getrennt)",
+		ko: "선택 · 로컬 oMLX 포트로만 전송 (클라우드 키와 분리)",
+		es: "Opcional · Solo al puerto local de oMLX (aislado de claves en la nube)",
+		fr: "Optionnel · Port local oMLX uniquement (isolé des clés cloud)",
+	},
+	"vendor_short_qwen": {
+		zh: "通义千问", tw: "通義千問", en: "Qwen", ja: "Qwen",
+		de: "Qwen", ko: "Qwen", es: "Qwen", fr: "Qwen",
+	},
+	"vendor_short_siliconflow": {
+		zh: "硅基流动", tw: "矽基流動", en: "SiliconFlow", ja: "SiliconFlow",
+		de: "SiliconFlow", ko: "SiliconFlow", es: "SiliconFlow", fr: "SiliconFlow",
+	},
+	"vendor_short_bigmodel": {
+		zh: "智谱开放平台", tw: "智譜開放平台", en: "Zhipu BigModel", ja: "Zhipu BigModel",
+		de: "Zhipu BigModel", ko: "Zhipu BigModel", es: "Zhipu BigModel", fr: "Zhipu BigModel",
+	},
+	"vendor_short_modelscope": {
+		zh: "魔搭社区", tw: "魔搭社群", en: "ModelScope", ja: "ModelScope",
+		de: "ModelScope", ko: "ModelScope", es: "ModelScope", fr: "ModelScope",
+	},
+	"vendor_short_doubao": {
+		zh: "豆包实时语音", tw: "豆包即時語音", en: "Doubao Voice", ja: "Doubao",
+		de: "Doubao", ko: "Doubao", es: "Doubao", fr: "Doubao",
+	},
+	"vendor_short_volc_ark": {
+		zh: "火山方舟", tw: "火山方舟", en: "Volcengine Ark", ja: "Volcengine Ark",
+		de: "Volcengine Ark", ko: "Volcengine Ark", es: "Volcengine Ark", fr: "Volcengine Ark",
+	},
+	"vendor_short_vercel_gateway": {
+		zh: "Vercel AI 网关", tw: "Vercel AI 閘道", en: "Vercel AI Gateway", ja: "Vercel AI Gateway",
+		de: "Vercel AI Gateway", ko: "Vercel AI Gateway", es: "Vercel AI Gateway", fr: "Vercel AI Gateway",
+	},
+	"vendor_short_local_lemonade": {
+		zh: "本地 Lemonade", tw: "本機 Lemonade", en: "Local Lemonade", ja: "ローカル Lemonade",
+		de: "Lokales Lemonade", ko: "로컬 Lemonade", es: "Lemonade local", fr: "Lemonade local",
+	},
+	"vendor_short_local_omlx": {
+		zh: "本地 oMLX", tw: "本機 oMLX", en: "Local oMLX", ja: "ローカル oMLX",
+		de: "Lokales oMLX", ko: "로컬 oMLX", es: "oMLX local", fr: "oMLX local",
+	},
+	// v0.7.1: Control Center CLI Subscription Bridge Detail Pane (Direct builds only)
+	"rail_cli_bridge": {
+		zh: "订阅 CLI 桥接", tw: "訂閱 CLI 橋接", en: "CLI Bridge", ja: "CLI ブリッジ",
+		de: "CLI-Brücke", ko: "CLI 브리지", es: "Puente CLI", fr: "Pont CLI",
+	},
+	"cli_bridge_title": {
+		zh: "订阅 CLI 桥接（只读规划）", tw: "訂閱 CLI 橋接（唯讀規劃）", en: "CLI Subscription Bridge", ja: "CLI サブスクリプション連携",
+		de: "CLI-Abonnementbrücke", ko: "CLI 구독 브리지", es: "Puente de suscripción CLI", fr: "Pont d'abonnement CLI",
+	},
+	"cli_bridge_desc": {
+		zh: "复用本机已登录的命令行工具执行只读分步引导，无需额外接口密钥（仅支持回合制文字与看屏引导，不含全双工实时语音）。",
+		tw: "複用本機已登入的命令列工具執行唯讀分步引導，無需額外介面金鑰（僅支援回合制文字與看螢幕引導，不含全雙工即時語音）。",
+		en: "Reuses a locally signed-in CLI tool for read-only step-by-step planning with zero extra API key (turn-based only, no full-duplex live voice).",
+		ja: "ローカルでログイン済みの CLI ツールを再利用して読み取り専用の案内を行います（ターン制のみ・全二重音声非対応）。",
+		de: "Nutzt ein lokal angemeldetes CLI-Werkzeug für schreibgeschützte Schritt-für-Schritt-Planung ohne eigenen Schlüssel (nur rundenbasiert, ohne Voll-Duplex-Sprache).",
+		ko: "로컬에 로그인된 CLI 도구로 추가 API 키 없이 읽기 전용 단계별 안내를 수행합니다 (턴제 전용, 양방향 실시간 음성 미지원).",
+		es: "Reutiliza una CLI con sesión iniciada para planificación de solo lectura sin clave adicional (por turnos, sin voz dúplex).",
+		fr: "Réutilise un outil CLI connecté en local pour un guidage en lecture seule sans clé supplémentaire (tour par tour, sans voix duplex).",
+	},
+	"cli_bridge_rescan": {
+		zh: "重新检测", tw: "重新偵測", en: "Rescan", ja: "再スキャン",
+		de: "Neu prüfen", ko: "다시 감지", es: "Volver a detectar", fr: "Analyser à nouveau",
+	},
+	"cli_bridge_disable": {
+		zh: "关闭 CLI 桥接", tw: "關閉 CLI 橋接", en: "Disable CLI Bridge", ja: "CLI 連携をオフ",
+		de: "CLI-Brücke deaktivieren", ko: "CLI 브리지 끄기", es: "Desactivar puente CLI", fr: "Désactiver le pont CLI",
+	},
+	"cli_bridge_not_detected": {
+		zh: "未检测到", tw: "未偵測到", en: "Not detected", ja: "未検出",
+		de: "Nicht erkannt", ko: "감지되지 않음", es: "No detectado", fr: "Non détecté",
+	},
+	"cli_bridge_installed": {
+		zh: "已安装", tw: "已安裝", en: "Installed", ja: "インストール済み",
+		de: "Installiert", ko: "설치됨", es: "Instalado", fr: "Installé",
+	},
+	"cli_bridge_verified_ro": {
+		zh: "已验证只读", tw: "已驗證唯讀", en: "Read-only verified", ja: "読み取り専用確認済み",
+		de: "Schreibgeschützt geprüft", ko: "읽기 전용 검증됨", es: "Solo lectura verificado", fr: "Lecture seule vérifiée",
+	},
+	"cli_bridge_tier2_label": {
+		zh: "显示实验性二级 CLI", tw: "顯示實驗性二級 CLI", en: "Show Tier-2 experimental CLIs", ja: "実験的 Tier-2 CLI を表示",
+		de: "Experimentelle Tier-2-CLIs anzeigen", ko: "실험적 2티어 CLI 표시", es: "Mostrar CLI experimentales de nivel 2", fr: "Afficher les CLI expérimentaux de niveau 2",
+	},
+	"cli_bridge_tier2_desc": {
+		zh: "显式开启后展开 AGY、Kimi、Cursor、Copilot、Gemini CLI、Qoder、CodeBuddy 与 Qwen Code。",
+		tw: "顯式開啟後展開 AGY、Kimi、Cursor、Copilot、Gemini CLI、Qoder、CodeBuddy 與 Qwen Code。",
+		en: "Explicit opt-in reveals AGY, Kimi, Cursor, Copilot, Gemini CLI, Qoder, CodeBuddy, and Qwen Code.",
+		ja: "オンにすると AGY・Kimi・Cursor・Copilot・Gemini CLI・Qoder・CodeBuddy・Qwen Code を表示します。",
+		de: "Aktivieren, um AGY, Kimi, Cursor, Copilot, Gemini CLI, Qoder, CodeBuddy und Qwen Code anzuzeigen.",
+		ko: "직접 켜면 AGY, Kimi, Cursor, Copilot, Gemini CLI, Qoder, CodeBuddy, Qwen Code가 표시됩니다.",
+		es: "Al activarlo se muestran AGY, Kimi, Cursor, Copilot, Gemini CLI, Qoder, CodeBuddy y Qwen Code.",
+		fr: "Activer pour afficher AGY, Kimi, Cursor, Copilot, Gemini CLI, Qoder, CodeBuddy et Qwen Code.",
+	},
+	"cli_bridge_model_label": {
+		zh: "CLI 模型覆盖（可选）", tw: "CLI 模型覆寫（可選）", en: "CLI Model Override (Optional)", ja: "CLI モデル指定（任意）",
+		de: "CLI-Modell überschreiben (optional)", ko: "CLI 모델 지정 (선택)", es: "Modelo CLI personalizado (opcional)", fr: "Modèle CLI personnalisé (optionnel)",
+	},
+	"cli_bridge_model_hint": {
+		zh: "留空时自动跟随该 CLI 的自身默认模型；若所选 CLI 版本不支持自定义模型参数，请保持留空。",
+		tw: "留空時自動跟隨該 CLI 的自身預設模型；若所選 CLI 版本不支援自訂模型參數，請保持留空。",
+		en: "Leave empty to follow the CLI's own default model. Keep empty if your CLI version does not support custom model flags.",
+		ja: "空欄にすると CLI 既定モデルを使用します。モデル指定に非対応の場合は空欄のままにしてください。",
+		de: "Leer lassen, um das Standardmodell der CLI zu nutzen. Bei fehlender Modellflag-Unterstützung leer lassen.",
+		ko: "비워 두면 CLI 기본 모델을 따릅니다. 모델 옵션을 지원하지 않으면 비워 두세요.",
+		es: "Déjalo vacío para usar el modelo predeterminado de la CLI. Mantenlo vacío si no admite este parámetro.",
+		fr: "Laissez vide pour suivre le modèle par défaut du CLI. Gardez vide si l'option n'est pas prise en charge.",
+	},
+	"cli_bridge_model_default": {
+		zh: "跟随默认", tw: "跟隨預設", en: "CLI Default", ja: "既定に従う",
+		de: "CLI-Standard", ko: "기본값 사용", es: "Predeterminado", fr: "Par défaut",
+	},
+	"cli_bridge_model_placeholder": {
+		zh: "留空使用默认，或输入自定义模型 ID", tw: "留空使用預設，或輸入自訂模型 ID", en: "Leave blank for default, or enter model ID",
+		ja: "空欄で既定値、またはモデルIDを入力", de: "Leer für Standard oder Modell-ID eingeben",
+		ko: "비우면 기본값, 또는 모델 ID 입력", es: "Vacío para predeterminado o escribe un ID", fr: "Vide pour défaut ou saisissez un ID",
+	},
+	"cli_bridge_model_invalid": {
+		zh: "模型 ID 格式无效（不能以 - 开头，且不能包含空格、逗号或控制字符）。",
+		tw: "模型 ID 格式無效（不能以 - 開頭，且不能包含空格、逗號或控制字元）。",
+		en: "Invalid model ID (must not start with '-' or contain spaces, commas, or control characters).",
+		ja: "無効なモデルIDです（'-' で始められず、空白・カンマ・制御文字は使用不可）。",
+		de: "Ungültige Modell-ID (darf nicht mit '-' beginnen und keine Leerzeichen, Kommas oder Steuerzeichen enthalten).",
+		ko: "잘못된 모델 ID입니다('-'로 시작하거나 공백·쉼표·제어 문자를 포함할 수 없습니다).",
+		es: "ID de modelo no válido (no puede empezar por '-' ni contener espacios, comas ni caracteres de control).",
+		fr: "ID de modèle invalide (ne peut pas commencer par '-' ni contenir d'espaces, virgules ou caractères de contrôle).",
+	},
+	"cli_bridge_apply_model": {
+		zh: "应用模型", tw: "套用模型", en: "Apply Model", ja: "モデル適用",
+		de: "Modell anwenden", ko: "모델 적용", es: "Aplicar modelo", fr: "Appliquer le modèle",
+	},
+	// v0.7.1: Curated local model summaries in all 8 languages (removes isZH binary copy switch)
+	"local_model_summary_qwen3-vl-4b-q4": {
+		zh: "推荐平衡档（需 6 GB 内存）；中英文 OCR 与界面元素定位均优秀，可同时担任主视觉、快速决策与视觉定位。",
+		tw: "推薦平衡檔（需 6 GB 記憶體）；中英文 OCR 與介面元素定位均優秀，可同時擔任主視覺、快速決策與視覺定位。",
+		en: "Best balanced local vision model (6 GB RAM); strong Chinese/English OCR and UI grounding.",
+		ja: "推奨バランスモデル（6 GB RAM）。日英中の OCR と UI 要素特定に優れます。",
+		de: "Ausgewogenes lokales Vision-Modell (6 GB RAM); starke OCR- und UI-Ortung.",
+		ko: "균형 잡힌 추천 로컬 시각 모델(6 GB RAM). 한·영·중 OCR과 UI 위치 지정에 강합니다.",
+		es: "Modelo visual local equilibrado (6 GB RAM); gran OCR y ubicación de UI.",
+		fr: "Modèle visuel local équilibré (6 Go RAM) ; excellent OCR et repérage d'UI.",
+	},
+	"local_model_summary_gemma4-e4b-q4": {
+		zh: "Google Apache-2.0 原生多模态小模型（需 8 GB 内存）；英文、代码与开发工具界面理解极佳。",
+		tw: "Google Apache-2.0 原生多模態小模型（需 8 GB 記憶體）；英文、程式碼與開發工具介面理解極佳。",
+		en: "Google Apache-2.0 native multimodal model (8 GB RAM); crisp English and developer UI reasoning.",
+		ja: "Google Apache-2.0 ネイティブマルチモーダルモデル（8 GB RAM）。英語と開発ツール画面に強み。",
+		de: "Natives multimodales Google-Modell unter Apache-2.0 (8 GB RAM); stark bei Entwickler-UIs.",
+		ko: "Google Apache-2.0 네이티브 멀티모달 모델(8 GB RAM). 영어 및 개발 도구 UI 이해가 뛰어납니다.",
+		es: "Modelo multimodal nativo de Google bajo Apache-2.0 (8 GB RAM); ideal para UIs de desarrollo.",
+		fr: "Modèle multimodal natif Google Apache-2.0 (8 Go RAM) ; idéal pour les interfaces développeur.",
+	},
+	"local_model_summary_qwen3-vl-8b-q4": {
+		zh: "高精度本地旗舰视觉模型（需 12 GB+ 内存）；适合复杂后台报表与长链路离线规划。",
+		tw: "高精度本機旗艦視覺模型（需 12 GB+ 記憶體）；適合複雜後台報表與長鏈路離線規劃。",
+		en: "High-accuracy local flagship vision model (12+ GB RAM); ideal for dense dashboards and multi-step planning.",
+		ja: "高精度ローカル最上位視覚モデル（12 GB+ RAM）。複雑な画面と長手順の計画向け。",
+		de: "Hochpräzises lokales Spitzen-Vision-Modell (12+ GB RAM); ideal für komplexe Dashboards und Planung.",
+		ko: "고정밀 로컬 플래그십 시각 모델(12 GB+ RAM). 복잡한 대시보드와 다단계 계획에 적합합니다.",
+		es: "Modelo visual local insignia de alta precisión (12+ GB RAM); ideal para paneles densos y planificación.",
+		fr: "Modèle visuel local haut de gamme très précis (12+ Go RAM) ; idéal pour les tableaux complexes.",
 	},
 }
 

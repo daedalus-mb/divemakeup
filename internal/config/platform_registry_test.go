@@ -224,14 +224,315 @@ func TestV070BuildPlatformConfigPatchAllPlatforms(t *testing.T) {
 		t.Fatalf("expected ModelScope to replace stale GLM-5V-Turbo with Qwen/Qwen3-VL-8B-Instruct, got %q err=%v", msCfg.Provider.CustomModel, err)
 	}
 	cgCfg, _, err := BuildPlatformConfigPatch(bmCfg, PlatformCustomGateway, "", "https://ai-gateway.vercel.sh/v1", "")
-	if err != nil || cgCfg.Provider.CustomModel == "GLM-5V-Turbo" || cgCfg.Provider.CustomModel != "gpt-4o-mini" {
-		t.Fatalf("expected CustomGateway to reset stale GLM-5V-Turbo to neutral default gpt-4o-mini, got %q err=%v", cgCfg.Provider.CustomModel, err)
+	if err != nil || cgCfg.Provider.CustomModel == "GLM-5V-Turbo" || cgCfg.Provider.CustomModel != DefaultCustomModel {
+		t.Fatalf("expected CustomGateway to reset stale GLM-5V-Turbo to neutral default %s, got %q err=%v", DefaultCustomModel, cgCfg.Provider.CustomModel, err)
+	}
+	legacyCG := base.Clone()
+	legacyCG.Provider.CustomModel = "gpt-4o-mini"
+	cgLegacyKeep, _, err := BuildPlatformConfigPatch(legacyCG, PlatformCustomGateway, "", "https://ai-gateway.vercel.sh/v1", "")
+	if err != nil || cgLegacyKeep.Provider.CustomModel != "gpt-4o-mini" {
+		t.Fatalf("expected CustomGateway to preserve legacy gpt-4o-mini, got %q err=%v", cgLegacyKeep.Provider.CustomModel, err)
 	}
 	customModelBase := base.Clone()
 	customModelBase.Provider.CustomModel = "my-org/custom-vlm-7b"
 	cgKeep, _, err := BuildPlatformConfigPatch(customModelBase, PlatformCustomGateway, "", "https://ai-gateway.vercel.sh/v1", "")
 	if err != nil || cgKeep.Provider.CustomModel != "my-org/custom-vlm-7b" {
 		t.Fatalf("expected CustomGateway to preserve user custom model, got %q err=%v", cgKeep.Provider.CustomModel, err)
+	}
+}
+
+func TestV071RoleTypedPresetsLayoutAndStructuredCodes(t *testing.T) {
+	// Global DefaultSTTModel must stay whisper-1 while OpenAI platform uses gpt-4o-mini-transcribe.
+	if DefaultSTTModel != "whisper-1" {
+		t.Fatalf("DefaultSTTModel must remain whisper-1, got %q", DefaultSTTModel)
+	}
+	if oa, ok := LookupPlatform(PlatformOpenAI); !ok || oa.STTModel != "gpt-4o-mini-transcribe" {
+		t.Fatalf("OpenAI STTModel mismatch: ok=%v stt=%q", ok, oa.STTModel)
+	}
+
+	// 2+2 Onboarding layout helpers partition all 10 platforms cleanly.
+	multi := MultiModelPlatformIDs()
+	single := SingleAPIPlatformIDs()
+	if len(multi) != 4 || len(single) != 6 {
+		t.Fatalf("expected 4 multi + 6 single platforms, got %d + %d", len(multi), len(single))
+	}
+	seenPlat := make(map[PlatformID]bool, 10)
+	for _, id := range append(slices.Clone(multi), single...) {
+		if seenPlat[id] {
+			t.Fatalf("duplicate platform %q across MultiModel/SingleAPI lists", id)
+		}
+		if _, ok := LookupPlatform(id); !ok {
+			t.Fatalf("unknown platform %q in layout lists", id)
+		}
+		seenPlat[id] = true
+	}
+	if len(seenPlat) != 10 {
+		t.Fatalf("expected 10 unique platforms across layout lists, got %d", len(seenPlat))
+	}
+
+	// All 10 platforms expose non-empty strictly role-typed primary presets; slices are defensive copies.
+	realtimeSet := map[PlatformID]bool{
+		PlatformBailian: true,
+		PlatformGemini:  true,
+		PlatformOpenAI:  true,
+		PlatformDoubao:  true,
+	}
+	for _, spec := range PlatformCatalog() {
+		role, presets := PlatformPrimaryModelPresets(spec.ID)
+		if len(presets) == 0 {
+			t.Fatalf("platform %q has empty PlatformPrimaryModelPresets", spec.ID)
+		}
+		if realtimeSet[spec.ID] {
+			if role != PlatformModelRoleRealtime {
+				t.Fatalf("platform %q expected role %q, got %q", spec.ID, PlatformModelRoleRealtime, role)
+			}
+			// Mutating returned slice must not pollute future calls.
+			presets[0] = "tampered"
+			_, fresh := PlatformPrimaryModelPresets(spec.ID)
+			if fresh[0] == "tampered" {
+				t.Fatalf("PlatformPrimaryModelPresets(%q) leaked mutable slice", spec.ID)
+			}
+		} else if role != PlatformModelRoleVisionPlanner {
+			t.Fatalf("platform %q expected role %q, got %q", spec.ID, PlatformModelRoleVisionPlanner, role)
+		}
+		plannerPresets := PlatformPlannerModelPresets(spec.ID)
+		if spec.ID == PlatformDoubao {
+			if len(plannerPresets) != 0 {
+				t.Fatalf("Doubao Voice must not expose Ark planner presets under primary key, got %v", plannerPresets)
+			}
+		} else if len(plannerPresets) == 0 {
+			t.Fatalf("platform %q expected non-empty PlatformPlannerModelPresets", spec.ID)
+		}
+	}
+	if role, presets := PlatformPrimaryModelPresets("nonexistent"); role != "" || len(presets) != 0 {
+		t.Fatalf("unknown platform should return empty role/presets, got %q %v", role, presets)
+	}
+
+	// ModelScope spec now has populated VisionModel/VisionModels/PlannerModel/DecisionModel.
+	msSpec, ok := LookupPlatform(PlatformModelScope)
+	if !ok || msSpec.VisionModel != "Qwen/Qwen3-VL-8B-Instruct" || len(msSpec.VisionModels) < 2 || msSpec.PlannerModel == "" || msSpec.DecisionModel == "" {
+		t.Fatalf("ModelScope spec incomplete: %+v", msSpec)
+	}
+
+	// BuildPlatformConfigPatchWithModel & Detailed honor selectedModel per role & reject bad inputs.
+	base := DefaultConfig()
+	if _, _, err := BuildPlatformConfigPatchWithModel(base, PlatformOpenAI, "", "", "", "bad\nmodel"); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for control char selectedModel, got %v", err)
+	}
+	if _, _, err := BuildPlatformConfigPatchWithModel(base, PlatformOpenAI, "", "", "", strings.Repeat("x", 129)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for >128 byte selectedModel, got %v", err)
+	}
+
+	modelCases := []struct {
+		id         PlatformID
+		selected   string
+		wantCodes  []ActivatedRoleCode
+		checkField func(t *testing.T, cfg Config)
+	}{
+		{
+			PlatformBailian, "  qwen3.5-omni-flash-realtime  ",
+			[]ActivatedRoleCode{RoleCodeRealtimeVoiceScreen, RoleCodeDecision, RoleCodePlanner},
+			func(t *testing.T, cfg Config) {
+				if cfg.Provider.QwenModel != "qwen3.5-omni-flash-realtime" {
+					t.Fatalf("QwenModel=%q", cfg.Provider.QwenModel)
+				}
+			},
+		},
+		{
+			PlatformGemini, "gemini-3.8-live",
+			[]ActivatedRoleCode{RoleCodeRealtimeVoiceScreen, RoleCodeDecision, RoleCodePlanner},
+			func(t *testing.T, cfg Config) {
+				if cfg.Provider.GeminiModel != "gemini-3.8-live" {
+					t.Fatalf("GeminiModel=%q", cfg.Provider.GeminiModel)
+				}
+			},
+		},
+		{
+			PlatformOpenAI, "gpt-realtime-2.1-mini",
+			[]ActivatedRoleCode{RoleCodeRealtimeVoiceScreen, RoleCodeDecision, RoleCodePlanner, RoleCodeSpeechSTTTTS},
+			func(t *testing.T, cfg Config) {
+				if cfg.Provider.OpenAIModel != "gpt-realtime-2.1-mini" || cfg.Speech.STTModel != "gpt-4o-mini-transcribe" {
+					t.Fatalf("OpenAIModel=%q STT=%q", cfg.Provider.OpenAIModel, cfg.Speech.STTModel)
+				}
+			},
+		},
+		{
+			PlatformDoubao, "Doubao-Seed-Realtime-1.0",
+			[]ActivatedRoleCode{RoleCodeDoubaoVoiceOnly, RoleCodeDoubaoArkOptional},
+			func(t *testing.T, cfg Config) {
+				if cfg.Provider.DoubaoModel != "Doubao-Seed-Realtime-1.0" {
+					t.Fatalf("DoubaoModel=%q", cfg.Provider.DoubaoModel)
+				}
+			},
+		},
+		{
+			PlatformOpenRouter, "anthropic/claude-sonnet-5-5",
+			[]ActivatedRoleCode{RoleCodeDecision, RoleCodePlanner},
+			func(t *testing.T, cfg Config) {
+				if cfg.Provider.CustomModel != "anthropic/claude-sonnet-5-5" || cfg.Planner.Model != "anthropic/claude-sonnet-5-5" {
+					t.Fatalf("OpenRouter Custom=%q Planner=%q", cfg.Provider.CustomModel, cfg.Planner.Model)
+				}
+			},
+		},
+		{
+			PlatformSiliconFlow, "Qwen/Qwen3-VL-32B-Instruct",
+			[]ActivatedRoleCode{RoleCodeVisionGrounding, RoleCodeDecision, RoleCodePlanner},
+			func(t *testing.T, cfg Config) {
+				if cfg.Provider.CustomModel != "Qwen/Qwen3-VL-32B-Instruct" || cfg.Grounding.Model != "Qwen/Qwen3-VL-32B-Instruct" || cfg.Planner.Model != "Qwen/Qwen3-VL-32B-Instruct" {
+					t.Fatalf("SiliconFlow Custom=%q Grounding=%q Planner=%q", cfg.Provider.CustomModel, cfg.Grounding.Model, cfg.Planner.Model)
+				}
+			},
+		},
+		{
+			PlatformDeepSeek, "deepseek-v4-pro",
+			[]ActivatedRoleCode{RoleCodeDecision, RoleCodePlanner},
+			func(t *testing.T, cfg Config) {
+				if cfg.Provider.CustomModel != "deepseek-v4-pro" || cfg.Planner.Model != "deepseek-v4-pro" {
+					t.Fatalf("DeepSeek Custom=%q Planner=%q", cfg.Provider.CustomModel, cfg.Planner.Model)
+				}
+			},
+		},
+		{
+			PlatformBigModel, "GLM-5.4",
+			[]ActivatedRoleCode{RoleCodeDecision, RoleCodePlanner},
+			func(t *testing.T, cfg Config) {
+				if cfg.Provider.CustomModel != "GLM-5.4" || cfg.Planner.Model != "GLM-5.4" {
+					t.Fatalf("BigModel Custom=%q Planner=%q", cfg.Provider.CustomModel, cfg.Planner.Model)
+				}
+			},
+		},
+		{
+			PlatformModelScope, "Qwen/Qwen3-VL-32B-Instruct",
+			[]ActivatedRoleCode{RoleCodePrimaryVision},
+			func(t *testing.T, cfg Config) {
+				if cfg.Provider.CustomModel != "Qwen/Qwen3-VL-32B-Instruct" || cfg.Planner.Model != "Qwen/Qwen3-VL-32B-Instruct" {
+					t.Fatalf("ModelScope Custom=%q Planner=%q", cfg.Provider.CustomModel, cfg.Planner.Model)
+				}
+			},
+		},
+		{
+			PlatformCustomGateway, "claude-sonnet-5-5",
+			[]ActivatedRoleCode{RoleCodePrimaryVision},
+			func(t *testing.T, cfg Config) {
+				if cfg.Provider.CustomModel != "claude-sonnet-5-5" || cfg.Planner.Model != "claude-sonnet-5-5" {
+					t.Fatalf("CustomGateway Custom=%q Planner=%q", cfg.Provider.CustomModel, cfg.Planner.Model)
+				}
+			},
+		},
+	}
+	for _, tc := range modelCases {
+		cfg, codes, err := BuildPlatformConfigPatchDetailed(base, tc.id, "", "", "", tc.selected)
+		if err != nil {
+			t.Fatalf("%s detailed patch failed: %v", tc.id, err)
+		}
+		if !slices.Equal(codes, tc.wantCodes) {
+			t.Fatalf("%s role codes mismatch: got %v want %v", tc.id, codes, tc.wantCodes)
+		}
+		tc.checkField(t, cfg)
+		if _, roles, err := BuildPlatformConfigPatchWithModel(base, tc.id, "", "", "", tc.selected); err != nil || len(roles) == 0 {
+			t.Fatalf("%s BuildPlatformConfigPatchWithModel failed: roles=%v err=%v", tc.id, roles, err)
+		}
+	}
+
+	// Structured prefix advisory codes.
+	prefixCases := []struct {
+		key      string
+		wantPlat PlatformID
+		wantCode PrefixAdvisoryCode
+	}{
+		{"", "", PrefixAdvisoryNone},
+		{"sk-sp-secret", PlatformBailian, PrefixAdvisoryBailianCodingPlan},
+		{"AIzaSecret", PlatformGemini, PrefixAdvisoryGemini},
+		{"sk-or-v1-secret", PlatformOpenRouter, PrefixAdvisoryOpenRouter},
+		{"sk-proj-secret", PlatformOpenAI, PrefixAdvisoryOpenAIProj},
+		{"sk-ant-secret", "", PrefixAdvisoryAnthropic},
+		{"gsk_secret", "", PrefixAdvisoryGroq},
+		{"sk-secret", "", PrefixAdvisorySharedSK},
+		{"other-key", "", PrefixAdvisoryNone},
+	}
+	for _, tc := range prefixCases {
+		gotPlat, gotCode := HintPlatformForKeyPrefixCode(tc.key)
+		if gotPlat != tc.wantPlat || gotCode != tc.wantCode {
+			t.Errorf("HintPlatformForKeyPrefixCode(%q) = (%q,%q), want (%q,%q)", tc.key, gotPlat, gotCode, tc.wantPlat, tc.wantCode)
+		}
+	}
+
+	// Catalog coverage for OpenRouter, BigModel, ModelScope, and Vercel AI Gateway.
+	hasModel := func(list []string, target string) bool {
+		return slices.Contains(list, target)
+	}
+	var gModels, dModels, pModels, cModels []string
+	for _, g := range GroundingCloudPresets() {
+		gModels = append(gModels, g.Model)
+	}
+	for _, d := range DecisionPresets() {
+		dModels = append(dModels, d.Model)
+	}
+	for _, p := range PlannerCloudPresets() {
+		pModels = append(pModels, p.Model)
+	}
+	for _, c := range CustomPrimaryPresets() {
+		cModels = append(cModels, c.Model)
+	}
+	for _, req := range []string{"openrouter/free", "GLM-5V-Turbo", "GLM-4.6V", "Qwen/Qwen3-VL-8B-Instruct", "gpt-6.2-sol"} {
+		if !hasModel(gModels, req) {
+			t.Errorf("GroundingCloudPresets missing %q", req)
+		}
+		if !hasModel(pModels, req) {
+			t.Errorf("PlannerCloudPresets missing %q", req)
+		}
+		if !hasModel(cModels, req) {
+			t.Errorf("CustomPrimaryPresets missing %q", req)
+		}
+	}
+	if !hasModel(pModels, "GLM-5.4") {
+		t.Error("PlannerCloudPresets missing GLM-5.4")
+	}
+	for _, req := range []string{"openrouter/free", "GLM-4.6V", "Qwen/Qwen3-VL-8B-Instruct", "gpt-6.2-sol"} {
+		if !hasModel(dModels, req) {
+			t.Errorf("DecisionPresets missing %q", req)
+		}
+	}
+
+	// All 12 CLI bridges have non-empty CLIBridgeModelPresets.
+	allBridges := []CLIBridgeKind{
+		CLIBridgeCodex, CLIBridgeOpenCode, CLIBridgeClaude, CLIBridgePi,
+		CLIBridgeAgy, CLIBridgeKimi, CLIBridgeCursor, CLIBridgeCopilot,
+		CLIBridgeGemini, CLIBridgeQoder, CLIBridgeCodeBuddy, CLIBridgeQwenCode,
+	}
+	for _, b := range allBridges {
+		ps := CLIBridgeModelPresets(b)
+		if len(ps) == 0 {
+			t.Errorf("CLIBridgeModelPresets(%q) must be non-empty", b)
+		}
+		ps[0] = "tampered"
+		if CLIBridgeModelPresets(b)[0] == "tampered" {
+			t.Errorf("CLIBridgeModelPresets(%q) leaked mutable slice", b)
+		}
+	}
+	if len(CLIBridgeModelPresets(CLIBridgeNone)) != 0 || len(CLIBridgeModelPresets("unknown")) != 0 {
+		t.Fatal("CLIBridgeModelPresets should return empty for none/unknown")
+	}
+}
+
+func TestV071CLIToCloudClearsBridgeAndHonestGroundingRole(t *testing.T) {
+	base := DefaultConfig()
+	base.Planner.CLIBridge = CLIBridgeClaude
+	base.Planner.CLIBridgeModel = "claude-sonnet-4-5"
+	base.Planner.CLIBridgeTier2OptIn = true
+
+	for _, spec := range PlatformCatalog() {
+		cfg, codes, err := BuildPlatformConfigPatchDetailed(base, spec.ID, "", "", "", "vendor/custom-model-id")
+		if err != nil {
+			t.Fatalf("%s patch with custom model failed: %v", spec.ID, err)
+		}
+		if cfg.Planner.CLIBridge != CLIBridgeNone || cfg.Planner.CLIBridgeModel != "" || cfg.Planner.CLIBridgeTier2OptIn {
+			t.Fatalf("%s failed to clear stale CLI bridge: bridge=%q model=%q tier2=%v", spec.ID, cfg.Planner.CLIBridge, cfg.Planner.CLIBridgeModel, cfg.Planner.CLIBridgeTier2OptIn)
+		}
+		hasGroundingRole := slices.Contains(codes, RoleCodeVisionGrounding)
+		if hasGroundingRole != cfg.Grounding.Enabled {
+			t.Fatalf("%s role mismatch: RoleCodeVisionGrounding=%v but Grounding.Enabled=%v (codes=%v)", spec.ID, hasGroundingRole, cfg.Grounding.Enabled, codes)
+		}
 	}
 }
 

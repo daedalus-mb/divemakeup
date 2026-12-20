@@ -228,6 +228,87 @@ type GroundingCloudPreset struct {
 func GroundingCloudPresets() []GroundingCloudPreset {
 	return []GroundingCloudPreset{
 		{ID: "siliconflow_qwen3vl", Label: "SiliconFlow Qwen3-VL", BaseURL: "https://api.siliconflow.cn/v1", Model: "Qwen/Qwen3-VL-8B-Instruct", FreeTier: true},
+		{ID: "openrouter_free", Label: "OpenRouter Free", BaseURL: "https://openrouter.ai/api/v1", Model: "openrouter/free", FreeTier: true},
+		{ID: "openrouter_gemini35", Label: "OpenRouter Gemini 3.5 Flash", BaseURL: "https://openrouter.ai/api/v1", Model: "google/gemini-3.5-flash"},
+		{ID: "bigmodel_glm5v_turbo", Label: "Zhipu GLM-5V-Turbo", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "GLM-5V-Turbo"},
+		{ID: "bigmodel_glm46v", Label: "Zhipu GLM-4.6V", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "GLM-4.6V"},
+		{ID: "modelscope_qwen3vl", Label: "ModelScope Qwen3-VL", BaseURL: "https://api-inference.modelscope.cn/v1", Model: "Qwen/Qwen3-VL-8B-Instruct", FreeTier: true},
+		{ID: "vercel_gpt62", Label: "Vercel AI Gateway gpt-6.2-sol", BaseURL: "https://ai-gateway.vercel.sh/v1", Model: "gpt-6.2-sol"},
+	}
+}
+
+// CloudModelPreset describes a verified OpenAI/Anthropic-compatible cloud HTTP preset.
+type CloudModelPreset struct {
+	ID       string
+	Label    string
+	BaseURL  string
+	Model    string
+	Protocol CustomProtocol
+	FreeTier bool
+}
+
+// PlannerCloudPresets returns curated L3 Planner HTTP model presets.
+func PlannerCloudPresets() []CloudModelPreset {
+	return []CloudModelPreset{
+		{ID: "deepseek_flash", Label: "DeepSeek Flash", BaseURL: "https://api.deepseek.com/v1", Model: "deepseek-flash", Protocol: CustomProtocolOpenAI},
+		{ID: "deepseek_v4_pro", Label: "DeepSeek V4 Pro", BaseURL: "https://api.deepseek.com/v1", Model: "deepseek-v4-pro", Protocol: CustomProtocolOpenAI},
+		{ID: "openrouter_free", Label: "OpenRouter Free", BaseURL: "https://openrouter.ai/api/v1", Model: "openrouter/free", Protocol: CustomProtocolOpenAI, FreeTier: true},
+		{ID: "openrouter_sonnet", Label: "OpenRouter Claude Sonnet 5.5", BaseURL: "https://openrouter.ai/api/v1", Model: "anthropic/claude-sonnet-5-5", Protocol: CustomProtocolOpenAI},
+		{ID: "openrouter_gpt62", Label: "OpenRouter gpt-6.2-sol", BaseURL: "https://openrouter.ai/api/v1", Model: "openai/gpt-6.2-sol", Protocol: CustomProtocolOpenAI},
+		{ID: "bigmodel_glm54", Label: "Zhipu GLM-5.4", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "GLM-5.4", Protocol: CustomProtocolOpenAI},
+		{ID: "bigmodel_glm5v_turbo", Label: "Zhipu GLM-5V-Turbo", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "GLM-5V-Turbo", Protocol: CustomProtocolOpenAI},
+		{ID: "bigmodel_glm46v", Label: "Zhipu GLM-4.6V", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "GLM-4.6V", Protocol: CustomProtocolOpenAI},
+		{ID: "modelscope_qwen3vl", Label: "ModelScope Qwen3-VL", BaseURL: "https://api-inference.modelscope.cn/v1", Model: "Qwen/Qwen3-VL-8B-Instruct", Protocol: CustomProtocolOpenAI, FreeTier: true},
+		{ID: "siliconflow_qwen3vl", Label: "SiliconFlow Qwen3-VL", BaseURL: "https://api.siliconflow.cn/v1", Model: "Qwen/Qwen3-VL-8B-Instruct", Protocol: CustomProtocolOpenAI, FreeTier: true},
+		{ID: "vercel_gpt62", Label: "Vercel AI Gateway gpt-6.2-sol", BaseURL: "https://ai-gateway.vercel.sh/v1", Model: "gpt-6.2-sol", Protocol: CustomProtocolOpenAI},
+	}
+}
+
+// CustomPrimaryPresets returns curated cloud primary HTTP vision/chat presets.
+func CustomPrimaryPresets() []CloudModelPreset {
+	return []CloudModelPreset{
+		{ID: "openrouter_free", Label: "OpenRouter Free", BaseURL: "https://openrouter.ai/api/v1", Model: "openrouter/free", Protocol: CustomProtocolOpenAI, FreeTier: true},
+		{ID: "openrouter_gemini35", Label: "OpenRouter Gemini 3.5 Flash", BaseURL: "https://openrouter.ai/api/v1", Model: "google/gemini-3.5-flash", Protocol: CustomProtocolOpenAI},
+		{ID: "bigmodel_glm5v_turbo", Label: "Zhipu GLM-5V-Turbo", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "GLM-5V-Turbo", Protocol: CustomProtocolOpenAI},
+		{ID: "bigmodel_glm46v", Label: "Zhipu GLM-4.6V", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "GLM-4.6V", Protocol: CustomProtocolOpenAI},
+		{ID: "modelscope_qwen3vl", Label: "ModelScope Qwen3-VL", BaseURL: "https://api-inference.modelscope.cn/v1", Model: "Qwen/Qwen3-VL-8B-Instruct", Protocol: CustomProtocolOpenAI, FreeTier: true},
+		{ID: "siliconflow_qwen3vl", Label: "SiliconFlow Qwen3-VL", BaseURL: "https://api.siliconflow.cn/v1", Model: "Qwen/Qwen3-VL-8B-Instruct", Protocol: CustomProtocolOpenAI, FreeTier: true},
+		{ID: "deepseek_flash", Label: "DeepSeek Flash", BaseURL: "https://api.deepseek.com/v1", Model: "deepseek-flash", Protocol: CustomProtocolOpenAI},
+		{ID: "vercel_gpt62", Label: "Vercel AI Gateway gpt-6.2-sol", BaseURL: "https://ai-gateway.vercel.sh/v1", Model: "gpt-6.2-sol", Protocol: CustomProtocolOpenAI},
+	}
+}
+
+// CLIBridgeModelPresets returns common quick-pick model IDs for each supported CLI bridge.
+// Leaving Planner.CLIBridgeModel empty always defers to the CLI's own default model, and
+// users may enter any valid custom model ID manually.
+func CLIBridgeModelPresets(bridge CLIBridgeKind) []string {
+	switch CLIBridgeKind(strings.ToLower(strings.TrimSpace(string(bridge)))) {
+	case CLIBridgeCodex:
+		return []string{"gpt-5-codex", "gpt-5.3-codex", "gpt-5"}
+	case CLIBridgeOpenCode:
+		return []string{"anthropic/claude-sonnet-4-5", "openai/gpt-5", "google/gemini-2.5-pro"}
+	case CLIBridgeClaude:
+		return []string{"sonnet", "opus", "haiku"}
+	case CLIBridgePi:
+		return []string{"anthropic/claude-sonnet-4-5", "openai/gpt-5", "deepseek/deepseek-flash"}
+	case CLIBridgeAgy:
+		return []string{"gemini-2.5-pro", "gemini-2.5-flash", "claude-sonnet-4-5"}
+	case CLIBridgeKimi:
+		return []string{"kimi-k2-thinking", "kimi-k2-turbo-preview"}
+	case CLIBridgeCursor:
+		return []string{"auto", "sonnet-4.5", "gpt-5"}
+	case CLIBridgeCopilot:
+		return []string{"claude-sonnet-4.5", "gpt-5", "gemini-2.5-pro"}
+	case CLIBridgeGemini:
+		return []string{"gemini-2.5-pro", "gemini-2.5-flash"}
+	case CLIBridgeQoder:
+		return []string{"auto", "efficient", "performance"}
+	case CLIBridgeCodeBuddy:
+		return []string{"deepseek-v3", "claude-sonnet-4.5"}
+	case CLIBridgeQwenCode:
+		return []string{"qwen3-coder-plus", "qwen3-coder-flash"}
+	default:
+		return nil
 	}
 }
 
@@ -299,6 +380,9 @@ var decisionPresets2026 = []DecisionPresetEntry{
 	{ID: "groq_llama", Label: "Groq Llama 3.3 70B", Backend: DecisionBackendStructured, BaseURL: "https://api.groq.com/openai/v1", Model: "llama-3.3-70b-versatile", FreeTier: true},
 	{ID: "siliconflow_qwen3vl", Label: "SiliconFlow Qwen3-VL", Backend: DecisionBackendStructured, BaseURL: "https://api.siliconflow.cn/v1", Model: "Qwen/Qwen3-VL-8B-Instruct", FreeTier: true},
 	{ID: "openrouter_free", Label: "OpenRouter Free Router", Backend: DecisionBackendStructured, BaseURL: "https://openrouter.ai/api/v1", Model: "openrouter/free", FreeTier: true},
+	{ID: "bigmodel_glm46v", Label: "Zhipu GLM-4.6V", Backend: DecisionBackendStructured, BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "GLM-4.6V"},
+	{ID: "modelscope_qwen3vl", Label: "ModelScope Qwen3-VL", Backend: DecisionBackendStructured, BaseURL: "https://api-inference.modelscope.cn/v1", Model: "Qwen/Qwen3-VL-8B-Instruct", FreeTier: true},
+	{ID: "vercel_gpt62", Label: "Vercel AI Gateway gpt-6.2-sol", Backend: DecisionBackendStructured, BaseURL: "https://ai-gateway.vercel.sh/v1", Model: "gpt-6.2-sol"},
 	{ID: "local_embedded", Label: "Local Built-in", Backend: DecisionBackendStructured, BaseURL: "http://127.0.0.1:18492/v1", Model: DefaultOllamaVisionModel, Local: true},
 	{ID: "local_ollama", Label: "Ollama", Backend: DecisionBackendStructured, BaseURL: "http://127.0.0.1:11434/v1", Model: DefaultOllamaVisionModel, Local: true},
 	{ID: "local_lmstudio", Label: "LM Studio", Backend: DecisionBackendStructured, BaseURL: "http://127.0.0.1:1234/v1", Model: DefaultOllamaVisionModel, Local: true},

@@ -6,8 +6,8 @@ package ui
 
 var skillsI18nDict = map[string]locale8{
 	"page_title": {
-		zh: "桌面技能（Desktop Skills）",
-		tw: "桌面技能（Desktop Skills）",
+		zh: "桌面技能",
+		tw: "桌面技能",
 		en: "Desktop Skills",
 		ja: "デスクトップスキル",
 		de: "Desktop-Skills",
@@ -388,12 +388,12 @@ var skillsI18nDict = map[string]locale8{
 		fr: "Impossible de capturer l'écran (vérifiez l'autorisation d'enregistrement).",
 	},
 	"draft_name_label": {
-		zh: "技能标识名（slug）", tw: "技能識別名（slug）", en: "Skill slug", ja: "スキル識別子 (slug)",
-		de: "Skill-Slug", ko: "스킬 식별자 (slug)", es: "Identificador (slug)", fr: "Identifiant (slug)",
+		zh: "技能标识名", tw: "技能識別名", en: "Skill slug", ja: "スキル識別子",
+		de: "Skill-Slug", ko: "스킬 식별자", es: "Identificador", fr: "Identifiant",
 	},
 	"draft_desc_label": {
 		zh: "描述", tw: "描述", en: "Description", ja: "説明",
-		de: "Beschreibung", ko: "설명", es: "Descripción", fr: "Description",
+		de: "Beschreibung", ko: "설명", es: "Descripción", fr: "Description de la compétence",
 	},
 	"draft_steps_label": {
 		zh: "保留的步骤（修改后需重新勾选确认）",

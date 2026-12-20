@@ -106,6 +106,9 @@ type ApprovalChallengePayload struct {
 	TargetWindowID       string            `json:"target_window_id"`
 	TargetAppID          string            `json:"target_app_id"`
 	TargetTitle          string            `json:"target_title"`
+	TargetX              float64           `json:"target_x,omitempty"`
+	TargetY              float64           `json:"target_y,omitempty"`
+	HasTarget            bool              `json:"has_target,omitempty"`
 	PolicyRevision       uint64            `json:"policy_revision"`
 	EffectiveRisk        domain.ActionRisk `json:"effective_risk"`
 	NeedsHand            bool              `json:"needs_hand,omitempty"`
@@ -123,6 +126,14 @@ type ApprovalDecisionPayload struct {
 	Epoch           uint64 `json:"epoch"`
 	Approved        bool   `json:"approved"`
 	SubmittedAtUnix int64  `json:"submitted_at_unix_ms"`
+}
+
+// ApprovalWindowBoundsPayload is signed ONLY by RoleApproval to report the dialog's outer
+// window bounds in screen DIPs so the broker's takeover watcher excludes only the real dialog rect.
+type ApprovalWindowBoundsPayload struct {
+	ChallengeID string      `json:"challenge_id"`
+	Epoch       uint64      `json:"epoch"`
+	Bounds      domain.Rect `json:"bounds"` // outer window bounds in screen DIPs
 }
 
 // CancelActionRequest requests principal-bound cancellation of the caller's in-flight action (Codex P0-3).

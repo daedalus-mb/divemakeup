@@ -1,6 +1,52 @@
 package control
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
+
+// Supplemental 8-language informational IssueCode constants emitted when PTT is invoked
+// in text-only modes (kept outside the 17 canonical M1 IssueCodes in AllIssueCodes).
+const (
+	IssueOfflineSandboxTextOnly IssueCode = "offline_sandbox_text_only"
+	IssueCustomHTTPTextOnly     IssueCode = "custom_http_text_only"
+)
+
+// NewLocalizedIssue constructs a structured Issue for supplemental 8-language codes
+// (or delegates to NewIssue for canonical IssueCodes).
+func NewLocalizedIssue(code IssueCode, occurredAt time.Time) Issue {
+	if occurredAt.IsZero() {
+		occurredAt = time.Now()
+	}
+	switch code {
+	case IssueOfflineSandboxTextOnly:
+		return Issue{
+			Code:       IssueOfflineSandboxTextOnly,
+			Severity:   IssueSeverityInfo,
+			TitleZH:    "离线沙盒仅支持文字练习",
+			TitleEN:    "Offline sandbox uses text prompts only",
+			SummaryZH:  "当前处于零权限离线练习模式，请使用「输入」发送练习问题，或先在设置配置提供方后点击「开始教学」使用语音。",
+			SummaryEN:  "You are in the zero-permission offline sandbox. Use Type to test prompts, or configure a provider and click Start Live for voice.",
+			Actions:    []IssueAction{makeAction(ActionOpenSettings, true), makeAction(ActionDismiss, false)},
+			OccurredAt: occurredAt.UTC(),
+		}
+	case IssueCustomHTTPTextOnly:
+		return Issue{
+			Code:       IssueCustomHTTPTextOnly,
+			Severity:   IssueSeverityInfo,
+			TitleZH:    "自定义 HTTP 模型仅支持文字与截图输入",
+			TitleEN:    "Custom HTTP models use text + screenshot input only",
+			SummaryZH:  "当前自定义模型不支持原始语音流，请点击「输入」发送文字问题，或在设置中切换通义千问 / Gemini Live / OpenAI Realtime 以启用语音。",
+			SummaryEN:  "Custom OpenAI/Anthropic HTTP endpoints do not accept raw PCM audio. Click Type to send text questions, or switch to Qwen / Gemini Live / OpenAI Realtime for voice.",
+			Actions:    []IssueAction{makeAction(ActionSwitchProvider, true), makeAction(ActionDismiss, false)},
+			OccurredAt: occurredAt.UTC(),
+		}
+	default:
+		iss := NewIssue(code)
+		iss.OccurredAt = occurredAt
+		return iss
+	}
+}
 
 type localizedIssueCopy struct {
 	Title   string
@@ -135,6 +181,8 @@ var localizedIssueTexts = map[string]map[IssueCode]localizedIssueCopy{
 		IssueHotkeyUnavailable:             {"全域快速鍵已被佔用", "系統快速鍵可能與其他軟體衝突，您仍可透過懸浮條或系統匣操作。"},
 		IssueTogglePTTTimeout:              {"語音錄音達時長上限，已中止", "為避免誤錄，語音已中止且未送出至模型。"},
 		IssueReauthorizationRequired:       {"敏感設定已變更，舊工作階段已結束", "由於模型、螢幕或隱私設定變更，請確認後重新開始。"},
+		IssueOfflineSandboxTextOnly:        {"離線沙盒僅支援文字練習", "目前處於零權限離線練習模式，請使用「輸入」傳送練習問題，或先在設定配置提供方後點擊「開始教學」使用語音。"},
+		IssueCustomHTTPTextOnly:            {"自訂 HTTP 模型僅支援文字與截圖輸入", "目前自訂模型不支援原始語音串流，請點擊「輸入」傳送文字問題，或在設定中切換即時語音提供方。"},
 	},
 	"ja": {
 		IssueScreenPermissionRequired:      {"画面収録の権限が必要です", "読み取り専用チューターは画面観察のみを行い、マウスやキーボードを操作しません。"},
@@ -154,6 +202,8 @@ var localizedIssueTexts = map[string]map[IssueCode]localizedIssueCopy{
 		IssueHotkeyUnavailable:             {"グローバルショートカットが競合しています", "LiveBar またはメニューバーから引き続き操作できます。"},
 		IssueTogglePTTTimeout:              {"音声録音が上限時間に達し中止しました", "誤送信防止のためモデルへは送信されていません。"},
 		IssueReauthorizationRequired:       {"設定変更により旧セッションを終了しました", "新しい設定でセッションを再開してください。"},
+		IssueOfflineSandboxTextOnly:        {"オフラインサンドボックスはテキスト入力のみ対応", "ゼロ権限の練習モードです。「質問」からテキストを入力するか、設定でモデルを構成して音声をご利用ください。"},
+		IssueCustomHTTPTextOnly:            {"カスタム HTTP モデルはテキストと画面のみ対応", "このエンドポイントは生の音声ストリームに未対応です。「質問」からテキストを送信するか、リアルタイム音声モデルに切り替えてください。"},
 	},
 	"de": {
 		IssueScreenPermissionRequired:      {"Bildschirmaufnahme erforderlich", "Der Nur-Lese-Tutor beobachtet nur freigegebene Bildschirme und steuert weder Maus noch Tastatur."},
@@ -173,6 +223,8 @@ var localizedIssueTexts = map[string]map[IssueCode]localizedIssueCopy{
 		IssueHotkeyUnavailable:             {"Kurzbefehl bereits belegt", "LiveBar und Menüleiste bleiben vollständig nutzbar."},
 		IssueTogglePTTTimeout:              {"Sprachaufnahme am Zeitlimit abgebrochen", "Kein kostenpflichtiger Auftrag wurde gesendet."},
 		IssueReauthorizationRequired:       {"Einstellungen geändert — Sitzung beendet", "Starten Sie eine neue Sitzung mit den aktualisierten Einstellungen."},
+		IssueOfflineSandboxTextOnly:        {"Offline-Sandbox unterstützt nur Texteingabe", "Sie befinden sich im schreibgeschützten Übungsmodus. Nutzen Sie Textfragen oder richten Sie einen Anbieter für Sprache ein."},
+		IssueCustomHTTPTextOnly:            {"Eigene HTTP-Modelle nutzen nur Text + Screenshot", "Dieser Endpunkt akzeptiert kein rohes Audiosignal. Senden Sie Textfragen oder wechseln Sie zu einem Echtzeit-Sprachanbieter."},
 	},
 	"ko": {
 		IssueScreenPermissionRequired:      {"화면 기록 권한이 필요합니다", "읽기 전용 튜터 모드는 화면 관찰만 수행하며 마우스나 키보드를 제어하지 않습니다."},
@@ -192,6 +244,8 @@ var localizedIssueTexts = map[string]map[IssueCode]localizedIssueCopy{
 		IssueHotkeyUnavailable:             {"전역 단축키가 이미 사용 중입니다", "LiveBar 버튼과 트레이 메뉴는 정상적으로 사용할 수 있습니다."},
 		IssueTogglePTTTimeout:              {"음성 녹음 시간 제한 초과로 취소됨", "오전송 방지를 위해 모델로 전송되지 않았습니다."},
 		IssueReauthorizationRequired:       {"보안 설정 변경으로 이전 세션 종료", "새 설정 확인 후 세션을 다시 시작해 주세요."},
+		IssueOfflineSandboxTextOnly:        {"오프라인 샌드박스는 텍스트 연습만 지원합니다", "권한 없는 연습 모드입니다. 텍스트 질문을 입력하거나 설정에서 제공자를 구성한 뒤 음성을 사용하세요."},
+		IssueCustomHTTPTextOnly:            {"사용자 지정 HTTP 모델은 텍스트·스크린샷만 지원", "이 엔드포인트는 실시간 오디오 스트림을 받지 않습니다. 텍스트 질문을 보내거나 실시간 음성 모델로 전환하세요."},
 	},
 	"es": {
 		IssueScreenPermissionRequired:      {"Se requiere permiso de Grabación de Pantalla", "El modo Tutor solo observa la pantalla autorizada y nunca controla el ratón ni el teclado."},
@@ -211,6 +265,8 @@ var localizedIssueTexts = map[string]map[IssueCode]localizedIssueCopy{
 		IssueHotkeyUnavailable:             {"Atajo global en uso", "Los botones de la barra flotante y la bandeja siguen disponibles."},
 		IssueTogglePTTTimeout:              {"Grabación de voz cancelada por límite de tiempo", "No se envió ninguna solicitud al modelo."},
 		IssueReauthorizationRequired:       {"Ajustes sensibles cambiados — Sesión cerrada", "Inicia una nueva sesión para aplicar la configuración."},
+		IssueOfflineSandboxTextOnly:        {"El sandbox sin conexión solo admite texto", "Estás en el modo de práctica sin permisos. Usa texto para probar preguntas o configura un proveedor para voz."},
+		IssueCustomHTTPTextOnly:            {"Los modelos HTTP personalizados solo admiten texto y captura", "Este endpoint no acepta audio PCM en bruto. Envía preguntas de texto o cambia a un proveedor de voz en tiempo real."},
 	},
 	"fr": {
 		IssueScreenPermissionRequired:      {"Accès Enregistrement d'écran requis", "Le mode Tuteur observe uniquement l'écran autorisé sans jamais contrôler la souris ou le clavier."},
@@ -230,5 +286,7 @@ var localizedIssueTexts = map[string]map[IssueCode]localizedIssueCopy{
 		IssueHotkeyUnavailable:             {"Raccourci global déjà utilisé", "La barre flottante et la barre des menus restent pleinement accessibles."},
 		IssueTogglePTTTimeout:              {"Enregistrement vocal annulé (durée max)", "Aucune requête n'a été envoyée au modèle."},
 		IssueReauthorizationRequired:       {"Réglages sensibles modifiés — Session arrêtée", "Démarrez une nouvelle session pour appliquer les changements."},
+		IssueOfflineSandboxTextOnly:        {"Le sandbox hors ligne accepte uniquement le texte", "Vous êtes en mode d'entraînement sans autorisation. Utilisez le texte ou configurez un fournisseur pour la voix."},
+		IssueCustomHTTPTextOnly:            {"Les modèles HTTP personnalisés n'acceptent que texte et capture", "Ce point de terminaison n'accepte pas l'audio brut. Posez votre question par écrit ou passez à un fournisseur vocal en temps réel."},
 	},
 }

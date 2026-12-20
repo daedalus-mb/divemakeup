@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -480,6 +481,81 @@ func TestSnapAnchorToWorkAreaStandardRotatedNegativeAndNaN(t *testing.T) {
 	}
 }
 
+func TestSnapLiveBarAnchorWithInset(t *testing.T) {
+	landscape := domain.Rect{X: 0, Y: 25, Width: 1440, Height: 875}
+
+	// 1. 8px breathing inset on all 4 snapped edges (<= 24 DIPs).
+	x, y, edge := SnapLiveBarAnchorWithInset(500, 40, 260, 44, landscape, liveBarSnapEdgeInsetPx)
+	if edge != "top" || x != 500 || y != 33 {
+		t.Fatalf("expected top snap with 8px inset (500,33,top), got (%v,%v,%q)", x, y, edge)
+	}
+	// Idempotent re-snap of persisted inset position.
+	x2, y2, edge2 := SnapLiveBarAnchorWithInset(x, y, 260, 44, landscape, liveBarSnapEdgeInsetPx)
+	if edge2 != "top" || x2 != x || y2 != y {
+		t.Fatalf("expected idempotent top snap (500,33,top), got (%v,%v,%q)", x2, y2, edge2)
+	}
+	_, y, edge = SnapLiveBarAnchorWithInset(500, 845, 260, 44, landscape, liveBarSnapEdgeInsetPx)
+	if edge != "bottom" || y != 848 {
+		t.Fatalf("expected bottom snap with 8px inset y=848, got (%v,%q)", y, edge)
+	}
+	x, y, edge = SnapLiveBarAnchorWithInset(12, 400, 260, 44, landscape, liveBarSnapEdgeInsetPx)
+	if edge != "left" || x != 8 || y != 400 {
+		t.Fatalf("expected left snap with 8px inset (8,400,left), got (%v,%v,%q)", x, y, edge)
+	}
+	x, _, edge = SnapLiveBarAnchorWithInset(1170, 400, 260, 44, landscape, liveBarSnapEdgeInsetPx)
+	if edge != "right" || x != 1172 {
+		t.Fatalf("expected right snap with 8px inset x=1172, got (%v,%q)", x, edge)
+	}
+
+	// 2. Screen interior (> 24 DIPs from all 4 edges) floats freely with edge == "".
+	x, y, edge = SnapLiveBarAnchorWithInset(500, 400, 260, 44, landscape, liveBarSnapEdgeInsetPx)
+	if edge != "" || x != 500 || y != 400 {
+		t.Fatalf("expected center free-float (500,400,\"\"), got (%v,%v,%q)", x, y, edge)
+	}
+
+	// 3. Negative inset degrades to 0.
+	_, y, edge = SnapLiveBarAnchorWithInset(500, 30, 260, 44, landscape, -12)
+	if edge != "top" || y != 25 {
+		t.Fatalf("expected negative inset to degrade to 0 (y=25), got (%v,%q)", y, edge)
+	}
+
+	// 4. Tiny workArea degrades inset to 0 independently per axis when win + 2*inset > workArea.
+	tiny := domain.Rect{X: 0, Y: 0, Width: 270, Height: 52}
+	tx, ty, tEdge := SnapLiveBarAnchorWithInset(2, 2, 260, 44, tiny, liveBarSnapEdgeInsetPx)
+	if tx != 2 || ty != 0 || tEdge != "top" {
+		t.Fatalf("expected tiny workArea top inset=0 (2,0,top), got (%v,%v,%q)", tx, ty, tEdge)
+	}
+	// Tiny workArea clamped at right edge (x=20 -> maxX=10, distRight=0 < distTop=4 -> "right", insetX=0).
+	tx, ty, tEdge = SnapLiveBarAnchorWithInset(20, 4, 260, 44, tiny, liveBarSnapEdgeInsetPx)
+	if tx != 10 || ty != 4 || tEdge != "right" {
+		t.Fatalf("expected tiny workArea clamped right edge with inset=0 (10,4,right), got (%v,%v,%q)", tx, ty, tEdge)
+	}
+	// Axis-independent degradation: width fits 260+16=276<=300, height does NOT fit 44+16=60>52.
+	wideShort := domain.Rect{X: 0, Y: 0, Width: 300, Height: 52}
+	wx, wy, wEdge := SnapLiveBarAnchorWithInset(0, 4, 260, 44, wideShort, liveBarSnapEdgeInsetPx)
+	if wEdge != "left" || wx != 8 || wy != 4 {
+		t.Fatalf("expected wideShort left inset=8 (8,4,left), got (%v,%v,%q)", wx, wy, wEdge)
+	}
+	_, wy, wEdge = SnapLiveBarAnchorWithInset(20, 0, 260, 44, wideShort, liveBarSnapEdgeInsetPx)
+	if wEdge != "top" || wy != 0 {
+		t.Fatalf("expected wideShort top inset=0 (y=0,top), got (%v,%q)", wy, wEdge)
+	}
+
+	// 5. Negative multi-monitor coordinates.
+	portraitNeg := domain.Rect{X: -1080, Y: -200, Width: 1080, Height: 1920}
+	px, py, pEdge := SnapLiveBarAnchorWithInset(-1500, 2000, 260, 44, portraitNeg, liveBarSnapEdgeInsetPx)
+	if px != -1080 || py != 1668 || pEdge != "bottom" {
+		t.Fatalf("expected negative portrait bottom snap with 8px inset (-1080,1668,bottom), got (%v,%v,%q)", px, py, pEdge)
+	}
+
+	// 6. NaN/Inf falls back to top-center + effective inset.
+	nx, ny, nEdge := SnapLiveBarAnchorWithInset(math.NaN(), math.Inf(1), 260, 44, portraitNeg, liveBarSnapEdgeInsetPx)
+	wantNX := -1080.0 + (1080.0-260.0)/2
+	if nx != wantNX || ny != -192 || nEdge != "top" {
+		t.Fatalf("expected NaN/Inf fallback top-center+inset (%v,-192,top), got (%v,%v,%q)", wantNX, nx, ny, nEdge)
+	}
+}
+
 func TestTwoStageEscController(t *testing.T) {
 	now := time.Now()
 	ctrl := NewTwoStageEscController(func() time.Time { return now })
@@ -868,4 +944,36 @@ func TestSaveConfigPatchCommitFromLatestAndResumePausedSession(t *testing.T) {
 			t.Fatalf("SubmitTextTurn after ResumePausedSession failed: %v", err)
 		}
 	})
+}
+
+func TestLiveBarPathsUseSnapLiveBarAnchorWithInset(t *testing.T) {
+	data, err := os.ReadFile("app.go")
+	if err != nil {
+		t.Fatalf("read app.go: %v", err)
+	}
+	src := string(data)
+	// All LiveBar repositioning & persistence closures must use SnapLiveBarAnchorWithInset(..., liveBarSnapEdgeInsetPx),
+	// never bare SnapAnchorToWorkArea (which drops the 8px breathing inset).
+	for _, fn := range []struct {
+		name  string
+		start string
+		end   string
+	}{
+		{"reclampLiveBarAndIsland", "reclampLiveBarAndIsland := func()", "a.onLiveBarDockChangeFunc.Store"},
+		{"onLiveBarDockChangeFunc", "a.onLiveBarDockChangeFunc.Store", "startLiveBarGlide := func"},
+		{"closeIslandSheetWithMode", "closeIslandSheetWithMode := func(hideBar bool)", "closeIslandSheet := func()"},
+	} {
+		i := strings.Index(src, fn.start)
+		j := strings.Index(src, fn.end)
+		if i < 0 || j <= i {
+			t.Fatalf("could not locate %s block in app.go", fn.name)
+		}
+		block := src[i:j]
+		if strings.Contains(block, "SnapAnchorToWorkArea(") {
+			t.Fatalf("%s must not call SnapAnchorToWorkArea; use SnapLiveBarAnchorWithInset with liveBarSnapEdgeInsetPx", fn.name)
+		}
+		if !strings.Contains(block, "SnapLiveBarAnchorWithInset(") || !strings.Contains(block, "liveBarSnapEdgeInsetPx") {
+			t.Fatalf("%s must call SnapLiveBarAnchorWithInset(..., liveBarSnapEdgeInsetPx)", fn.name)
+		}
+	}
 }

@@ -87,6 +87,9 @@ func (b *PiRPCBridge) Turn(ctx context.Context, modelID, prompt string) (string,
 	if err != nil {
 		return "", err
 	}
+	if strings.TrimSpace(modelID) != "" && !caps.HasModel {
+		return "", fmt.Errorf("%w: pi", ErrCLIModelUnsupported)
+	}
 	workdir, cleanup, err := PrepareReadOnlyWorkdir()
 	if err != nil {
 		return "", err

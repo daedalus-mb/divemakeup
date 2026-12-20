@@ -41,30 +41,31 @@ var (
 )
 
 const (
-	MsgActionProposal    = "action.proposal"
-	MsgCancelAction      = "action.cancel"
-	MsgApprovalDecision  = "approval.decision"
-	MsgApprovalChallenge = "approval.challenge"
-	MsgApprovalSubscribe = "approval.subscribe"
-	MsgLeaseAcquire      = "lease.acquire"
-	MsgLeaseRelease      = "lease.release"
-	MsgEmergencyStop     = "emergency.stop"
-	MsgBrokerStatus      = "broker.status"
-	MsgBrokerShutdown    = "broker.shutdown"
-	MsgProvisionPeer     = "peer.provision"
-	MsgTaskList          = "task.list"
-	MsgTaskSteps         = "task.steps"
-	MsgTaskCreate        = "task.create"
-	MsgTaskClaim         = "task.claim"
-	MsgTaskUpdateStatus  = "task.update_status"
-	MsgStepRecordPending = "step.record_pending"
-	MsgStepFinalize      = "step.finalize"
-	MsgVFSRead           = "vfs.read"
-	MsgVFSPatch          = "vfs.patch"
-	MsgDataClear         = "data.clear"
-	MsgUserIntent        = "user.intent"
-	MsgCLIBridge         = "cli.bridge"
-	MsgSupervisorPing    = "supervisor.ping"
+	MsgActionProposal       = "action.proposal"
+	MsgCancelAction         = "action.cancel"
+	MsgApprovalDecision     = "approval.decision"
+	MsgApprovalChallenge    = "approval.challenge"
+	MsgApprovalSubscribe    = "approval.subscribe"
+	MsgApprovalWindowBounds = "approval.window_bounds"
+	MsgLeaseAcquire         = "lease.acquire"
+	MsgLeaseRelease         = "lease.release"
+	MsgEmergencyStop        = "emergency.stop"
+	MsgBrokerStatus         = "broker.status"
+	MsgBrokerShutdown       = "broker.shutdown"
+	MsgProvisionPeer        = "peer.provision"
+	MsgTaskList             = "task.list"
+	MsgTaskSteps            = "task.steps"
+	MsgTaskCreate           = "task.create"
+	MsgTaskClaim            = "task.claim"
+	MsgTaskUpdateStatus     = "task.update_status"
+	MsgStepRecordPending    = "step.record_pending"
+	MsgStepFinalize         = "step.finalize"
+	MsgVFSRead              = "vfs.read"
+	MsgVFSPatch             = "vfs.patch"
+	MsgDataClear            = "data.clear"
+	MsgUserIntent           = "user.intent"
+	MsgCLIBridge            = "cli.bridge"
+	MsgSupervisorPing       = "supervisor.ping"
 )
 
 // PeerIdentity describes OS-verified binary metadata recorded by the broker when minting a session key.
@@ -526,8 +527,8 @@ func VerifyEnvelopeWithSecret(secret []byte, env Envelope, now time.Time, maxSke
 
 func roleAllowsMessage(role domain.PrincipalRole, msgType string) bool {
 	switch msgType {
-	case MsgApprovalDecision, MsgApprovalSubscribe:
-		// ONLY the isolated minimal approval process may subscribe to challenges or submit approval decisions.
+	case MsgApprovalDecision, MsgApprovalSubscribe, MsgApprovalWindowBounds:
+		// ONLY the isolated minimal approval process may subscribe to challenges, report its window bounds, or submit approval decisions.
 		return role == domain.RoleApproval
 	case MsgProvisionPeer, MsgBrokerShutdown:
 		// ONLY the verified parent launcher orchestrator may provision sibling peers or request graceful drain.

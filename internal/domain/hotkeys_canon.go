@@ -11,14 +11,19 @@ import (
 var ErrMalformedKeyCombo = errors.New("domain: malformed key combination")
 
 var canonicalKeyAliases = map[string]string{
-	"command": "cmd",
-	"super":   "cmd",
-	"meta":    "cmd",
-	"control": "ctrl",
-	"option":  "alt",
-	"return":  "enter",
-	"esc":     "escape",
-	"del":     "delete",
+	"command":  "cmd",
+	"super":    "cmd",
+	"meta":     "cmd",
+	"control":  "ctrl",
+	"ctl":      "ctrl",
+	"option":   "alt",
+	"opt":      "alt",
+	"return":   "enter",
+	"ret":      "enter",
+	"kp_enter": "enter",
+	"↵":        "enter",
+	"esc":      "escape",
+	"del":      "delete",
 }
 
 var canonicalLowerKeys = map[string]bool{

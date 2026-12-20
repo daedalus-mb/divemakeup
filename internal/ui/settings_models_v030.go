@@ -2,10 +2,12 @@ package ui
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/web-casa/divemakeup/internal/buildflags"
 	"github.com/web-casa/divemakeup/internal/config"
 )
 
@@ -44,8 +46,18 @@ type V030ModelSection struct {
 	TTSVoice        *ui.Signal[string]
 
 	// Planner CLI Bridge (ADR-0006, executed solely in cmd/dive-runtime)
-	PlannerCLIBridge *ui.Signal[string]
-	FallbackEnabled  *ui.Signal[bool]
+	PlannerCLIBridge           *ui.Signal[string]
+	PlannerCLIBridgeModel      *ui.Signal[string]
+	PlannerCLIBridgeTier2OptIn *ui.Signal[bool]
+	CLIAgents                  *ui.Signal[[]OnboardingCLIAgent]
+	OnDiscoverCLIBridge        func(allowTier2 bool)
+	OnSelectCLIBridge          func(agentID string, allowTier2 bool, modelID string)
+	FallbackEnabled            *ui.Signal[bool]
+
+	// Unverified pending CLI selection kept separate from PlannerCLIBridge so Save Changes
+	// never persists an unverified CLI before async read-only verification succeeds (Pi P1-4).
+	pendingCLIBridgeID    *ui.Signal[string]
+	pendingCLIBridgeModel *ui.Signal[string]
 
 	// Track last persisted normalized BaseURL origins per host-bound secret slot so changing a host
 	// reconciles stale credentials on Save without deleting them during preview/probes (Codex P0-2 / P1-1 / P1-3).
@@ -54,36 +66,57 @@ type V030ModelSection struct {
 
 // NewV030ModelSection creates reactive signals initialized from cfg.
 func NewV030ModelSection(cfg config.Config) *V030ModelSection {
+	cliBridge := string(cfg.Planner.CLIBridge)
+	cliBridgeModel := strings.TrimSpace(cfg.Planner.CLIBridgeModel)
+	cliBridgeTier2 := cfg.Planner.CLIBridgeTier2OptIn
+	if buildflags.IsStoreBuild() {
+		cliBridge = ""
+		cliBridgeModel = ""
+		cliBridgeTier2 = false
+	}
 	sec := &V030ModelSection{
-		Profile:            ui.NewSignal(string(cfg.Profile)),
-		DisableThinking:    ui.NewSignal(cfg.Provider.DisableThinking),
-		ReasoningEffort:    ui.NewSignal(cfg.Provider.ReasoningEffort),
-		OpenRouterRealtime: ui.NewSignal(false),
-		RealtimeTextOnly:   ui.NewSignal(cfg.Speech.RealtimeTextOnly),
-		DecisionVerifyMode: ui.NewSignal(string(cfg.Decision.EffectiveVerifyMode())),
-		DecisionOpenAIURL:  ui.NewSignal(defaultIfEmpty(cfg.Decision.OpenAIURL, config.DefaultDecisionOpenAIURL)),
-		DecisionOpenAIMod:  ui.NewSignal(defaultIfEmpty(cfg.Decision.OpenAIModel, config.DefaultDecisionOpenAIModel)),
-		DecisionJevURL:     ui.NewSignal(defaultIfEmpty(cfg.Decision.JevURL, config.DefaultDecisionJevURL)),
-		DecisionJevMod:     ui.NewSignal(defaultIfEmpty(cfg.Decision.JevModel, config.DefaultDecisionJevModel)),
-		GroundingEnabled:   ui.NewSignal(cfg.Grounding.Enabled),
-		GroundingMode:      ui.NewSignal(string(cfg.Grounding.EffectiveMode())),
-		GroundingBaseURL:   ui.NewSignal(defaultIfEmpty(cfg.Grounding.BaseURL, config.DefaultGroundingBaseURL)),
-		GroundingModel:     ui.NewSignal(defaultIfEmpty(cfg.Grounding.Model, config.DefaultGroundingModel)),
-		STTEnabled:         ui.NewSignal(cfg.Speech.STTEnabled),
-		STTProvider:        ui.NewSignal(string(cfg.Speech.EffectiveSTTProvider())),
-		STTBaseURL:         ui.NewSignal(defaultIfEmpty(cfg.Speech.STTBaseURL, config.DefaultSTTBaseURL)),
-		STTModel:           ui.NewSignal(defaultIfEmpty(cfg.Speech.STTModel, config.DefaultSTTModel)),
-		STTConfirmShort:    ui.NewSignal(cfg.Speech.ConfirmShortUtterance),
-		TTSEnabled:         ui.NewSignal(cfg.Speech.TTSEnabled),
-		TTSProvider:        ui.NewSignal(string(cfg.Speech.EffectiveTTSProvider())),
-		TTSBaseURL:         ui.NewSignal(defaultIfEmpty(cfg.Speech.TTSBaseURL, config.DefaultTTSBaseURL)),
-		TTSModel:           ui.NewSignal(defaultIfEmpty(cfg.Speech.TTSModel, config.DefaultTTSModel)),
-		TTSVoice:           ui.NewSignal(defaultIfEmpty(cfg.Speech.TTSVoice, config.DefaultTTSVoice)),
-		PlannerCLIBridge:   ui.NewSignal(string(cfg.Planner.CLIBridge)),
-		FallbackEnabled:    ui.NewSignal(cfg.Fallback.Enabled),
-		lastHostBySlot:     hostOriginsForConfig(cfg),
+		Profile:                    ui.NewSignal(string(cfg.Profile)),
+		DisableThinking:            ui.NewSignal(cfg.Provider.DisableThinking),
+		ReasoningEffort:            ui.NewSignal(cfg.Provider.ReasoningEffort),
+		OpenRouterRealtime:         ui.NewSignal(false),
+		RealtimeTextOnly:           ui.NewSignal(cfg.Speech.RealtimeTextOnly),
+		DecisionVerifyMode:         ui.NewSignal(string(cfg.Decision.EffectiveVerifyMode())),
+		DecisionOpenAIURL:          ui.NewSignal(defaultIfEmpty(cfg.Decision.OpenAIURL, config.DefaultDecisionOpenAIURL)),
+		DecisionOpenAIMod:          ui.NewSignal(defaultIfEmpty(cfg.Decision.OpenAIModel, config.DefaultDecisionOpenAIModel)),
+		DecisionJevURL:             ui.NewSignal(defaultIfEmpty(cfg.Decision.JevURL, config.DefaultDecisionJevURL)),
+		DecisionJevMod:             ui.NewSignal(defaultIfEmpty(cfg.Decision.JevModel, config.DefaultDecisionJevModel)),
+		GroundingEnabled:           ui.NewSignal(cfg.Grounding.Enabled),
+		GroundingMode:              ui.NewSignal(string(cfg.Grounding.EffectiveMode())),
+		GroundingBaseURL:           ui.NewSignal(defaultIfEmpty(cfg.Grounding.BaseURL, config.DefaultGroundingBaseURL)),
+		GroundingModel:             ui.NewSignal(defaultIfEmpty(cfg.Grounding.Model, config.DefaultGroundingModel)),
+		STTEnabled:                 ui.NewSignal(cfg.Speech.STTEnabled),
+		STTProvider:                ui.NewSignal(string(cfg.Speech.EffectiveSTTProvider())),
+		STTBaseURL:                 ui.NewSignal(defaultIfEmpty(cfg.Speech.STTBaseURL, config.DefaultSTTBaseURL)),
+		STTModel:                   ui.NewSignal(defaultIfEmpty(cfg.Speech.STTModel, config.DefaultSTTModel)),
+		STTConfirmShort:            ui.NewSignal(cfg.Speech.ConfirmShortUtterance),
+		TTSEnabled:                 ui.NewSignal(cfg.Speech.TTSEnabled),
+		TTSProvider:                ui.NewSignal(string(cfg.Speech.EffectiveTTSProvider())),
+		TTSBaseURL:                 ui.NewSignal(defaultIfEmpty(cfg.Speech.TTSBaseURL, config.DefaultTTSBaseURL)),
+		TTSModel:                   ui.NewSignal(defaultIfEmpty(cfg.Speech.TTSModel, config.DefaultTTSModel)),
+		TTSVoice:                   ui.NewSignal(defaultIfEmpty(cfg.Speech.TTSVoice, config.DefaultTTSVoice)),
+		PlannerCLIBridge:           ui.NewSignal(cliBridge),
+		PlannerCLIBridgeModel:      ui.NewSignal(cliBridgeModel),
+		PlannerCLIBridgeTier2OptIn: ui.NewSignal(cliBridgeTier2),
+		CLIAgents:                  ui.NewSignalFunc[[]OnboardingCLIAgent](nil, slices.Equal),
+		pendingCLIBridgeID:         ui.NewSignal(""),
+		pendingCLIBridgeModel:      ui.NewSignal(""),
+		FallbackEnabled:            ui.NewSignal(cfg.Fallback.Enabled),
+		lastHostBySlot:             hostOriginsForConfig(cfg),
 	}
 	return sec
+}
+
+// SetCLIAgents clones and publishes discovered read-only CLI agents on the UI thread.
+func (m *V030ModelSection) SetCLIAgents(agents []OnboardingCLIAgent) {
+	if m == nil || m.CLIAgents == nil {
+		return
+	}
+	m.CLIAgents.Set(slices.Clone(agents))
 }
 
 func hostOriginsForConfig(cfg config.Config) map[config.SecretKey]string {
@@ -96,6 +129,7 @@ func hostOriginsForConfig(cfg config.Config) map[config.SecretKey]string {
 		config.SecretKeyGroundingAPIKey:      normalizedOriginFromURL(defaultIfEmpty(cfg.Grounding.BaseURL, config.DefaultGroundingBaseURL)),
 		config.SecretKeySTTAPIKey:            normalizedOriginFromURL(defaultIfEmpty(cfg.Speech.STTBaseURL, config.DefaultSTTBaseURL)),
 		config.SecretKeyTTSAPIKey:            normalizedOriginFromURL(defaultIfEmpty(cfg.Speech.TTSBaseURL, config.DefaultTTSBaseURL)),
+		config.SecretKeyLocalLemonadeAPIKey:  normalizedOriginFromURL(cfg.LocalLLM.EffectiveLemonadeBaseURL()),
 		config.SecretKeyLocalOMLXAPIKey:      normalizedOriginFromURL(cfg.LocalLLM.EffectiveOMLXBaseURL()),
 	}
 	for _, spec := range config.PlatformCatalog() {
@@ -165,7 +199,29 @@ func (m *V030ModelSection) SyncFromConfig(cfg config.Config) {
 	m.TTSBaseURL.Set(defaultIfEmpty(cfg.Speech.TTSBaseURL, config.DefaultTTSBaseURL))
 	m.TTSModel.Set(defaultIfEmpty(cfg.Speech.TTSModel, config.DefaultTTSModel))
 	m.TTSVoice.Set(defaultIfEmpty(cfg.Speech.TTSVoice, config.DefaultTTSVoice))
-	m.PlannerCLIBridge.Set(string(cfg.Planner.CLIBridge))
+	cliBridge := string(cfg.Planner.CLIBridge)
+	cliBridgeModel := strings.TrimSpace(cfg.Planner.CLIBridgeModel)
+	cliBridgeTier2 := cfg.Planner.CLIBridgeTier2OptIn
+	if buildflags.IsStoreBuild() {
+		cliBridge = ""
+		cliBridgeModel = ""
+		cliBridgeTier2 = false
+	}
+	if m.PlannerCLIBridge != nil {
+		m.PlannerCLIBridge.Set(cliBridge)
+	}
+	if m.PlannerCLIBridgeModel != nil {
+		m.PlannerCLIBridgeModel.Set(cliBridgeModel)
+	}
+	if m.PlannerCLIBridgeTier2OptIn != nil {
+		m.PlannerCLIBridgeTier2OptIn.Set(cliBridgeTier2)
+	}
+	if m.pendingCLIBridgeID != nil && cliBridge != "" && strings.EqualFold(strings.TrimSpace(m.pendingCLIBridgeID.Peek()), cliBridge) {
+		m.pendingCLIBridgeID.Set("")
+		if m.pendingCLIBridgeModel != nil {
+			m.pendingCLIBridgeModel.Set("")
+		}
+	}
 	m.FallbackEnabled.Set(cfg.Fallback.Enabled)
 	m.lastHostBySlot = hostOriginsForConfig(cfg)
 }
@@ -211,7 +267,21 @@ func (m *V030ModelSection) ApplyToConfig(cfg *config.Config) {
 	cfg.Speech.TTSBaseURL = strings.TrimSpace(m.TTSBaseURL.Get())
 	cfg.Speech.TTSModel = strings.TrimSpace(m.TTSModel.Get())
 	cfg.Speech.TTSVoice = strings.TrimSpace(m.TTSVoice.Get())
-	cfg.Planner.CLIBridge = config.CLIBridgeKind(strings.TrimSpace(m.PlannerCLIBridge.Get()))
+	if buildflags.IsStoreBuild() {
+		cfg.Planner.CLIBridge = config.CLIBridgeNone
+		cfg.Planner.CLIBridgeModel = ""
+		cfg.Planner.CLIBridgeTier2OptIn = false
+	} else {
+		if m.PlannerCLIBridge != nil {
+			cfg.Planner.CLIBridge = config.CLIBridgeKind(strings.TrimSpace(m.PlannerCLIBridge.Get()))
+		}
+		if m.PlannerCLIBridgeModel != nil {
+			cfg.Planner.CLIBridgeModel = strings.TrimSpace(m.PlannerCLIBridgeModel.Get())
+		}
+		if m.PlannerCLIBridgeTier2OptIn != nil {
+			cfg.Planner.CLIBridgeTier2OptIn = m.PlannerCLIBridgeTier2OptIn.Get()
+		}
+	}
 	cfg.Fallback.Enabled = m.FallbackEnabled.Get()
 }
 
@@ -268,9 +338,9 @@ func (st *SettingsState) changedHostOrigins(cfg config.Config) map[config.Secret
 		if prevOrigin != "" && nextOrigin != "" && prevOrigin != nextOrigin {
 			// Pi P2-2: Loopback endpoints NEVER read stored cloud keys (Codex P0-2), so switching
 			// to Local Engine must not wipe the user's saved cloud key or advance its remote origin.
-			// Exception: SecretKeyLocalOMLXAPIKey is itself a loopback-bound slot, so changing the
-			// configured oMLX loopback port MUST clear any prior port's local token (Issue #9).
-			if sk != config.SecretKeyLocalOMLXAPIKey && config.IsLoopbackEndpoint(nextOrigin) {
+			// Exception: SecretKeyLocalOMLXAPIKey and SecretKeyLocalLemonadeAPIKey are loopback-bound slots,
+			// so changing their configured loopback port MUST clear any prior port's local token.
+			if sk != config.SecretKeyLocalOMLXAPIKey && sk != config.SecretKeyLocalLemonadeAPIKey && config.IsLoopbackEndpoint(nextOrigin) {
 				continue
 			}
 			changed[sk] = nextOrigin
@@ -307,7 +377,7 @@ func (st *SettingsState) ClearStaleKeyIfHostChanged(sk config.SecretKey, newURL 
 	}
 	newOrigin := normalizedOriginFromURL(newURL)
 	prevOrigin := st.V030.lastHostBySlot[sk]
-	if sk != config.SecretKeyLocalOMLXAPIKey && config.IsLoopbackEndpoint(newOrigin) {
+	if sk != config.SecretKeyLocalOMLXAPIKey && sk != config.SecretKeyLocalLemonadeAPIKey && config.IsLoopbackEndpoint(newOrigin) {
 		return false, nil
 	}
 	if prevOrigin == "" || newOrigin == "" || prevOrigin == newOrigin {

@@ -14,6 +14,7 @@ const (
 	liveBarEdgeMarginPx    = 14.0
 	liveBarDarwinNotchPad  = 38.0
 	liveBarSnapThresholdPx = 24.0
+	liveBarSnapEdgeInsetPx = 8.0
 	twoStageEscWindow      = time.Second
 )
 
@@ -682,6 +683,88 @@ func SnapAnchorToWorkArea(x, y, winW, winH float64, workArea domain.Rect) (clamp
 		clampedX = area.X
 	case "right":
 		clampedX = maxX
+	}
+	return clampedX, clampedY, edge
+}
+
+// SnapLiveBarAnchorWithInset clamps (x, y) strictly inside workArea (matching the exact math bounds
+// of SnapAnchorToWorkArea) and applies an optional breathing inset ONLY when snapping to an edge
+// within liveBarSnapThresholdPx (24 DIPs). Negative/non-finite insets degrade to 0, and each axis
+// degrades to 0 if the workArea cannot accommodate winSize + 2*inset. Center positions (distance > 24
+// from all four edges) stay completely untouched with edge == "".
+// NaN/Inf input coordinates fall back to top-center + effective top inset.
+func SnapLiveBarAnchorWithInset(x, y, winW, winH float64, workArea domain.Rect, insetPx float64) (clampedX, clampedY float64, edge string) {
+	area := workArea
+	if !area.Valid() {
+		area = domain.Rect{X: 0, Y: 0, Width: 1280, Height: 720}
+	}
+	if !isFiniteFloat64(winW) || winW <= 0 {
+		winW = float64(liveBarWindowWidth)
+	}
+	if !isFiniteFloat64(winH) || winH <= 0 {
+		winH = float64(liveBarCompactH)
+	}
+
+	effInsetX, effInsetY := 0.0, 0.0
+	if isFiniteFloat64(insetPx) && insetPx > 0 {
+		if winW+2*insetPx <= area.Width {
+			effInsetX = insetPx
+		}
+		if winH+2*insetPx <= area.Height {
+			effInsetY = insetPx
+		}
+	}
+
+	fallbackTop := !isFiniteFloat64(x) || !isFiniteFloat64(y)
+	if fallbackTop {
+		x = area.X + (area.Width-winW)/2
+		y = area.Y
+	}
+
+	maxX := area.X + area.Width - winW
+	if maxX < area.X {
+		clampedX = area.X
+	} else {
+		clampedX = math.Max(area.X, math.Min(x, maxX))
+	}
+	maxY := area.Y + area.Height - winH
+	if maxY < area.Y {
+		clampedY = area.Y
+	} else {
+		clampedY = math.Max(area.Y, math.Min(y, maxY))
+	}
+
+	bestDist := math.Inf(1)
+	if maxY >= area.Y {
+		if d := clampedY - area.Y; d <= liveBarSnapThresholdPx && d < bestDist {
+			bestDist = d
+			edge = "top"
+		}
+		if d := maxY - clampedY; d <= liveBarSnapThresholdPx && d < bestDist {
+			bestDist = d
+			edge = "bottom"
+		}
+	}
+	if maxX >= area.X {
+		if d := clampedX - area.X; d <= liveBarSnapThresholdPx && d < bestDist {
+			bestDist = d
+			edge = "left"
+		}
+		if d := maxX - clampedX; d <= liveBarSnapThresholdPx && d < bestDist {
+			bestDist = d
+			edge = "right"
+		}
+	}
+
+	switch edge {
+	case "top":
+		clampedY = area.Y + effInsetY
+	case "bottom":
+		clampedY = maxY - effInsetY
+	case "left":
+		clampedX = area.X + effInsetX
+	case "right":
+		clampedX = maxX - effInsetX
 	}
 	return clampedX, clampedY, edge
 }

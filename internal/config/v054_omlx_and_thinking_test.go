@@ -157,3 +157,146 @@ func TestV054ApplyDisableThinkingPayloadRouting(t *testing.T) {
 		t.Fatalf("StripDisableThinkingPayload mutated unrelated fields")
 	}
 }
+
+func TestCustomOllamaAndLMStudioLoopbackURLPersistence(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.LocalLLM.RuntimeMode = LocalRuntimeOllama
+	cfg.LocalLLM.OllamaBaseURL = "http://127.0.0.1:11435/v1"
+	cfg.LocalLLM.LMStudioBaseURL = "http://localhost:1235"
+
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("custom Ollama/LM Studio loopback ports should validate cleanly: %v", err)
+	}
+	if got := cfg.LocalLLM.EffectiveOllamaBaseURL(); got != "http://127.0.0.1:11435/v1" {
+		t.Fatalf("EffectiveOllamaBaseURL() = %q", got)
+	}
+	if got := cfg.LocalLLM.EffectiveOllamaPort(); got != 11435 {
+		t.Fatalf("EffectiveOllamaPort() = %d", got)
+	}
+	if got := cfg.LocalLLM.EffectiveLMStudioBaseURL(); got != "http://localhost:1235/v1" {
+		t.Fatalf("EffectiveLMStudioBaseURL() = %q", got)
+	}
+	if got := cfg.LocalLLM.EffectiveLMStudioPort(); got != 1235 {
+		t.Fatalf("EffectiveLMStudioPort() = %d", got)
+	}
+	if got := cfg.LocalLLM.LoopbackBaseURLForMode(LocalRuntimeOllama); got != "http://127.0.0.1:11435/v1" {
+		t.Fatalf("LoopbackBaseURLForMode(Ollama) = %q", got)
+	}
+	if got := cfg.LocalLLM.LoopbackBaseURLForMode(LocalRuntimeLMStudio); got != "http://localhost:1235/v1" {
+		t.Fatalf("LoopbackBaseURLForMode(LMStudio) = %q", got)
+	}
+
+	// Empty fields fall back cleanly to defaults.
+	def := DefaultConfig().LocalLLM
+	if got := def.EffectiveOllamaBaseURL(); got != DefaultOllamaBaseURL {
+		t.Fatalf("default EffectiveOllamaBaseURL() = %q, want %q", got, DefaultOllamaBaseURL)
+	}
+	if got := def.EffectiveLMStudioBaseURL(); got != DefaultLMStudioBaseURL {
+		t.Fatalf("default EffectiveLMStudioBaseURL() = %q, want %q", got, DefaultLMStudioBaseURL)
+	}
+
+	// Persist and reload via Store round-trip.
+	storePath := filepath.Join(t.TempDir(), "config.json")
+	st, err := NewStore(storePath)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if err := st.Save(cfg); err != nil {
+		t.Fatalf("Store.Save: %v", err)
+	}
+	loaded, err := st.Load()
+	if err != nil {
+		t.Fatalf("Store.Load: %v", err)
+	}
+	if loaded.Config.LocalLLM.OllamaBaseURL != "http://127.0.0.1:11435/v1" ||
+		loaded.Config.LocalLLM.LMStudioBaseURL != "http://localhost:1235" {
+		t.Fatalf("round-trip mismatch: %+v", loaded.Config.LocalLLM)
+	}
+
+	// ApplyProfile(ProfileLocalPrivacy) must reuse custom loopback URLs and DetectProfile must recognize them.
+	ollamaProf := ApplyProfile(loaded.Config, ProfileLocalPrivacy)
+	if ollamaProf.Provider.CustomBaseURL != "http://127.0.0.1:11435/v1" || DetectProfile(ollamaProf) != ProfileLocalPrivacy {
+		t.Fatalf("Ollama custom ApplyProfile/DetectProfile mismatch: url=%q profile=%q", ollamaProf.Provider.CustomBaseURL, DetectProfile(ollamaProf))
+	}
+	lmsBase := loaded.Config.Clone()
+	lmsBase.LocalLLM.RuntimeMode = LocalRuntimeLMStudio
+	lmsProf := ApplyProfile(lmsBase, ProfileLocalPrivacy)
+	if lmsProf.Provider.CustomBaseURL != "http://localhost:1235/v1" || DetectProfile(lmsProf) != ProfileLocalPrivacy {
+		t.Fatalf("LM Studio custom ApplyProfile/DetectProfile mismatch: url=%q profile=%q", lmsProf.Provider.CustomBaseURL, DetectProfile(lmsProf))
+	}
+
+	// Thinking payload routing uses custom Ollama/LM Studio ports accurately.
+	pOllama := map[string]any{}
+	if !ApplyDisableThinkingPayload(pOllama, "http://127.0.0.1:11435/v1/chat/completions", cfg.LocalLLM) || pOllama["think"] != false {
+		t.Fatalf("custom Ollama thinking payload mismatch: %#v", pOllama)
+	}
+	if _, hasCTK := pOllama["chat_template_kwargs"]; hasCTK {
+		t.Fatalf("custom Ollama should not inject chat_template_kwargs: %#v", pOllama)
+	}
+	pLMS := map[string]any{}
+	if !ApplyDisableThinkingPayload(pLMS, "http://127.0.0.1:1235/v1/chat/completions", cfg.LocalLLM) {
+		t.Fatalf("expected custom LM Studio thinking payload injection")
+	}
+	if ctk, ok := pLMS["chat_template_kwargs"].(map[string]any); !ok || ctk["enable_thinking"] != false {
+		t.Fatalf("custom LM Studio thinking payload mismatch: %#v", pLMS)
+	}
+
+	// Reject non-loopback, HTTPS, userinfo, query, bad port, bad path, and colliding managed ports.
+	badURLs := []string{
+		"https://127.0.0.1:11435/v1",
+		"http://example.com:11435/v1",
+		"http://user:pass@127.0.0.1:11435/v1",
+		"http://127.0.0.1:11435/v1?x=1",
+		"http://127.0.0.1:80/v1",
+		"http://127.0.0.1:11435/api/v1",
+		"http://127.0.0.1:13305/v1", // Lemonade conflict
+		"http://127.0.0.1:8000/v1",  // oMLX conflict
+		"http://127.0.0.1:18492/v1", // Embedded conflict
+	}
+	for _, bad := range badURLs {
+		c1 := DefaultConfig()
+		c1.LocalLLM.OllamaBaseURL = bad
+		if err := c1.Validate(); err == nil {
+			t.Fatalf("expected Validate() to reject invalid ollama_base_url %q", bad)
+		}
+		c2 := DefaultConfig()
+		c2.LocalLLM.LMStudioBaseURL = bad
+		if err := c2.Validate(); err == nil {
+			t.Fatalf("expected Validate() to reject invalid lmstudio_base_url %q", bad)
+		}
+	}
+	// Cross-field collision between custom Ollama and custom LM Studio ports must fail validation.
+	collide := DefaultConfig()
+	collide.LocalLLM.OllamaBaseURL = "http://127.0.0.1:11440/v1"
+	collide.LocalLLM.LMStudioBaseURL = "http://127.0.0.1:11440/v1"
+	if err := collide.Validate(); err == nil {
+		t.Fatal("expected Validate() to reject colliding custom Ollama and LM Studio ports")
+	}
+
+	// Token isolation: embedded runtime.token MUST NEVER be issued to custom Ollama or LM Studio ports.
+	tokFile := filepath.Join(t.TempDir(), "runtime.token")
+	rawTok, _ := json.Marshal(LocalLLMTokenRecord{Port: 11435, Token: "embedded-runtime-secret"})
+	if err := os.WriteFile(tokFile, rawTok, 0o600); err != nil {
+		t.Fatalf("write fake token file: %v", err)
+	}
+	t.Setenv(LocalLLMTokenFileEnv, tokFile)
+	if tok, err := ResolveLocalTokenForURL(cfg.LocalLLM, "", "http://127.0.0.1:11435/v1/chat/completions", nil); err != nil || len(tok) != 0 {
+		t.Fatalf("expected no token leaked to custom Ollama port, got len=%d err=%v", len(tok), err)
+	}
+
+	// SessionPolicy reauthorization and PolicyHash cover both OllamaBaseURL and LMStudioBaseURL.
+	baseCfg := DefaultConfig()
+	p0, _ := BuildSessionPolicy(SessionPolicyInput{SessionID: "s1", Epoch: 1, PinnedDisplayID: "d1", Config: baseCfg})
+	cOllama := baseCfg.Clone()
+	cOllama.LocalLLM.OllamaBaseURL = "http://127.0.0.1:11435/v1"
+	pOllamaPol, _ := BuildSessionPolicy(SessionPolicyInput{SessionID: "s1", Epoch: 1, PinnedDisplayID: "d1", Config: cOllama})
+	if need, _ := p0.RequiresReauthorization(pOllamaPol); !need || p0.PolicyHash() == pOllamaPol.PolicyHash() {
+		t.Fatal("SessionPolicy must reauthorize and change hash when OllamaBaseURL changes")
+	}
+	cLMS := baseCfg.Clone()
+	cLMS.LocalLLM.LMStudioBaseURL = "http://127.0.0.1:1235/v1"
+	pLMSPol, _ := BuildSessionPolicy(SessionPolicyInput{SessionID: "s1", Epoch: 1, PinnedDisplayID: "d1", Config: cLMS})
+	if need, _ := p0.RequiresReauthorization(pLMSPol); !need || p0.PolicyHash() == pLMSPol.PolicyHash() {
+		t.Fatal("SessionPolicy must reauthorize and change hash when LMStudioBaseURL changes")
+	}
+}

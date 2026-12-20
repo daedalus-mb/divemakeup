@@ -159,9 +159,15 @@ func resolveClassicPlannerSettings(opts classicPlannerResolveOpts) (resolvedClas
 
 	// 2. Persisted official CLI subscription bridge (v0.7.0 / ADR-0006):
 	// Return IMMEDIATELY with ZERO HTTP endpoint and ZERO API key lookup (fail-closed: never fall back to HTTPS).
+	// Forward ONLY Planner.CLIBridgeModel (validated, leaving empty so the CLI keeps its own default model);
+	// NEVER copy the HTTP Planner.Model into the CLI --model override.
 	if bridgeID := strings.ToLower(strings.TrimSpace(string(cfg.Planner.CLIBridge))); bridgeID != "" && bridgeID != "none" {
+		cliModel := strings.TrimSpace(cfg.Planner.CLIBridgeModel)
+		if err := config.ValidateCLIBridgeModelID(cliModel); err != nil {
+			return resolvedClassicPlanner{}, cfg, fmt.Errorf("classic planner: invalid cli_bridge_model: %w", err)
+		}
 		return resolvedClassicPlanner{
-			Model:               strings.TrimSpace(cfg.Planner.Model),
+			Model:               cliModel,
 			Source:              "cli_bridge",
 			CLIBridge:           bridgeID,
 			CLIBridgeTier2OptIn: cfg.Planner.CLIBridgeTier2OptIn,

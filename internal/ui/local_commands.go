@@ -252,10 +252,6 @@ func MatchLocalCommand(raw string) (LocalCommandAction, bool) {
 	return act, true
 }
 
-func isChineseLang(lang Language) bool {
-	return lang == LangZH || lang == LangZHTW
-}
-
 // LocalCommandConfirmation returns a crisp localized status confirmation after a 0ms local command executes.
 func LocalCommandConfirmation(action LocalCommandAction, lang Language) string {
 	switch lang {

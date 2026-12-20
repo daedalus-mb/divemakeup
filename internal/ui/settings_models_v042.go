@@ -83,6 +83,11 @@ var hostBoundSecretSlotOrder = func() []config.SecretKey {
 
 var allTrackedDraftSecretKeys = config.AllTrackedSecretKeys()
 
+// DetailPaneCLIBridge selects the optional CLI subscription bridge detail pane
+// inside Control Center -> Models & Keys (Direct builds only; hidden and redirected
+// to ModelsSubRealtime in Store builds).
+const DetailPaneCLIBridge ModelsSubTab = ModelsSubKeys + 1
+
 type vendorVaultEntry struct {
 	Key      config.SecretKey
 	Icon     *ui.SVG
@@ -105,6 +110,11 @@ var canonicalVendorVaultEntries = []vendorVaultEntry{
 	{Key: config.SecretKeyDecisionClefAPIKey, Icon: iconZap, Tint: tokStatusOKBg, Fg: tokStatusOKFg, ID: "vendor_clef", Roles: "roles_clef", FreeTier: true},
 	{Key: config.SecretKeyGroqAPIKey, Icon: iconZap, Tint: tokStatusOKBg, Fg: tokStatusOKFg, ID: "vendor_groq", Roles: "roles_groq", FreeTier: true},
 	{Key: config.SecretKeySiliconFlowAPIKey, Icon: iconGlobe, Tint: tokStatusOKBg, Fg: tokStatusOKFg, ID: "vendor_siliconflow", Roles: "roles_siliconflow", FreeTier: true},
+	{Key: config.SecretKeyBigModelAPIKey, Icon: iconLayers, Tint: tokAccentSoft, Fg: tokAccent, ID: "vendor_bigmodel", Roles: "roles_bigmodel"},
+	{Key: config.SecretKeyModelScopeAPIKey, Icon: iconGlobe, Tint: tokStatusOKBg, Fg: tokStatusOKFg, ID: "vendor_modelscope", Roles: "roles_modelscope", FreeTier: true},
+	{Key: config.SecretKeyVercelGatewayAPIKey, Icon: iconGlobe, Tint: tokAccentSoft, Fg: tokAccentStrong, ID: "vendor_vercel_gateway", Roles: "roles_vercel_gateway"},
+	{Key: config.SecretKeyLocalLemonadeAPIKey, Icon: iconCpu, Tint: tokSurfaceSubtle, Fg: tokInkSecondary, ID: "vendor_local_lemonade", Roles: "roles_local_lemonade"},
+	{Key: config.SecretKeyLocalOMLXAPIKey, Icon: iconCpu, Tint: tokSurfaceSubtle, Fg: tokInkSecondary, ID: "vendor_local_omlx", Roles: "roles_local_omlx"},
 	{Key: config.SecretKeyCustomAPIKey, Icon: iconGlobe, Tint: tokSurfaceSubtle, Fg: tokInkSecondary, ID: "vendor_custom", Roles: "roles_custom"},
 }
 
@@ -327,6 +337,14 @@ func (st *SettingsState) currentURLForSlot(sk config.SecretKey) string {
 	case config.SecretKeyTTSAPIKey:
 		if st.V030 != nil {
 			return signalStr(st.V030.TTSBaseURL)
+		}
+	case config.SecretKeyLocalLemonadeAPIKey:
+		if st.LocalLLM != nil {
+			return signalStr(st.LocalLLM.LemonadeBaseURL)
+		}
+	case config.SecretKeyLocalOMLXAPIKey:
+		if st.LocalLLM != nil {
+			return signalStr(st.LocalLLM.OMLXBaseURL)
 		}
 	}
 	return ""
@@ -924,7 +942,7 @@ func modelsV042Label(lang Language, key string) string {
 			fr: "Micro et haut-parleurs sont dans l'onglet Voix ; activez ici STT/TTS pour les modèles texte.",
 		},
 		"field_base_url": {
-			zh: "接口地址 (Base URL)", tw: "介面位址 (Base URL)", en: "Base URL", ja: "ベースURL",
+			zh: "接口地址", tw: "介面位址", en: "Base URL", ja: "ベースURL",
 			de: "Basis-URL", ko: "기본 URL", es: "URL base", fr: "URL de base",
 		},
 		"field_vision_model": {
@@ -958,7 +976,7 @@ func modelsV042Label(lang Language, key string) string {
 			fr: "Enregistrez chaque clé une fois par fournisseur : tous les rôles compatibles la réutilisent automatiquement.",
 		},
 		"vendor_qwen": {
-			zh: "通义千问 (Qwen / 百炼)", tw: "通義千問 (Qwen / 百煉)", en: "Qwen (Alibaba DashScope)", ja: "Qwen (Alibaba DashScope)",
+			zh: "通义千问 · 百炼", tw: "通義千問 · 百煉", en: "Qwen (Alibaba DashScope)", ja: "Qwen (Alibaba DashScope)",
 			de: "Qwen (Alibaba DashScope)", ko: "Qwen (Alibaba DashScope)", es: "Qwen (Alibaba DashScope)", fr: "Qwen (Alibaba DashScope)",
 		},
 		"roles_qwen": {
@@ -999,7 +1017,7 @@ func modelsV042Label(lang Language, key string) string {
 		},
 		"vendor_custom": {
 			zh: "其他自定义兼容接口", tw: "其他自訂相容介面", en: "Other Custom Endpoint", ja: "その他カスタムAPI",
-			de: "Anderer Custom-Endpunkt", ko: "기타 커스텀 엔드포인트", es: "Otro endpoint personalizado", fr: "Autre endpoint personnalisé",
+			de: "Anderer eigener Endpunkt", ko: "기타 커스텀 엔드포인트", es: "Otro endpoint personalizado", fr: "Autre point de terminaison personnalisé",
 		},
 		"roles_custom": {
 			zh: "任意自建中转或企业私有网关", tw: "任意自建中轉或企業私有閘道", en: "Self-hosted proxy or private gateway",
@@ -1036,13 +1054,11 @@ func vendorDisplayName(lang Language, sk config.SecretKey) string {
 	case config.SecretKeyGeminiAPIKey:
 		return "Gemini"
 	case config.SecretKeyQwenAPIKey:
-		if lang == LangZH {
-			return "通义千问"
-		}
-		if lang == LangZHTW {
-			return "通義千問"
-		}
-		return "Qwen"
+		return v050Label(lang, "vendor_short_qwen")
+	case config.SecretKeyDoubaoAPIKey:
+		return v050Label(lang, "vendor_short_doubao")
+	case config.SecretKeyVolcArkAPIKey:
+		return v050Label(lang, "vendor_short_volc_ark")
 	case config.SecretKeyDeepSeekAPIKey:
 		return "DeepSeek"
 	case config.SecretKeyAnthropicAPIKey:
@@ -1052,13 +1068,17 @@ func vendorDisplayName(lang Language, sk config.SecretKey) string {
 	case config.SecretKeyGroqAPIKey:
 		return "Groq"
 	case config.SecretKeySiliconFlowAPIKey:
-		if lang == LangZH {
-			return "硅基流动"
-		}
-		if lang == LangZHTW {
-			return "矽基流動"
-		}
-		return "SiliconFlow"
+		return v050Label(lang, "vendor_short_siliconflow")
+	case config.SecretKeyBigModelAPIKey:
+		return v050Label(lang, "vendor_short_bigmodel")
+	case config.SecretKeyModelScopeAPIKey:
+		return v050Label(lang, "vendor_short_modelscope")
+	case config.SecretKeyVercelGatewayAPIKey:
+		return v050Label(lang, "vendor_short_vercel_gateway")
+	case config.SecretKeyLocalLemonadeAPIKey:
+		return v050Label(lang, "vendor_short_local_lemonade")
+	case config.SecretKeyLocalOMLXAPIKey:
+		return v050Label(lang, "vendor_short_local_omlx")
 	default:
 		return ""
 	}
@@ -1080,6 +1100,16 @@ func renderModelsTabV042(ctx *ui.Context, state *SettingsState, c Copy, openURL 
 	sub := ModelsSubRealtime
 	if state.ModelsSub != nil {
 		sub = state.ModelsSub.Get()
+	}
+	if buildflags.IsStoreBuild() && sub == DetailPaneCLIBridge {
+		sub = ModelsSubRealtime
+		if ctx != nil && state.ModelsSub != nil {
+			ctx.Post(func() {
+				if state.ModelsSub != nil && state.ModelsSub.Peek() == DetailPaneCLIBridge {
+					state.ModelsSub.Set(ModelsSubRealtime)
+				}
+			})
+		}
 	}
 
 	// 1. Compact Header Row + Scene Recipe Bar + Free Models Guide Link
@@ -1148,6 +1178,12 @@ func renderModelsTabV042(ctx *ui.Context, state *SettingsState, c Copy, openURL 
 				renderGroundingDetailPane(ctx, state, lang, c)
 			case ModelsSubSpeech:
 				renderSpeechDetailPane(ctx, state, lang, c)
+			case DetailPaneCLIBridge:
+				if buildflags.IsStoreBuild() {
+					renderPrimaryDetailPane(ctx, state, lang, c)
+				} else {
+					renderCLIBridgeDetailPane(ctx, state, lang, c)
+				}
 			case ModelsSubLocalEngine:
 				renderLocalEngineDetailPane(ctx, state, lang, c)
 			case ModelsSubKeys:
@@ -1165,7 +1201,7 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 			s.FontSize(10.5),
 			s.FontWeight(s.Semibold),
 			s.TextColor(tokInkMuted),
-			s.Padding(s.Pad(2, 4, 0, 4)),
+			s.Padding(s.Pad(1, 4, 0, 4)),
 		)
 	}
 
@@ -1275,8 +1311,8 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 		}
 		cardSt := s.Of(
 			s.Width(s.Fill),
-			s.Padding(s.Pad(6, 10)),
-			s.Gap(2),
+			s.Padding(s.Pad(4, 9)),
+			s.Gap(1),
 			s.Radius(10),
 			s.Background(bg),
 			s.BorderWidth(borderW),
@@ -1294,6 +1330,14 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 		ui.Column().Style(cardSt).Label(lbl).AccessSelected(isSel).OnClick(func() {
 			if state.ModelsSub != nil {
 				state.ModelsSub.Set(it.tab)
+			}
+			// Auto-discover CLI subscription agents when opening the CLI Bridge pane with an empty list.
+			if it.tab == DetailPaneCLIBridge && !buildflags.IsStoreBuild() && state.V030 != nil && state.V030.OnDiscoverCLIBridge != nil {
+				hasAgents := state.V030.CLIAgents != nil && len(state.V030.CLIAgents.Peek()) > 0
+				if !hasAgents {
+					allowTier2 := state.V030.PlannerCLIBridgeTier2OptIn != nil && state.V030.PlannerCLIBridgeTier2OptIn.Peek()
+					state.V030.OnDiscoverCLIBridge(allowTier2)
+				}
 			}
 			// Auto-refresh Local Engine & Ollama/LM Studio status whenever user navigates to Local Engine (Pi S2 P2-4).
 			if it.tab == ModelsSubLocalEngine && state.LocalLLM != nil && state.LocalLLM.OnRefreshStatus != nil {
@@ -1350,7 +1394,7 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 		})
 	}
 
-	ui.Column().Style(s.Width(212), s.NoShrink(true), s.Gap(4)).Children(func() {
+	ui.Column().Style(s.Width(212), s.NoShrink(true), s.Gap(3)).Children(func() {
 		railSectionHeader(v050Label(lang, "sec_required"))
 		renderItem(railItem{
 			tab:       ModelsSubRealtime,
@@ -1394,6 +1438,30 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 			badge:     spBadge,
 			badgeTone: spTone,
 		})
+		if !buildflags.IsStoreBuild() {
+			cliBadge := modelsV042Label(lang, "status_off")
+			cliTone := "muted"
+			cliSub := v050Label(lang, "badge_optional")
+			if state.V030 != nil {
+				cliID := strings.TrimSpace(signalStr(state.V030.PlannerCLIBridge))
+				if cliID != "" && cliID != string(config.CLIBridgeNone) {
+					cliBadge = modelsV042Label(lang, "status_on")
+					cliTone = "ok"
+					cliSub = cliID
+					if cliMod := strings.TrimSpace(signalStr(state.V030.PlannerCLIBridgeModel)); cliMod != "" {
+						cliSub = cliSub + " · " + cliMod
+					}
+				}
+			}
+			renderItem(railItem{
+				tab:       DetailPaneCLIBridge,
+				title:     v050Label(lang, "rail_cli_bridge"),
+				accessLbl: v050Label(lang, "rail_cli_bridge"),
+				subtext:   cliSub,
+				badge:     cliBadge,
+				badgeTone: cliTone,
+			})
+		}
 
 		railSectionHeader(v050Label(lang, "sec_engine_keys"))
 		renderItem(railItem{
@@ -1711,21 +1779,13 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 			ui.Dynamic(func() {
 				curURL := strings.TrimRight(strings.TrimSpace(signalStr(state.CustomBaseURL)), "/")
 				curMod := strings.TrimSpace(signalStr(state.CustomModel))
-				rawPresets := CustomModelPresets(c)
-				allPresets := make([]CustomModelPreset, 0, len(rawPresets))
-				for _, pr := range rawPresets {
-					// Cloud Custom pane excludes legacy Ollama preset (now unified under top-level Local Engine).
-					if config.IsLoopbackEndpoint(pr.BaseURL) {
-						continue
-					}
-					allPresets = append(allPresets, pr)
-				}
+				allPresets := config.CustomPrimaryPresets()
 				expanded := state.ShowMoreCustomPresets != nil && state.ShowMoreCustomPresets.Get()
-				const collapsedLimit = 3
+				const collapsedLimit = 4
 				visible := allPresets
 				hiddenCount := 0
 				if !expanded && len(allPresets) > collapsedLimit {
-					visible = make([]CustomModelPreset, 0, collapsedLimit+1)
+					visible = make([]config.CloudModelPreset, 0, collapsedLimit+1)
 					visible = append(visible, allPresets[:collapsedLimit]...)
 					for _, pr := range allPresets[collapsedLimit:] {
 						if strings.EqualFold(curURL, pr.BaseURL) && strings.EqualFold(curMod, pr.Model) {
@@ -1739,9 +1799,18 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 					for _, pr := range visible {
 						p := pr
 						sel := strings.EqualFold(curURL, p.BaseURL) && strings.EqualFold(curMod, p.Model)
-						isFree := p.ID == "gemini_free" || p.ID == "siliconflow"
-						renderPresetChipStyled(p.Label, sel, isFree, func() {
-							state.ApplyCustomPreset(p)
+						lbl := p.Label
+						if p.FreeTier {
+							lbl = p.Label + " · " + v050Label(lang, "badge_free")
+						}
+						renderPresetChipStyled(lbl, sel, p.FreeTier, func() {
+							state.ApplyCustomPreset(CustomModelPreset{
+								ID:       p.ID,
+								Label:    p.Label,
+								Protocol: p.Protocol,
+								BaseURL:  p.BaseURL,
+								Model:    p.Model,
+							})
 						})
 					}
 					if state.ShowMoreCustomPresets != nil && len(allPresets) > collapsedLimit {
@@ -2027,7 +2096,7 @@ func renderDecisionDetailPane(ctx *ui.Context, state *SettingsState, lang Langua
 		case config.DecisionBackendClef:
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 				ui.Text(c.DecisionClefAccountID).Style(styleBodyLabel)
-				ui.TextInput(state.DecisionClefAccountID).Placeholder("32-hex Cloudflare Account ID").Style(ccInputStyle, s.Grow(1)).Label(c.DecisionClefAccountID)
+				ui.TextInput(state.DecisionClefAccountID).Placeholder(v050Label(lang, "clef_account_placeholder")).Style(ccInputStyle, s.Grow(1)).Label(c.DecisionClefAccountID)
 			})
 			renderModelVersionWithChips(decRole+" · "+c.SettingsModelVersion, state.DecisionClefModel, config.DefaultDecisionClefModel, config.ClefDecisionPresets())
 		case config.DecisionBackendJev:
@@ -2144,15 +2213,21 @@ func renderPlannerDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 			renderPresetChipLabeled(v050Label(lang, "provider_local_engine"), plannerRole+" · "+v050Label(lang, "provider_local_engine"), isLocalPlanner, false, func() {
 				state.ApplyLocalEngineToRole("planner", state.LocalLLM.EffectiveMode())
 			})
-			for _, pr := range PlannerPresets(c) {
-				if config.IsLoopbackEndpoint(pr.BaseURL) {
-					continue
-				}
+			for _, pr := range config.PlannerCloudPresets() {
 				p := pr
 				sel := !isLocalPlanner && strings.EqualFold(curURL, p.BaseURL) && strings.EqualFold(curMod, p.Model)
-				isFree := p.ID == "gemini_free" || p.ID == "siliconflow"
-				renderPresetChipStyled(p.Label, sel, isFree, func() {
-					state.ApplyPlannerPreset(p)
+				lbl := p.Label
+				if p.FreeTier {
+					lbl = p.Label + " · " + v050Label(lang, "badge_free")
+				}
+				renderPresetChipStyled(lbl, sel, p.FreeTier, func() {
+					state.ApplyPlannerPreset(CustomModelPreset{
+						ID:       p.ID,
+						Label:    p.Label,
+						Protocol: p.Protocol,
+						BaseURL:  p.BaseURL,
+						Model:    p.Model,
+					})
 				})
 			}
 		})
@@ -2500,6 +2575,347 @@ func renderSpeechDetailPane(ctx *ui.Context, state *SettingsState, lang Language
 }
 
 // ============================================================================
+// Detail Pane 5b: CLI Subscription Bridge (Direct builds only; OPTIONAL)
+// ============================================================================
+func renderCLIBridgeDetailPane(ctx *ui.Context, state *SettingsState, lang Language, c Copy) {
+	if buildflags.IsStoreBuild() || state.V030 == nil {
+		return
+	}
+	v30 := state.V030
+	if v30.pendingCLIBridgeID == nil {
+		v30.pendingCLIBridgeID = ui.NewSignal("")
+	}
+	if v30.pendingCLIBridgeModel == nil {
+		v30.pendingCLIBridgeModel = ui.NewSignal("")
+	}
+	activeID := strings.TrimSpace(signalStr(v30.PlannerCLIBridge))
+	if activeID == string(config.CLIBridgeNone) {
+		activeID = ""
+	}
+	pendingID := strings.TrimSpace(signalStr(v30.pendingCLIBridgeID))
+	if pendingID == string(config.CLIBridgeNone) {
+		pendingID = ""
+	}
+	isPendingView := pendingID != "" && !strings.EqualFold(pendingID, activeID)
+	displayID := activeID
+	if isPendingView {
+		displayID = pendingID
+	}
+	activeEnabled := config.CLIBridgeKind(strings.ToLower(activeID)).IsEnabled()
+	displayKind := config.CLIBridgeKind(strings.ToLower(displayID))
+	displayEnabled := displayKind.IsEnabled()
+	tier2 := v30.PlannerCLIBridgeTier2OptIn != nil && v30.PlannerCLIBridgeTier2OptIn.Get()
+	modelSig := v30.PlannerCLIBridgeModel
+	if isPendingView {
+		modelSig = v30.pendingCLIBridgeModel
+	}
+	curModel := ""
+	if modelSig != nil {
+		curModel = strings.TrimSpace(modelSig.Get())
+	}
+	var discovered []OnboardingCLIAgent
+	if v30.CLIAgents != nil {
+		discovered = v30.CLIAgents.Get()
+	}
+	agents := mergeOnboardingCLIAgents(discovered)
+
+	selectAgent := func(agentID string, allowTier2 bool) {
+		cleanID := strings.TrimSpace(agentID)
+		if cleanID == "" || strings.EqualFold(cleanID, string(config.CLIBridgeNone)) {
+			if v30.pendingCLIBridgeID != nil {
+				v30.pendingCLIBridgeID.Set("")
+			}
+			if v30.pendingCLIBridgeModel != nil {
+				v30.pendingCLIBridgeModel.Set("")
+			}
+			if v30.OnSelectCLIBridge == nil {
+				state.setFeedback(v071Label(lang, "cli_bridge_no_launcher"), true)
+				return
+			}
+			v30.OnSelectCLIBridge("", allowTier2, "")
+			return
+		}
+		modelID := ""
+		if strings.EqualFold(activeID, cleanID) {
+			if v30.PlannerCLIBridgeModel != nil {
+				modelID = strings.TrimSpace(v30.PlannerCLIBridgeModel.Peek())
+			}
+			if v30.pendingCLIBridgeID != nil {
+				v30.pendingCLIBridgeID.Set("")
+			}
+		} else {
+			// Never mutate active PlannerCLIBridge / PlannerCLIBridgeModel before verification commits,
+			// even if the agent already carries a cached ReadOnlyVerified=true flag.
+			if strings.EqualFold(pendingID, cleanID) && v30.pendingCLIBridgeModel != nil {
+				modelID = strings.TrimSpace(v30.pendingCLIBridgeModel.Peek())
+			} else if v30.pendingCLIBridgeModel != nil {
+				v30.pendingCLIBridgeModel.Set("")
+			}
+			if v30.pendingCLIBridgeID != nil {
+				v30.pendingCLIBridgeID.Set(cleanID)
+			}
+		}
+		if v30.OnSelectCLIBridge == nil {
+			state.setFeedback(v071Label(lang, "cli_bridge_no_launcher"), true)
+			return
+		}
+		v30.OnSelectCLIBridge(cleanID, allowTier2, modelID)
+	}
+
+	ui.Column().Style(styleCard, s.Padding(s.Pad(12, 16)), s.Gap(10)).Children(func() {
+		// Header + Optional badge + live status + Rescan/Disable controls
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
+			ui.Text(v050Label(lang, "cli_bridge_title")).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary))
+			renderTinyBadge(v050Label(lang, "badge_optional"), "muted")
+			if activeEnabled {
+				renderTinyBadge(modelsV042Label(lang, "status_on"), "ok")
+			} else {
+				renderTinyBadge(modelsV042Label(lang, "status_off"), "muted")
+			}
+			ui.Spacer()
+			rescanLbl := v050Label(lang, "cli_bridge_rescan")
+			ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(rescanLbl).OnClick(func() {
+				if v30.OnDiscoverCLIBridge != nil {
+					v30.OnDiscoverCLIBridge(tier2)
+				}
+			}).Children(func() {
+				ui.Icon(iconRefresh).Style(s.Width(13), s.Height(13), s.TextColor(tokInkSecondary))
+				ui.Text(rescanLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+			})
+			if activeEnabled || isPendingView {
+				disableLbl := v050Label(lang, "cli_bridge_disable")
+				ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(disableLbl).OnClick(func() {
+					v30.pendingCLIBridgeID.Set("")
+					v30.pendingCLIBridgeModel.Set("")
+					if activeEnabled {
+						if v30.PlannerCLIBridge != nil {
+							v30.PlannerCLIBridge.Set("")
+						}
+						if v30.PlannerCLIBridgeModel != nil {
+							v30.PlannerCLIBridgeModel.Set("")
+						}
+						if v30.OnSelectCLIBridge != nil {
+							v30.OnSelectCLIBridge("", tier2, "")
+						}
+					}
+				}).Children(func() {
+					ui.Text(disableLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkSecondary), s.NoWrap(true))
+				})
+			}
+		})
+
+		ui.Text(v050Label(lang, "cli_bridge_desc")).Style(s.FontSize(11.5), s.TextColor(tokInkMuted))
+
+		renderGlacierDivider()
+
+		// Tier-1 CLI cards (2x2 balanced grid: Codex / OpenCode / Claude Code / Pi)
+		tier1 := make([]OnboardingCLIAgent, 0, 4)
+		for _, ag := range agents {
+			if ag.Tier == 1 {
+				tier1 = append(tier1, ag)
+			}
+		}
+		renderTier1Card := func(agent OnboardingCLIAgent) {
+			isActive := strings.EqualFold(activeID, agent.ID)
+			isPending := isPendingView && strings.EqualFold(pendingID, agent.ID)
+			bg := tokSurfaceSubtle
+			bc := tokBorder
+			if isActive || isPending {
+				bg = tokAccentSoft
+				bc = tokAccent
+			}
+			ui.Row().Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.Padding(s.Pad(8, 12)),
+				s.Gap(8),
+				s.Align(s.Center),
+				s.Radius(10),
+				s.Background(bg),
+				s.BorderWidth(1),
+				s.BorderColor(bc),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.BorderColor(tokAccent)),
+			).Label(agent.DisplayName).AccessSelected(isActive).OnClick(func() {
+				selectAgent(agent.ID, tier2)
+			}).Children(func() {
+				ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
+					ui.Text(agent.DisplayName).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.SingleLine(true))
+					statusLbl := v050Label(lang, "cli_bridge_not_detected")
+					statusCol := tokInkMuted
+					if agent.ReadOnlyVerified {
+						statusLbl = v050Label(lang, "cli_bridge_verified_ro")
+						statusCol = tokStatusOKFg
+					} else if agent.Installed {
+						statusLbl = v050Label(lang, "cli_bridge_installed")
+						statusCol = tokAccentInk
+					}
+					ui.Text(statusLbl).Style(s.FontSize(11.5), s.TextColor(statusCol), s.SingleLine(true))
+				})
+				if isActive {
+					ui.Icon(iconCheck).Style(s.Width(15), s.Height(15), s.TextColor(tokAccent), s.NoShrink(true))
+				}
+			})
+		}
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			for i := 0; i < len(tier1); i += 2 {
+				rowIdx := i
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+					renderTier1Card(tier1[rowIdx])
+					if rowIdx+1 < len(tier1) {
+						renderTier1Card(tier1[rowIdx+1])
+					} else {
+						ui.Spacer()
+					}
+				})
+			}
+		})
+
+		renderGlacierDivider()
+
+		// Tier-2 explicit Opt-In switch
+		if v30.PlannerCLIBridgeTier2OptIn != nil {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Text(v050Label(lang, "cli_bridge_tier2_label")).Style(styleBodyLabel)
+					ui.Text(v050Label(lang, "cli_bridge_tier2_desc")).Style(styleMutedCaption)
+				})
+				ui.Switch(v30.PlannerCLIBridgeTier2OptIn, "").Label(v050Label(lang, "cli_bridge_tier2_label")).OnChange(func() {
+					allow := v30.PlannerCLIBridgeTier2OptIn.Get()
+					if !allow {
+						if config.CLIBridgeKind(strings.ToLower(pendingID)).IsTier2() {
+							v30.pendingCLIBridgeID.Set("")
+							v30.pendingCLIBridgeModel.Set("")
+						}
+						if config.CLIBridgeKind(strings.ToLower(activeID)).IsTier2() {
+							if v30.PlannerCLIBridge != nil {
+								v30.PlannerCLIBridge.Set("")
+							}
+							if v30.PlannerCLIBridgeModel != nil {
+								v30.PlannerCLIBridgeModel.Set("")
+							}
+							if v30.OnSelectCLIBridge != nil {
+								v30.OnSelectCLIBridge("", false, "")
+							}
+						}
+					}
+					if v30.OnDiscoverCLIBridge != nil {
+						v30.OnDiscoverCLIBridge(allow)
+					}
+				})
+			})
+		}
+
+		// Expanded Tier-2 chips (AGY, Kimi, Cursor, Copilot, Gemini CLI, Qoder, CodeBuddy, Qwen Code)
+		if tier2 {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+				for _, ag := range agents {
+					if ag.Tier != 2 {
+						continue
+					}
+					agent := ag
+					isActive := strings.EqualFold(activeID, agent.ID)
+					isPending := isPendingView && strings.EqualFold(pendingID, agent.ID)
+					bg := tokSurface
+					bc := tokBorder
+					fg := tokInkPrimary
+					if isActive || isPending {
+						bg = tokAccentSoft
+						bc = tokAccent
+						fg = tokAccentInk
+					}
+					ui.Row().Style(
+						s.Padding(s.Pad(4, 10)),
+						s.Gap(5),
+						s.Align(s.Center),
+						s.Radius(999),
+						s.Background(bg),
+						s.BorderWidth(1),
+						s.BorderColor(bc),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.BorderColor(tokAccent)),
+					).Label(agent.DisplayName).AccessSelected(isActive).OnClick(func() {
+						selectAgent(agent.ID, true)
+					}).Children(func() {
+						if agent.Installed || agent.ReadOnlyVerified {
+							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(tokStatusOKFg), s.NoShrink(true))
+						}
+						ui.Text(agent.DisplayName).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+					})
+				}
+			})
+		}
+
+		// Model selector presets + custom model input for the active or pending CLI
+		if displayEnabled && modelSig != nil {
+			renderGlacierDivider()
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				if isPendingView {
+					ui.Text(v071Label(lang, "cli_bridge_pending_hint")).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(tokStatusWarnFg))
+				}
+				ui.Text(v050Label(lang, "cli_bridge_model_label")).Style(styleBodyLabel)
+				ui.Text(v050Label(lang, "cli_bridge_model_hint")).Style(styleMutedCaption)
+				presets := config.CLIBridgeModelPresets(displayKind)
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
+					renderPresetChipStyled(v050Label(lang, "cli_bridge_model_default"), curModel == "", false, func() {
+						if v30.OnSelectCLIBridge == nil {
+							state.setFeedback(v071Label(lang, "cli_bridge_no_launcher"), true)
+							return
+						}
+						if isPendingView {
+							modelSig.Set("")
+						} else if v30.pendingCLIBridgeModel != nil {
+							v30.pendingCLIBridgeModel.Set("")
+						}
+						v30.OnSelectCLIBridge(displayID, tier2, "")
+					})
+					for _, presetModel := range presets {
+						pm := presetModel
+						renderPresetChipStyled(pm, curModel == pm, false, func() {
+							if v30.OnSelectCLIBridge == nil {
+								state.setFeedback(v071Label(lang, "cli_bridge_no_launcher"), true)
+								return
+							}
+							if isPendingView {
+								modelSig.Set(pm)
+							} else if v30.pendingCLIBridgeModel != nil {
+								v30.pendingCLIBridgeModel.Set(pm)
+							}
+							v30.OnSelectCLIBridge(displayID, tier2, pm)
+						})
+					}
+				})
+				modelErr := config.ValidateCLIBridgeModelID(curModel)
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.TextInput(modelSig).
+						Placeholder(v050Label(lang, "cli_bridge_model_placeholder")).
+						Style(ccInputStyle, s.Grow(1)).
+						Label(v050Label(lang, "cli_bridge_model_label"))
+					applyLbl := v050Label(lang, "cli_bridge_apply_model")
+					ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(applyLbl).Disabled(modelErr != nil).OnClick(func() {
+						trimmed := strings.TrimSpace(modelSig.Get())
+						if err := config.ValidateCLIBridgeModelID(trimmed); err != nil {
+							state.setFeedback(v050Label(lang, "cli_bridge_model_invalid"), true)
+							return
+						}
+						if v30.OnSelectCLIBridge == nil {
+							state.setFeedback(v071Label(lang, "cli_bridge_no_launcher"), true)
+							return
+						}
+						v30.OnSelectCLIBridge(displayID, tier2, trimmed)
+					}).Children(func() {
+						ui.Text(applyLbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokAccent), s.NoWrap(true))
+					})
+				})
+				if modelErr != nil {
+					ui.Text(v050Label(lang, "cli_bridge_model_invalid")).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(tokStatusDangerFg))
+				}
+			})
+		}
+	})
+}
+
+// ============================================================================
 // Detail Pane 6: Unified Local Engine Manager (Built-in | Ollama | LM Studio)
 // ============================================================================
 func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Language, c Copy) {
@@ -2508,7 +2924,6 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 		return
 	}
 	snap := sec.Snapshot()
-	isZH := lang == LangZH || lang == LangZHTW
 	curMode := sec.EffectiveMode()
 
 	post := func(fn func()) {
@@ -2963,9 +3378,10 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 					bg = s.LightDark(s.Hex("#F5F9FF"), s.RGBA(37, 99, 235, 0.14))
 					bd = tokAccent
 				}
-				summary := sp.SummaryEN
-				if isZH {
-					summary = sp.SummaryZH
+				summaryKey := "local_model_summary_" + sp.ID
+				summary := v050Label(lang, summaryKey)
+				if summary == summaryKey {
+					summary = sp.SummaryEN
 				}
 				ui.Row().Style(
 					s.Width(s.Fill),

@@ -2,13 +2,20 @@ package ui
 
 import (
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	mygoui "github.com/egoist/mygo/ui"
 
+	"github.com/web-casa/divemakeup/internal/config"
+	"github.com/web-casa/divemakeup/internal/control"
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/skills"
 )
@@ -517,5 +524,318 @@ func TestSkillsPanel_DiscoverViewAndRemoteCallbacks(t *testing.T) {
 	}
 	if installedName != "remote-beta" || !installedOverwrite {
 		t.Fatalf("expected Update on remote-beta with overwrite=true, got name=%q overwrite=%v", installedName, installedOverwrite)
+	}
+}
+
+// TestSkillsCatalogI18n_AllOfficialSkillsAndZHSearch verifies:
+//  1. All 6 starter + 7 catalog official SKILL.md slugs are registered with non-empty 8-language Title/Description.
+//  2. Non-Han locales (en, de, ko, es, fr) leak zero Han characters.
+//  3. Chinese Skills UI displays localized Chinese titles/descriptions (no raw English long sentences)
+//     and supports searching by Chinese title, English title, and slug.
+func TestSkillsCatalogI18n_AllOfficialSkillsAndZHSearch(t *testing.T) {
+	mygoui.TakeTurn(t)
+	allLangs := AllConcreteLanguages()
+	nonHanLangs := []Language{LangEN, LangDE, LangKO, LangES, LangFR}
+
+	var diskSlugs []string
+	for _, root := range []string{
+		filepath.Join("..", "skills", "starter"),
+		filepath.Join("..", "..", "catalog", "skills"),
+	} {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			t.Fatalf("ReadDir(%s): %v", root, err)
+		}
+		for _, ent := range entries {
+			if !ent.IsDir() {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(root, ent.Name(), "SKILL.md")); err == nil {
+				diskSlugs = append(diskSlugs, ent.Name())
+			}
+		}
+	}
+	if len(diskSlugs) != 13 {
+		t.Fatalf("expected 13 official skills (6 starter + 7 catalog), found %d: %v", len(diskSlugs), diskSlugs)
+	}
+	for _, slug := range diskSlugs {
+		entry, ok := officialSkillsCatalogI18n[slug]
+		if !ok {
+			t.Errorf("official skill %q missing from officialSkillsCatalogI18n", slug)
+			continue
+		}
+		for _, lang := range allLangs {
+			if strings.TrimSpace(entry.Title.pick(lang)) == "" {
+				t.Errorf("officialSkillsCatalogI18n[%q].Title[%s] is empty", slug, lang)
+			}
+			if strings.TrimSpace(entry.Description.pick(lang)) == "" {
+				t.Errorf("officialSkillsCatalogI18n[%q].Description[%s] is empty", slug, lang)
+			}
+		}
+		for _, lang := range nonHanLangs {
+			if containsHan(entry.Title.pick(lang)) {
+				t.Errorf("officialSkillsCatalogI18n[%q].Title[%s] leaked Han: %q", slug, lang, entry.Title.pick(lang))
+			}
+			if containsHan(entry.Description.pick(lang)) {
+				t.Errorf("officialSkillsCatalogI18n[%q].Description[%s] leaked Han: %q", slug, lang, entry.Description.pick(lang))
+			}
+		}
+	}
+
+	// Render installed starter skills in ZH: localized titles/descriptions, zero raw 4+ English word sentences.
+	reg, err := skills.NewRegistry(skills.RegistryOptions{IncludeBuiltin: true})
+	if err != nil {
+		t.Fatalf("NewRegistry failed: %v", err)
+	}
+	st := NewSkillsPanelState(mygoui.NewSignal(LangZH), reg)
+	tt := mygoui.NewTester(func() { RenderSkillsPanel(st) }, 920, 760)
+	tt.Frame()
+	texts := tt.Texts()
+	tt.Close()
+
+	joined := strings.Join(texts, "\n")
+	if !strings.Contains(joined, "桌面技能") || strings.Contains(joined, "（Desktop Skills）") {
+		t.Fatalf("expected clean ZH heading '桌面技能' without parenthetical English; got:\n%s", joined)
+	}
+	if !strings.Contains(joined, "Photoshop 导出透明 PNG") {
+		t.Fatalf("expected localized ZH title for photoshop skill; got:\n%s", joined)
+	}
+	englishSentenceRe := regexp.MustCompile(`[A-Za-z]{2,}(\s+[A-Za-z]{2,}){3,}`)
+	for _, txt := range texts {
+		// Allow official app display name metadata ("Proxmox VE Web UI") while banning raw English prose.
+		scrubbed := strings.ReplaceAll(txt, "Proxmox VE Web UI", "")
+		if m := englishSentenceRe.FindString(scrubbed); m != "" {
+			t.Errorf("RenderSkillsPanel(zh) leaked raw English sentence %q inside %q", m, txt)
+		}
+	}
+
+	// Search must match Chinese localized title, English canonical title, and slug.
+	for _, q := range []string{"导出透明", "Export Transparent", "photoshop-export-transparent-png"} {
+		st.Query.Set(q)
+		hits := st.FilteredItems()
+		if len(hits) != 1 || hits[0].Name != "photoshop-export-transparent-png" {
+			t.Errorf("search %q expected [photoshop-export-transparent-png], got %+v", q, hits)
+		}
+	}
+	st.Query.Set("")
+	// Unregistered custom skill falls back cleanly.
+	title, desc, loc := localizedSkillDisplay(LangZH, "my-custom-workflow", "my-custom-workflow", "Custom workflow desc")
+	if loc || title != "my-custom-workflow" || desc != "Custom workflow desc" {
+		t.Fatalf("unexpected fallback for custom skill: title=%q desc=%q loc=%v", title, desc, loc)
+	}
+
+	// Verify Discover view also renders localized ZH copy for catalog skills.
+	st.ActiveView.Set(SkillViewDiscover)
+	st.CatalogItems.Set(&RemoteCatalogSnapshot{
+		ReleaseSeq: 1,
+		Items: []RemoteSkillItem{
+			{
+				Entry: skills.RegistrySkillEntry{
+					Name:          "figma-auto-layout-export",
+					Version:       "1.0.1",
+					Description:   "Guides the user step-by-step in Figma to apply Auto Layout.",
+					Author:        "divemakeup-official",
+					OS:            []string{"darwin"},
+					Apps:          []string{"Figma"},
+					ExecutionMode: skills.ExecModeGuideOnly,
+					RiskCeiling:   skills.RiskL0,
+				},
+			},
+		},
+	})
+	ttDisc := mygoui.NewTester(func() { RenderSkillsPanel(st) }, 920, 760)
+	ttDisc.Frame()
+	discJoined := strings.Join(ttDisc.Texts(), "\n")
+	ttDisc.Close()
+	if !strings.Contains(discJoined, "Figma 自动布局与切图导出") {
+		t.Fatalf("expected localized ZH title in Discover view; got:\n%s", discJoined)
+	}
+	if strings.Contains(discJoined, "Guides the user step-by-step") {
+		t.Fatalf("Discover view (zh) leaked raw English catalog description; got:\n%s", discJoined)
+	}
+
+	// Non-official remote skill sharing an official slug MUST NOT receive official localized copy or search hits.
+	spoofDesc := "Third-party community skill using the same slug."
+	st.CatalogItems.Set(&RemoteCatalogSnapshot{
+		ReleaseSeq: 2,
+		Items: []RemoteSkillItem{
+			{
+				Entry: skills.RegistrySkillEntry{
+					Name:          "figma-auto-layout-export",
+					Version:       "1.0.0",
+					Description:   spoofDesc,
+					Author:        "community-author",
+					OS:            []string{"darwin"},
+					Apps:          []string{"Figma"},
+					ExecutionMode: skills.ExecModeGuideOnly,
+					RiskCeiling:   skills.RiskL0,
+				},
+			},
+		},
+	})
+	st.Query.Set("自动布局")
+	if hits := st.FilteredRemoteItems(); len(hits) != 0 {
+		t.Fatalf("non-official remote skill must NOT match official localized search query, got %+v", hits)
+	}
+	st.Query.Set("Third-party community")
+	if hits := st.FilteredRemoteItems(); len(hits) != 1 {
+		t.Fatalf("non-official remote skill should match its raw description, got %+v", hits)
+	}
+	st.Query.Set("")
+	ttSpoof := mygoui.NewTester(func() { RenderSkillsPanel(st) }, 920, 760)
+	ttSpoof.Frame()
+	spoofJoined := strings.Join(ttSpoof.Texts(), "\n")
+	ttSpoof.Close()
+	if strings.Contains(spoofJoined, "Figma 自动布局与切图导出") {
+		t.Fatalf("non-official remote skill must NOT display official localized title; got:\n%s", spoofJoined)
+	}
+	if !strings.Contains(spoofJoined, spoofDesc) || !strings.Contains(spoofJoined, "figma-auto-layout-export") {
+		t.Fatalf("expected raw non-official slug & description rendered; got:\n%s", spoofJoined)
+	}
+}
+
+func TestSkillsPanel_UserOverrideSameSlugNotShadowedByOfficialDict(t *testing.T) {
+	mygoui.TakeTurn(t)
+	slug := "photoshop-export-transparent-png"
+	customDesc := "My custom user workflow overriding the same slug."
+	st := NewSkillsPanelState(mygoui.NewSignal(LangZH), nil)
+	st.Items.Set(&SkillListSnapshot{
+		Items: []SkillListItem{
+			{
+				Name:          slug,
+				Description:   customDesc,
+				ExecutionMode: skills.ExecModeGuideOnly,
+				RiskCeiling:   skills.RiskL0,
+				Trust:         skills.TrustUserLocal,
+				Verified:      false,
+				AppsSummary:   "Custom App",
+				StepCount:     2,
+			},
+		},
+	})
+	st.SetActiveSession(&skills.StepSnapshot{
+		SkillName:  slug,
+		StepIndex:  0,
+		TotalSteps: 2,
+		Title:      "Step One",
+	})
+
+	// Search by official Chinese localized title must NOT match user override when raw fields differ.
+	st.Query.Set("导出透明")
+	if hits := st.FilteredItems(); len(hits) != 0 {
+		t.Fatalf("expected user skill NOT matched by official Chinese dict query, got %+v", hits)
+	}
+	// Search by user's own description/slug MUST match.
+	st.Query.Set("custom user workflow")
+	if hits := st.FilteredItems(); len(hits) != 1 || hits[0].Name != slug {
+		t.Fatalf("expected user skill matched by its own description, got %+v", hits)
+	}
+	st.Query.Set("")
+
+	tt := mygoui.NewTester(func() { RenderSkillsPanel(st) }, 920, 760)
+	defer tt.Close()
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), "\n")
+	if strings.Contains(joined, "Photoshop 导出透明 PNG") {
+		t.Fatalf("TrustUserLocal skill with same slug MUST NOT be shadowed by official localized title; got:\n%s", joined)
+	}
+	if !strings.Contains(joined, slug) || !strings.Contains(joined, customDesc) {
+		t.Fatalf("expected raw user slug and description rendered; got:\n%s", joined)
+	}
+}
+
+// TestWave3A_NoChineseBinaryAndV071Dicts verifies zero isChinese* calls in Wave 3A files,
+// complete 8-language coverage in v071I18nDict / sandboxTargetI18nDict / activatedRoleI18nDict,
+// NavPracticeReplay consistency, and supplemental control.NewLocalizedIssue 8-language output.
+func TestWave3A_NoChineseBinaryAndV071Dicts(t *testing.T) {
+	allLangs := AllConcreteLanguages()
+	nonHanLangs := []Language{LangEN, LangDE, LangKO, LangES, LangFR}
+
+	fset := token.NewFileSet()
+	for _, fname := range []string{"livebar.go", "quick_settings.go", "sandbox_window.go", "skills_panel.go"} {
+		file, err := parser.ParseFile(fset, fname, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", fname, err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if id, ok := call.Fun.(*ast.Ident); ok && strings.HasPrefix(id.Name, "isChinese") {
+					t.Errorf("%s:%d still calls %s", fname, fset.Position(id.Pos()).Line, id.Name)
+				}
+			}
+			if fname == "sandbox_window.go" || fname == "quick_settings.go" || fname == "livebar.go" {
+				if bin, ok := n.(*ast.BinaryExpr); ok && (bin.Op == token.EQL || bin.Op == token.NEQ) {
+					for _, side := range []ast.Expr{bin.X, bin.Y} {
+						if id, ok := side.(*ast.Ident); ok && (id.Name == "LangZH" || id.Name == "LangZHTW") {
+							t.Errorf("%s:%d has direct %s comparison", fname, fset.Position(id.Pos()).Line, id.Name)
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+
+	checkDict := func(name string, dict map[string]locale8) {
+		for k, entry := range dict {
+			for _, lang := range allLangs {
+				val := entry.pick(lang)
+				if strings.TrimSpace(val) == "" {
+					t.Errorf("%s[%q][%s] is empty", name, k, lang)
+				}
+			}
+			for _, lang := range nonHanLangs {
+				val := entry.pick(lang)
+				if containsHan(val) {
+					t.Errorf("%s[%q][%s] leaked Han: %q", name, k, lang, val)
+				}
+			}
+		}
+	}
+	checkDict("v071I18nDict", v071I18nDict)
+	checkDict("sandboxTargetI18nDict", sandboxTargetI18nDict)
+
+	for role, entry := range activatedRoleI18nDict {
+		for _, lang := range allLangs {
+			val := entry.pick(lang)
+			if strings.TrimSpace(val) == "" {
+				t.Errorf("activatedRoleI18nDict[%q][%s] is empty", role, lang)
+			}
+		}
+		for _, lang := range nonHanLangs {
+			if containsHan(entry.pick(lang)) {
+				t.Errorf("activatedRoleI18nDict[%q][%s] leaked Han: %q", role, lang, entry.pick(lang))
+			}
+		}
+	}
+
+	for _, lang := range allLangs {
+		if copyFor(lang).NavPracticeReplay == "" {
+			t.Errorf("NavPracticeReplay empty for %s", lang)
+		}
+		if localizedBudgetSummary(lang, config.BudgetConfig{MaxSessionMinutes: 15, HardCostLimitUSD: 1.5}) == "" {
+			t.Errorf("localizedBudgetSummary(cap) empty for %s", lang)
+		}
+		if localizedBudgetSummary(lang, config.BudgetConfig{MaxSessionMinutes: 15}) == "" {
+			t.Errorf("localizedBudgetSummary(local) empty for %s", lang)
+		}
+		if localizedOnboardingVerifyStatus(lang, "connected", "OpenRouter", "", 120) == "" {
+			t.Errorf("localizedOnboardingVerifyStatus(connected) empty for %s", lang)
+		}
+		if localizedElevationUIPIHint(lang) == "" {
+			t.Errorf("localizedElevationUIPIHint empty for %s", lang)
+		}
+		if localizedPrefixAdvisory(lang, config.PrefixAdvisoryBailianCodingPlan) == "" {
+			t.Errorf("localizedPrefixAdvisory empty for %s", lang)
+		}
+		if localizedActivatedRole(lang, config.RoleCodeRealtimeVoiceScreen) == "" {
+			t.Errorf("localizedActivatedRole empty for %s", lang)
+		}
+		for _, code := range []control.IssueCode{control.IssueOfflineSandboxTextOnly, control.IssueCustomHTTPTextOnly} {
+			iss := control.NewLocalizedIssue(code, time.Now())
+			if strings.TrimSpace(iss.Title(string(lang))) == "" || strings.TrimSpace(iss.Summary(string(lang))) == "" {
+				t.Errorf("NewLocalizedIssue(%s) empty for %s", code, lang)
+			}
+		}
 	}
 }

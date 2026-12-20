@@ -78,3 +78,120 @@ func TestV054RedactUserHomePathBoundaryCases(t *testing.T) {
 		})
 	}
 }
+
+func TestV071RedactUserHomePathPrecisionAndBounds(t *testing.T) {
+	cases := []struct {
+		name    string
+		in      string
+		want    string
+		forbid  []string
+		wantSub []string
+	}{
+		{
+			name:    "single_rune_cjk_username_does_not_corrupt_text",
+			in:      "failed /Users/周/docs 本周计划",
+			want:    "failed ~/docs 本周计划",
+			wantSub: []string{"~/docs", "本周计划"},
+		},
+		{
+			name:    "ascii_boundary_redacts_cjk_adjacent_but_preserves_words",
+			in:      "/Users/ann/x 是ann的文件 annual Linux",
+			want:    "~/x 是~的文件 annual Linux",
+			wantSub: []string{"~/x", "是~的文件", "annual", "Linux"},
+		},
+		{
+			name:    "tilde_username_redacted_but_template_preserved",
+			in:      "cd ~ann/projects and see ~/docs",
+			forbid:  []string{"ann"},
+			wantSub: []string{"~/projects", "~/docs"},
+		},
+		{
+			name:    "url_paths_with_home_or_tilde_untouched",
+			in:      "see https://host/home/alice/doc and http://example.com/~bob/page",
+			want:    "see https://host/home/alice/doc and http://example.com/~bob/page",
+			wantSub: []string{"https://host/home/alice/doc", "http://example.com/~bob/page"},
+		},
+		{
+			name:    "non_standard_system_dirs_not_blindly_redacted",
+			in:      `checking /var/lib/dpkg/status and D:\Profiles\Public\docs`,
+			want:    `checking /var/lib/dpkg/status and D:\Profiles\Public\docs`,
+			wantSub: []string{"/var/lib/dpkg/status", `D:\Profiles\Public\docs`},
+		},
+		{
+			name:    "merged_spelling_variant_in_attribution_and_sync_context",
+			in:      `opened C:\Users\Ann Smith\OneDrive - Ann Smith\a.txt sent by AnnSmith`,
+			forbid:  []string{"Ann Smith", "AnnSmith"},
+			wantSub: []string{`~\OneDrive - ~\a.txt`, "sent by ~"},
+		},
+		{
+			name:    "non_home_public_user_not_added_to_secondary_scrub",
+			in:      `read C:\Users\Public\docs Public API`,
+			wantSub: []string{`~\docs`, "Public API"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RedactUserHomePath(tc.in)
+			if tc.want != "" && got != tc.want {
+				t.Fatalf("RedactUserHomePath(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			for _, bad := range tc.forbid {
+				if strings.Contains(strings.ToLower(got), strings.ToLower(bad)) {
+					t.Fatalf("RedactUserHomePath(%q) leaked %q -> %q", tc.in, bad, got)
+				}
+			}
+			for _, want := range tc.wantSub {
+				if !strings.Contains(got, want) {
+					t.Fatalf("RedactUserHomePath(%q) = %q, want substring %q", tc.in, got, want)
+				}
+			}
+		})
+	}
+
+	t.Run("custom_home_env_prefix_redacted", func(t *testing.T) {
+		t.Setenv("HOME", "/var/lib/ann")
+		got := RedactUserHomePath("/var/lib/ann/config.json vs /var/lib/dpkg/status")
+		if !strings.Contains(got, "~/config.json") || !strings.Contains(got, "/var/lib/dpkg/status") {
+			t.Fatalf("unexpected custom HOME redaction: %q", got)
+		}
+	})
+
+	t.Run("tail_past_64kib_still_redacted", func(t *testing.T) {
+		pad := strings.Repeat("x", 70*1024)
+		in := `err opening C:\Users\alice\docs\a.txt ` + pad + ` tail alice and OneDrive - alice\secret.txt`
+		got := RedactUserHomePath(in)
+		if strings.Contains(strings.ToLower(got), "alice") {
+			t.Fatalf("expected username past 64 KiB tail to be redacted, still leaked in len=%d tail=%q", len(got), got[len(got)-64:])
+		}
+		if !strings.Contains(got, `OneDrive - ~\secret.txt`) {
+			t.Fatalf("expected sync folder in tail past 64 KiB to be redacted, tail=%q", got[len(got)-64:])
+		}
+	})
+
+	t.Run("generic_username_user_preserves_logs_but_redacts_paths_and_contexts", func(t *testing.T) {
+		t.Setenv("HOME", "/home/user")
+		in := `C:\Users\user\docs\a.txt OneDrive - user\b.txt sent by user; user denied permission`
+		got := RedactUserHomePath(in)
+		if !strings.Contains(got, `~\docs\a.txt`) {
+			t.Fatalf("expected user path redacted, got %q", got)
+		}
+		if !strings.Contains(got, `OneDrive - ~\b.txt`) {
+			t.Fatalf("expected OneDrive sync context redacted, got %q", got)
+		}
+		if !strings.Contains(got, `sent by ~`) {
+			t.Fatalf("expected sent-by attribution redacted, got %q", got)
+		}
+		if !strings.Contains(got, "user denied permission") {
+			t.Fatalf("expected ordinary log phrase 'user denied permission' preserved, got %q", got)
+		}
+	})
+}
+
+func BenchmarkRedactUserHomePath(b *testing.B) {
+	sample := `failed reading /Users/ann/Library/Application Support/DiveMakeup/config.json and C:\Users\Ann Smith\OneDrive - Ann Smith\Projects\plan.md sent by AnnSmith; see https://host/home/alice/doc`
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = RedactUserHomePath(sample)
+	}
+}

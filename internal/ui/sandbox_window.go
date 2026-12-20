@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
 	"sync/atomic"
 
@@ -275,15 +274,9 @@ func paintSandboxWorkspace(p *ui.Painter, r ui.Rect, spec tutor.SandboxSpec, lan
 		}
 		p.Fill(tr, s.Hex("#F5F8FE"), 10)
 		p.Border(tr, s.Hex("#BFD3F6"), 1.5, 10)
-		lbl := tgt.TitleEN
-		if lang == LangZH || lang == LangZHTW {
-			lbl = tgt.TitleZH
-		}
+		lbl := localizedSandboxTargetLabel(tgt.ID, i, lang)
 		if lbl == "" {
 			lbl = tgt.PosterText
-		}
-		if lbl == "" {
-			lbl = fmt.Sprintf("Target %d", i+1)
 		}
 		if lay := p.ShapeText(lbl, s.Of(s.FontSize(11), s.FontWeight(s.Medium)), tr.W-12); lay != nil {
 			p.Text(lay, tr.X+8, tr.Y+6, s.Hex("#1D4ED8"))
@@ -321,13 +314,13 @@ func scaleAnnotationsToRect(cmds []dsl.AnnotationCommand, srcSize domain.Size, d
 	return out
 }
 
-// sandboxDisplayTitle returns the sandbox title without the redundant "(Offline Sandbox)" suffix: the
-// window and list already say these are practice sandboxes.
+// sandboxDisplayTitle returns the localized sandbox title without any redundant
+// "(Offline Sandbox)" suffix across all 8 languages.
 func sandboxDisplayTitle(spec tutor.SandboxSpec, lang Language) string {
-	t := spec.TitleEN
-	if lang == LangZH || lang == LangZHTW {
-		t = spec.TitleZH
+	if t := localizedSandboxTitle(spec.ID, lang); t != "" {
+		return t
 	}
+	t := spec.TitleEN
 	for _, suffix := range []string{"（离线沙盒）", " (Offline Sandbox)"} {
 		t = strings.TrimSuffix(t, suffix)
 	}
@@ -336,22 +329,5 @@ func sandboxDisplayTitle(spec tutor.SandboxSpec, lang Language) string {
 
 // sandboxHeadline is the decorative document heading painted in each practice sheet (preview only).
 func sandboxHeadline(id string, lang Language) string {
-	zh := lang == LangZH || lang == LangZHTW
-	switch id {
-	case tutor.SandboxGuideFinderID:
-		if zh {
-			return "播客调音台"
-		}
-		return "Podcast Desk"
-	case tutor.SandboxMockFormID:
-		if zh {
-			return "团队差旅报销单"
-		}
-		return "Team Travel Expenses"
-	default:
-		if zh {
-			return "社区咖啡手冲工作坊"
-		}
-		return "Community Coffee Workshop"
-	}
+	return localizedSandboxHeadline(id, lang)
 }

@@ -388,3 +388,109 @@ func TestAllowLANPlaintextHTTPPropagationAcrossRuntimeAndCore(t *testing.T) {
 		t.Fatalf("expected non-nil VLMResolver when allowLAN=true on LAN HTTP URL, log=%s", logBuf.String())
 	}
 }
+
+func TestResolveClassicPlannerCLIBridgeModel(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	store, err := config.NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	// 1. Empty CLIBridgeModel MUST stay empty so CLI uses its own default,
+	//    NEVER inheriting the HTTP cfg.Planner.Model.
+	cfg := config.DefaultConfig()
+	cfg.Planner.Enabled = true
+	cfg.Planner.BaseURL = "https://api.deepseek.com/v1"
+	cfg.Planner.Model = "deepseek-v4-pro"
+	cfg.Planner.CLIBridge = config.CLIBridgeCodex
+	cfg.Planner.CLIBridgeModel = ""
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save default cli bridge model: %v", err)
+	}
+	res, _, err := resolveClassicPlannerSettings(classicPlannerResolveOpts{
+		ConfigPath: cfgPath,
+		Secrets:    config.NewMemorySecretStore(),
+	})
+	if err != nil {
+		t.Fatalf("resolveClassicPlannerSettings (empty cli_bridge_model): %v", err)
+	}
+	if res.Source != "cli_bridge" || res.CLIBridge != "codex" || res.Model != "" {
+		t.Fatalf("expected cli_bridge codex with empty default model, got source=%q bridge=%q model=%q", res.Source, res.CLIBridge, res.Model)
+	}
+
+	// 2. Explicit valid CLIBridgeModel is trimmed and forwarded accurately.
+	cfg.Planner.CLIBridgeModel = "  gpt-5-codex  "
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save explicit cli bridge model: %v", err)
+	}
+	res, _, err = resolveClassicPlannerSettings(classicPlannerResolveOpts{
+		ConfigPath: cfgPath,
+		Secrets:    config.NewMemorySecretStore(),
+	})
+	if err != nil {
+		t.Fatalf("resolveClassicPlannerSettings (explicit cli_bridge_model): %v", err)
+	}
+	if res.Source != "cli_bridge" || res.CLIBridge != "codex" || res.Model != "gpt-5-codex" {
+		t.Fatalf("expected cli_bridge codex with model gpt-5-codex, got source=%q bridge=%q model=%q", res.Source, res.CLIBridge, res.Model)
+	}
+
+	// 3. Invalid leading '-' flag injection in raw config.json MUST fail closed.
+	badCfgPath := filepath.Join(dir, "bad_cli_model.json")
+	rawJSON := []byte(`{"planner":{"cli_bridge":"codex","cli_bridge_model":"--danger-exec"}}`)
+	if err := os.WriteFile(badCfgPath, rawJSON, 0o600); err != nil {
+		t.Fatalf("WriteFile bad config: %v", err)
+	}
+	if _, _, err := resolveClassicPlannerSettings(classicPlannerResolveOpts{
+		ConfigPath: badCfgPath,
+		Secrets:    config.NewMemorySecretStore(),
+	}); err == nil {
+		t.Fatal("expected fail-closed error when cli_bridge_model starts with '-'")
+	}
+
+	// 4. Non-CLI HTTP planner path remains unchanged (still uses cfg.Planner.Model).
+	cfg.Planner.CLIBridge = config.CLIBridgeNone
+	cfg.Planner.CLIBridgeModel = "gpt-5-codex"
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save non-cli planner: %v", err)
+	}
+	secrets := config.NewMemorySecretStore()
+	_ = secrets.Set(config.SecretKeyPlannerAPIKey, []byte("sk-deepseek-key"))
+	res, _, err = resolveClassicPlannerSettings(classicPlannerResolveOpts{
+		ConfigPath: cfgPath,
+		Secrets:    secrets,
+	})
+	if err != nil {
+		t.Fatalf("resolveClassicPlannerSettings (non-cli): %v", err)
+	}
+	defer config.ZeroBytes(res.APIKey)
+	if res.Source != "config.planner" || res.Model != "deepseek-v4-pro" {
+		t.Fatalf("non-cli path should preserve Planner.Model, got source=%q model=%q", res.Source, res.Model)
+	}
+
+	// 5. Switching from CLI bridge back to a cloud platform via BuildPlatformConfigPatch MUST clear
+	// stale CLIBridge/CLIBridgeModel so resolveClassicPlannerSettings routes to the new cloud platform.
+	cliCfg := config.DefaultConfig()
+	cliCfg.Planner.CLIBridge = config.CLIBridgeClaude
+	cliCfg.Planner.CLIBridgeModel = "claude-sonnet-4-5"
+	cloudCfg, _, pErr := config.BuildPlatformConfigPatch(cliCfg, config.PlatformDeepSeek, "", "", "")
+	if pErr != nil {
+		t.Fatalf("BuildPlatformConfigPatch(DeepSeek): %v", pErr)
+	}
+	if err := store.Save(cloudCfg); err != nil {
+		t.Fatalf("Save patched cloud config: %v", err)
+	}
+	cloudSecrets := config.NewMemorySecretStore()
+	_ = cloudSecrets.Set(config.SecretKeyDeepSeekAPIKey, []byte("sk-deepseek-switched"))
+	res, _, err = resolveClassicPlannerSettings(classicPlannerResolveOpts{
+		ConfigPath: cfgPath,
+		Secrets:    cloudSecrets,
+	})
+	if err != nil {
+		t.Fatalf("resolveClassicPlannerSettings after CLI->cloud switch: %v", err)
+	}
+	defer config.ZeroBytes(res.APIKey)
+	if res.Source != "config.planner" || res.CLIBridge != "" || res.Model != "deepseek-v4-pro" {
+		t.Fatalf("CLI->cloud switch should route to cloud planner, got %+v", res)
+	}
+}

@@ -486,6 +486,32 @@ func (c CompositionLayout) MapModelPoint(p Point) (MappedPoint, error) {
 	return MappedPoint{}, fmt.Errorf("geometry: model point (%.2f, %.2f) does not fall in any authorized tile", p.X, p.Y)
 }
 
+// DesktopUsesPhysicalCoords reports whether OS desktop/window/pointer coordinates use
+// physical virtual-desktop pixels (Windows) rather than logical points/DIPs (macOS/Linux).
+func DesktopUsesPhysicalCoords(goos string) bool {
+	return goos == "windows"
+}
+
+// ContainsDesktopPoint reports whether pt lies within this tile's authoritative desktop
+// coordinate bounds (PhysicalBounds when physicalSpace is true, LogicalBounds otherwise).
+// Only when the preferred rectangle is unset/invalid does it fall back to the other valid rect
+// so minimal unit-test fixtures continue working without weakening real layouts.
+func (t DisplayTransform) ContainsDesktopPoint(pt Point, physicalSpace bool) bool {
+	if !pt.Valid() {
+		return false
+	}
+	if physicalSpace {
+		if t.PhysicalBounds.Valid() {
+			return t.PhysicalBounds.Contains(pt)
+		}
+		return t.LogicalBounds.Valid() && t.LogicalBounds.Contains(pt)
+	}
+	if t.LogicalBounds.Valid() {
+		return t.LogicalBounds.Contains(pt)
+	}
+	return t.PhysicalBounds.Valid() && t.PhysicalBounds.Contains(pt)
+}
+
 // MapDesktopLogicalToModel maps a virtual desktop logical point on displayID back
 // into composed model image space for round-trip verification and cursor projection.
 func (c CompositionLayout) MapDesktopLogicalToModel(displayID string, logical Point) (Point, error) {
@@ -510,6 +536,39 @@ func (c CompositionLayout) MapDesktopLogicalToModel(displayID string, logical Po
 		return t.PanelPhysicalToModel(panelPhys)
 	}
 	return Point{}, fmt.Errorf("geometry: display %s not present in composition layout", displayID)
+}
+
+// MapDesktopPhysicalToModel maps a virtual desktop physical pixel point on displayID back
+// into composed model image space (used on Windows where pointer/window coordinates are physical).
+func (c CompositionLayout) MapDesktopPhysicalToModel(displayID string, physical Point) (Point, error) {
+	if !physical.Valid() {
+		return Point{}, errors.New("geometry: non-finite physical point")
+	}
+	if err := c.Validate(); err != nil {
+		return Point{}, err
+	}
+	for _, t := range c.Tiles {
+		if t.DisplayID != displayID {
+			continue
+		}
+		dispLocalPhys := Point{
+			X: physical.X - t.PhysicalBounds.X,
+			Y: physical.Y - t.PhysicalBounds.Y,
+		}
+		panel := t.EffectivePanelSize()
+		panelPhys := displayToPanel(dispLocalPhys, panel.Width, panel.Height, t.RotationDegrees)
+		return t.PanelPhysicalToModel(panelPhys)
+	}
+	return Point{}, fmt.Errorf("geometry: display %s not present in composition layout", displayID)
+}
+
+// MapDesktopPointToModel maps a virtual desktop point on displayID into composed model image space
+// according to the caller's explicit coordinate space (physical pixels vs logical points/DIPs).
+func (c CompositionLayout) MapDesktopPointToModel(displayID string, pt Point, physicalSpace bool) (Point, error) {
+	if physicalSpace {
+		return c.MapDesktopPhysicalToModel(displayID, pt)
+	}
+	return c.MapDesktopLogicalToModel(displayID, pt)
 }
 
 // ProjectPhysicalToOverlayLocal converts a display-local rotated physical pixel coordinate

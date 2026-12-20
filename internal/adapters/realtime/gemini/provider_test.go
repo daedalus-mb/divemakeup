@@ -2031,3 +2031,86 @@ func TestProduction1FPSFloorContextCleanupAndSecretHygiene(t *testing.T) {
 		}
 	})
 }
+
+func TestV071GeminiNullToolArgsAndMixedCaseMIMEType(t *testing.T) {
+	t.Run("null_args_rejected_without_panic", func(t *testing.T) {
+		var fc serverFunctionCall
+		if err := json.Unmarshal([]byte(`{"id":"c1","name":"annotate_screen","args":null}`), &fc); err != nil {
+			t.Fatalf("unmarshal null args functionCall: %v", err)
+		}
+		_, _, err := parseAnnotateScreenToolCall(fc.Name, fc.Args, turnAnnotationContext{
+			SessionID:     "sess-1",
+			Epoch:         1,
+			TurnID:        "turn-1",
+			ObservationID: "obs-1",
+		})
+		if !errors.Is(err, ErrInvalidToolArgs) {
+			t.Fatalf("expected ErrInvalidToolArgs for null args, got %v", err)
+		}
+	})
+
+	t.Run("mixed_case_spaced_audio_pcm_mime_decoded", func(t *testing.T) {
+		pol, secrets := buildGeminiPolicy(t, false)
+		pcmSample := []byte{0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x04, 0x00}
+		encodedPCM := base64.StdEncoding.EncodeToString(pcmSample)
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = c.Close(websocket.StatusNormalClosure, "done") }()
+			ctx := r.Context()
+			_, _, _ = c.Read(ctx) // setup
+			_ = c.Write(ctx, websocket.MessageText, []byte(`{"setupComplete":{}}`))
+			for {
+				_, raw, err := c.Read(ctx)
+				if err != nil {
+					return
+				}
+				var msg map[string]any
+				_ = json.Unmarshal(raw, &msg)
+				if ri, ok := msg["realtimeInput"].(map[string]any); ok && ri["activityEnd"] != nil {
+					payload := fmt.Sprintf(`{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"Audio/PCM; rate=24000","data":"%s"}}]},"turnComplete":true}}`, encodedPCM)
+					_ = c.Write(ctx, websocket.MessageText, []byte(payload))
+				}
+			}
+		}))
+		defer srv.Close()
+
+		prov, _ := NewProvider(Options{Secrets: secrets, SoftRotationInterval: time.Hour})
+		prov.testDialURL = wsURLForHTTPServer(srv)
+		prov.testHTTPClient = srv.Client()
+		defer func() { _ = prov.Close() }()
+
+		if err := prov.Connect(context.Background(), pol); err != nil {
+			t.Fatalf("Connect failed: %v", err)
+		}
+		_, _ = waitEvent(t, prov.Events(), time.Second)
+
+		if err := prov.SubmitTurn(context.Background(), realtime.TurnInput{
+			SessionID: pol.SessionID(),
+			Epoch:     1,
+			TurnID:    "turn-mime",
+			Text:      "hello",
+		}); err != nil {
+			t.Fatalf("SubmitTurn failed: %v", err)
+		}
+
+		sawAudio := false
+		deadline := time.After(2 * time.Second)
+		for !sawAudio {
+			select {
+			case ev := <-prov.Events():
+				if ev.Kind == realtime.EventAudioDelta {
+					if !bytes.Equal(ev.AudioPCM16, pcmSample) {
+						t.Fatalf("unexpected decoded PCM bytes: got %x want %x", ev.AudioPCM16, pcmSample)
+					}
+					sawAudio = true
+				}
+			case <-deadline:
+				t.Fatal("timed out waiting for EventAudioDelta with mixed-case spaced MIME type")
+			}
+		}
+	})
+}

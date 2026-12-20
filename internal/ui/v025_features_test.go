@@ -296,7 +296,7 @@ func TestV025DecisionAndPlannerSubTabsAndLiveLoopbackProbes(t *testing.T) {
 		t.Fatalf("expected Planner probe OK, got %q", st.PlannerConnText.Get())
 	}
 	// Click DeepSeek V4 Pro preset -> updates PlannerModel to deepseek-v4-pro (replacing retired deepseek-reasoner)
-	if err := tt.Click(copyFor(LangZH).PresetDeepSeekR1Label); err != nil {
+	if err := tt.Click("DeepSeek V4 Pro"); err != nil {
 		t.Fatalf("click DeepSeek Pro preset: %v", err)
 	}
 	imgPlanner := rasterizeFrame(t, tt, 920, 640)

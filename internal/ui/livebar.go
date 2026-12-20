@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -14,71 +15,285 @@ import (
 )
 
 const (
-	liveBarCompactWidth  = 260
-	liveBarCompactHeight = 44
-	liveBarMiniSize      = 44
-	liveBarWindowWidth   = 520
-	liveBarCompactH      = 66 // 6px soft shadow breathing + 54px crisp single-row Liquid Glass capsule + 6px
-	liveBarBannerExtraH  = 78
-	liveBarConsentH      = 160 // Fits Consent title + 2-line warning + 2 action buttons + card padding & shadow
-	liveBarAIConsentH    = 264 // Fits Third-Party AI Consent title + provider + data list + body + privacy link + Agree/Cancel at >=13px
-	liveBarTranscriptH   = 54
-	liveBarSkillGuideH   = 52 // 44px compact active skill strip + 8px container gap
+	liveBarCompactWidth     = 260
+	liveBarCompactHeight    = 44
+	liveBarMiniSize         = 44
+	liveBarWindowWidth      = 520
+	liveBarCompactH         = 66 // 6px soft shadow breathing + 54px crisp single-row Liquid Glass capsule + 6px
+	liveBarBannerExtraH     = 78
+	liveBarConsentH         = 160 // Fits Consent title + 2-line warning + 2 action buttons + card padding & shadow
+	liveBarAIConsentH       = 264 // Fits Third-Party AI Consent title + provider + data list + body + privacy link + Agree/Cancel at >=13px
+	liveBarTranscriptH      = 54
+	liveBarSkillGuideH      = 52 // 44px compact active skill strip + 8px container gap
+	liveBarDragThresholdDIP = 4.0
 )
+
+// pointerWindowDragSession implements thresholded manual window dragging for clickable
+// LiveBar / MiniOrb surfaces using absolute screen cursor coordinates (since MyGo forbids
+// combining .DragWindow() with .OnClick()/.OnPointer() on the same element).
+type pointerWindowDragSession struct {
+	mu          sync.Mutex
+	dragGen     uint64
+	pressed     bool
+	dragging    bool
+	canDrag     bool
+	pressScreen mygo.Point
+	pressWinX   int
+	pressWinY   int
+	lastTargetX int
+	lastTargetY int
+	state       *LiveBarState
+}
+
+func newPointerWindowDragSession(state *LiveBarState) *pointerWindowDragSession {
+	return &pointerWindowDragSession{state: state}
+}
+
+func (s *pointerWindowDragSession) HandlePointer(ev ui.PointerEvent, onClick func()) {
+	if s == nil || ev.Button != 0 {
+		return
+	}
+	switch ev.Kind {
+	case ui.PointerPress:
+		st := s.state
+		canDrag := st != nil && !st.DisableManualPointerDrag &&
+			st.OnGetCursorScreenPoint != nil && st.OnGetWindowPos != nil && st.OnMoveWindow != nil
+		var pressScreen mygo.Point
+		var pressWinX, pressWinY int
+		if canDrag {
+			pressScreen = st.OnGetCursorScreenPoint()
+			pressWinX, pressWinY = st.OnGetWindowPos()
+		}
+		s.mu.Lock()
+		s.dragGen++
+		s.pressed = true
+		s.dragging = false
+		s.canDrag = canDrag
+		s.pressScreen = pressScreen
+		s.pressWinX = pressWinX
+		s.pressWinY = pressWinY
+		s.lastTargetX = pressWinX
+		s.lastTargetY = pressWinY
+		s.mu.Unlock()
+
+	case ui.PointerMove:
+		s.mu.Lock()
+		if !s.pressed || !s.canDrag {
+			s.mu.Unlock()
+			return
+		}
+		gen := s.dragGen
+		pressScreen := s.pressScreen
+		pressWinX, pressWinY := s.pressWinX, s.pressWinY
+		dragging := s.dragging
+		st := s.state
+		s.mu.Unlock()
+
+		if st == nil || st.OnGetCursorScreenPoint == nil {
+			return
+		}
+		cur := st.OnGetCursorScreenPoint()
+		dx := cur.X - pressScreen.X
+		dy := cur.Y - pressScreen.Y
+		if !dragging && float64(dx*dx+dy*dy) >= liveBarDragThresholdDIP*liveBarDragThresholdDIP {
+			dragging = true
+		}
+		if !dragging {
+			return
+		}
+		tx := pressWinX + dx
+		ty := pressWinY + dy
+
+		s.mu.Lock()
+		if !s.pressed || s.dragGen != gen {
+			s.mu.Unlock()
+			return
+		}
+		s.dragging = true
+		s.lastTargetX = tx
+		s.lastTargetY = ty
+		moveFn := st.OnMoveWindow
+		s.mu.Unlock()
+		if moveFn != nil {
+			moveFn(tx, ty)
+		}
+
+	case ui.PointerRelease:
+		s.mu.Lock()
+		if !s.pressed {
+			s.mu.Unlock()
+			return
+		}
+		gen := s.dragGen
+		canDrag := s.canDrag
+		wasDragging := s.dragging
+		pressScreen := s.pressScreen
+		pressWinX, pressWinY := s.pressWinX, s.pressWinY
+		lastX, lastY := s.lastTargetX, s.lastTargetY
+		st := s.state
+		s.mu.Unlock()
+
+		if canDrag && st != nil && st.OnGetCursorScreenPoint != nil {
+			cur := st.OnGetCursorScreenPoint()
+			dx := cur.X - pressScreen.X
+			dy := cur.Y - pressScreen.Y
+			if float64(dx*dx+dy*dy) >= liveBarDragThresholdDIP*liveBarDragThresholdDIP {
+				wasDragging = true
+				lastX = pressWinX + dx
+				lastY = pressWinY + dy
+			}
+		}
+
+		s.mu.Lock()
+		if !s.pressed || s.dragGen != gen {
+			s.mu.Unlock()
+			return
+		}
+		s.pressed = false
+		s.dragging = false
+		s.canDrag = false
+		s.lastTargetX = lastX
+		s.lastTargetY = lastY
+		s.mu.Unlock()
+
+		if wasDragging {
+			if st != nil && st.OnCommitWindowDrag != nil {
+				st.OnCommitWindowDrag(lastX, lastY)
+			}
+			return
+		}
+		if onClick != nil {
+			onClick()
+		}
+
+	case ui.PointerCancel:
+		s.mu.Lock()
+		if !s.pressed {
+			s.mu.Unlock()
+			return
+		}
+		wasDragging := s.dragging
+		lastX, lastY := s.lastTargetX, s.lastTargetY
+		st := s.state
+		s.pressed = false
+		s.dragging = false
+		s.canDrag = false
+		s.dragGen++
+		s.mu.Unlock()
+		if wasDragging && st != nil && st.OnCommitWindowDrag != nil {
+			st.OnCommitWindowDrag(lastX, lastY)
+		}
+	}
+}
+
+func (s *pointerWindowDragSession) Cancel() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.dragGen++
+	s.pressed = false
+	s.dragging = false
+	s.canDrag = false
+	s.mu.Unlock()
+}
+
+func (s *pointerWindowDragSession) IsDragging() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	v := s.dragging
+	s.mu.Unlock()
+	return v
+}
 
 // LiveBarState holds reactive Signals for Dive Makeup's single-row Liquid Glass floating capsule.
 // All Signal mutations MUST occur on the LiveBar UI thread (marshal background events via UIDispatcher).
 type LiveBarState struct {
-	Lang                *ui.Signal[Language]
-	Theme               *ui.Signal[ThemeMode]
-	ReduceMotion        *ui.Signal[bool]
-	CompactIsland       *ui.Signal[bool]
-	CollapsedMini       *ui.Signal[bool]
-	Busy                *ui.Signal[bool]
-	Speaking            *ui.Signal[bool]
-	OrbOverride         *ui.Signal[OrbState]
-	MicRMS              *ui.Signal[float32]
-	Hovered             *ui.Signal[bool]
-	Listening           *ui.Signal[bool]
-	SingleWin           *ui.Signal[bool]
-	MenuOpen            *ui.Signal[bool]
-	StatusText          *ui.Signal[string]
-	Phase               *ui.Signal[control.SessionPhase]
-	Epoch               *ui.Signal[uint64]
-	ActiveIssue         *ui.Signal[*control.Issue]
-	LauncherConnected   *ui.Signal[bool]
-	ExecMode            *ui.Signal[bool]
-	ExecStarting        *ui.Signal[bool]
-	ConsentPending      *ui.Signal[bool]
-	AIConsentPending    *ui.Signal[*[]ThirdPartyAIProviderInfo]
-	ExecStatusHint      *ui.Signal[string]
-	TranscriptText      *ui.Signal[string]
-	ActiveSkill         *ui.Signal[*SkillRunStatus]
-	OnSkillNextStep     func()
-	OnSkillStop         func()
-	OnTogglePTT         func(listening bool)
-	OnAbortPTT          func()
-	OnOpenInput         func()
-	OnOpenIslandSheet   func(initialMode IslandSheetMode)
-	OnStartLive         func()
-	OnOpenSetting       func()
-	OnOpenPermissions   func()
-	OnOpenGuide         func()
-	OnOpenReplay        func()
-	OnHide              func()
-	OnQuit              func()
-	OnDesiredHeight     func(height int)
-	OnDesiredSize       func(w, h int)
-	OnConfirmEnableExec func()
-	OnDisableExec       func()
-	OnAgreeAIConsent    func(providerIDs []string)
-	OnCancelAIConsent   func()
-	OnOpenURL           func(url string)
-	OnLangChange        func(lang Language)
-	OnInterrupt         func()
-	OnStop              func()
-	OnIssueAction       func(action control.IssueActionKind)
-	OnContext           func(ctx *ui.Context)
+	Lang                     *ui.Signal[Language]
+	Theme                    *ui.Signal[ThemeMode]
+	ReduceMotion             *ui.Signal[bool]
+	CompactIsland            *ui.Signal[bool]
+	CollapsedMini            *ui.Signal[bool]
+	Busy                     *ui.Signal[bool]
+	Speaking                 *ui.Signal[bool]
+	OrbOverride              *ui.Signal[OrbState]
+	MicRMS                   *ui.Signal[float32]
+	Hovered                  *ui.Signal[bool]
+	Listening                *ui.Signal[bool]
+	SingleWin                *ui.Signal[bool]
+	MenuOpen                 *ui.Signal[bool]
+	StatusText               *ui.Signal[string]
+	Phase                    *ui.Signal[control.SessionPhase]
+	Epoch                    *ui.Signal[uint64]
+	ActiveIssue              *ui.Signal[*control.Issue]
+	LauncherConnected        *ui.Signal[bool]
+	ExecMode                 *ui.Signal[bool]
+	ExecStarting             *ui.Signal[bool]
+	ConsentPending           *ui.Signal[bool]
+	AIConsentPending         *ui.Signal[*[]ThirdPartyAIProviderInfo]
+	ExecStatusHint           *ui.Signal[string]
+	TranscriptText           *ui.Signal[string]
+	ActiveSkill              *ui.Signal[*SkillRunStatus]
+	OnSkillNextStep          func()
+	OnSkillStop              func()
+	OnTogglePTT              func(listening bool)
+	OnAbortPTT               func()
+	OnOpenInput              func()
+	OnOpenIslandSheet        func(initialMode IslandSheetMode)
+	OnStartLive              func()
+	OnOpenSetting            func()
+	OnOpenPermissions        func()
+	OnOpenGuide              func()
+	OnOpenReplay             func()
+	OnHide                   func()
+	OnQuit                   func()
+	OnDesiredHeight          func(height int)
+	OnDesiredSize            func(w, h int)
+	OnConfirmEnableExec      func()
+	OnDisableExec            func()
+	OnAgreeAIConsent         func(providerIDs []string)
+	OnCancelAIConsent        func()
+	OnOpenURL                func(url string)
+	OnLangChange             func(lang Language)
+	OnInterrupt              func()
+	OnStop                   func()
+	OnIssueAction            func(action control.IssueActionKind)
+	OnContext                func(ctx *ui.Context)
+	OnGetCursorScreenPoint   func() mygo.Point
+	OnGetWindowPos           func() (int, int)
+	OnMoveWindow             func(x, y int)
+	OnCommitWindowDrag       func(x, y int)
+	DisableManualPointerDrag bool
+	dragSession              *pointerWindowDragSession
+}
+
+func (st *LiveBarState) ensureDragSession() *pointerWindowDragSession {
+	if st == nil {
+		return nil
+	}
+	if st.dragSession == nil {
+		st.dragSession = newPointerWindowDragSession(st)
+	}
+	return st.dragSession
+}
+
+// CancelActiveDrag clears any in-flight manual pointer drag so hiding, blurring, or handing
+// off to IslandSheet never commits stale coordinates or triggers a stray click.
+func (st *LiveBarState) CancelActiveDrag() {
+	if st == nil || st.dragSession == nil {
+		return
+	}
+	st.dragSession.Cancel()
+}
+
+// IsManualDragging reports whether a thresholded pointer drag is currently moving the window.
+func (st *LiveBarState) IsManualDragging() bool {
+	if st == nil || st.dragSession == nil {
+		return false
+	}
+	return st.dragSession.IsDragging()
 }
 
 // NewLiveBarState constructs initial LiveBar state in conservative read-only Tutor mode.
@@ -94,7 +309,7 @@ func NewLiveBarStateWithLang(langSig *ui.Signal[Language], initialEpoch uint64) 
 		langSig = ui.NewSignal(LangZH)
 	}
 	c := copyFor(langSig.Get())
-	return &LiveBarState{
+	st := &LiveBarState{
 		Lang:              langSig,
 		Theme:             ui.NewSignal(ThemeLight),
 		ReduceMotion:      ui.NewSignal(false),
@@ -121,6 +336,8 @@ func NewLiveBarStateWithLang(langSig *ui.Signal[Language], initialEpoch uint64) 
 		TranscriptText:    ui.NewSignal(""),
 		ActiveSkill:       ui.NewSignal[*SkillRunStatus](nil),
 	}
+	st.dragSession = newPointerWindowDragSession(st)
+	return st
 }
 
 // NewCompactLiveBarState creates a v0.7.0 compact 260×44 floating island LiveBarState.
@@ -611,10 +828,42 @@ func RenderLiveBar(state *LiveBarState) {
 				mini := state.CollapsedMini != nil && state.CollapsedMini.Get()
 				if mini {
 					expandLbl := func() string {
-						if isChineseLang(state.Lang.Get()) {
-							return "展开 Dive Makeup"
+						return v071Label(state.Lang.Get(), "expand_livebar")
+					}
+					if state.DisableManualPointerDrag {
+						dragLbl := func() string {
+							return v071Label(state.Lang.Get(), "drag_floating_bar")
 						}
-						return "Expand Dive Makeup"
+						// Wayland: outer 44×44 ring provides pure native .DragWindow() (zero click/pointer);
+						// inner 30×30 orb hit target provides pure .OnClick() expand (AST-separated nodes).
+						ui.Box().Style(
+							s.Width(liveBarMiniSize),
+							s.Height(liveBarMiniSize),
+							s.Radius(999),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Background(tokGlassSurface),
+							s.BorderWidth(1),
+							s.BorderColor(tokGlassOuterRim),
+							s.Shadow(shadowFloating, shadowGlassRim),
+							s.Cursor(s.CursorGrab),
+						).Material(glacierIslandMaterial(true)).Label(dragLbl).DragWindow().Children(func() {
+							ui.Box().Style(
+								s.Width(30),
+								s.Height(30),
+								s.Radius(999),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Cursor(s.CursorPointer),
+							).Label(expandLbl).OnClick(func() {
+								if state.CollapsedMini != nil {
+									state.CollapsedMini.Set(false)
+								}
+							}).Children(func() {
+								RenderGlacierOrb(26, state.currentOrbState, reduceFn)
+							})
+						})
+						return
 					}
 					ui.Box().Style(
 						s.Width(liveBarMiniSize),
@@ -627,10 +876,12 @@ func RenderLiveBar(state *LiveBarState) {
 						s.BorderColor(tokGlassOuterRim),
 						s.Shadow(shadowFloating, shadowGlassRim),
 						s.Cursor(s.CursorPointer),
-					).Material(glacierIslandMaterial(true)).Label(expandLbl).OnClick(func() {
-						if state.CollapsedMini != nil {
-							state.CollapsedMini.Set(false)
-						}
+					).Material(glacierIslandMaterial(true)).Label(expandLbl).OnPointer(func(ev ui.PointerEvent) {
+						state.ensureDragSession().HandlePointer(ev, func() {
+							if state.CollapsedMini != nil {
+								state.CollapsedMini.Set(false)
+							}
+						})
 					}).Children(func() {
 						RenderGlacierOrb(32, state.currentOrbState, reduceFn)
 					})
@@ -639,16 +890,10 @@ func RenderLiveBar(state *LiveBarState) {
 
 				gearFocused := ui.NewSignal(false)
 				collapseLbl := func() string {
-					if isChineseLang(state.Lang.Get()) {
-						return "收起为悬浮球"
-					}
-					return "Collapse to mini orb"
+					return v071Label(state.Lang.Get(), "collapse_mini_orb")
 				}
 				promptLbl := func() string {
-					if isChineseLang(state.Lang.Get()) {
-						return "问我..."
-					}
-					return "Ask Dive..."
+					return v071Label(state.Lang.Get(), "ask_placeholder")
 				}
 				promptTextFn := func() string {
 					if state.Listening != nil && state.Listening.Get() {
@@ -664,17 +909,17 @@ func RenderLiveBar(state *LiveBarState) {
 					return promptLbl()
 				}
 				gearLbl := func() string {
-					if isChineseLang(state.Lang.Get()) {
-						return "快捷设置"
-					}
-					return "Quick Settings"
+					return v071Label(state.Lang.Get(), "quick_settings_btn")
 				}
 
-				ui.Row().Style(
+				dragLbl := func() string {
+					return v071Label(state.Lang.Get(), "drag_floating_bar")
+				}
+				ui.Row().DragWindow().Style(
 					s.Width(liveBarCompactWidth),
 					s.Height(liveBarCompactHeight),
-					s.Padding(s.Pad(0, 6, 0, 8)),
-					s.Gap(6),
+					s.Padding(s.Pad(0, 6, 0, 6)),
+					s.Gap(5),
 					s.Align(s.Center),
 					s.Radius(barRadius),
 					s.Background(tokGlassSurface),
@@ -686,6 +931,31 @@ func RenderLiveBar(state *LiveBarState) {
 						state.Hovered.Set(in)
 					}
 				}).Children(func() {
+					// Subtle 6-dot native window drag handle (pure .DragWindow(), zero click/pointer).
+					ui.Box().Style(
+						s.Width(12),
+						s.Height(28),
+						s.NoShrink(true),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorGrab),
+					).Label(dragLbl).DragWindow().Draw(func(p *ui.Painter, r ui.Rect) {
+						if p == nil || r.Empty() {
+							return
+						}
+						dotColor := s.RGBA(100, 116, 139, 0.45)
+						if state.Theme != nil && state.Theme.Get() == ThemeDark {
+							dotColor = s.RGBA(203, 213, 225, 0.42)
+						}
+						cx := r.X + r.W*0.5
+						cy := r.Y + r.H*0.5
+						for _, ox := range []float32{-3, 1} {
+							for _, oy := range []float32{-6, -1, 4} {
+								p.Fill(ui.Rect{X: cx + ox, Y: cy + oy, W: 2, H: 2}, dotColor, 1)
+							}
+						}
+					})
+
 					// Left Mascot Orb: toggles 260×44 <-> 44×44 mini-orb.
 					ui.Box().Style(
 						s.Width(30),
@@ -703,16 +973,18 @@ func RenderLiveBar(state *LiveBarState) {
 						RenderGlacierOrb(26, state.currentOrbState, reduceFn)
 					})
 
-					// Center prompt trigger (opens pixel-flush IslandSheet prompt mode).
-					ui.Row().DragWindow().Style(
+					// Center prompt trigger (thresholded manual drag >= 4 DIP; short tap opens IslandSheet).
+					ui.Row().Style(
 						s.Grow(1),
 						s.MinWidth(0),
 						s.Height(32),
 						s.Gap(6),
 						s.Align(s.Center),
 						s.Cursor(s.CursorPointer),
-					).Label(promptLbl).OnClick(func() {
-						openSheet(IslandModePrompt)
+					).Label(promptLbl).OnPointer(func(ev ui.PointerEvent) {
+						state.ensureDragSession().HandlePointer(ev, func() {
+							openSheet(IslandModePrompt)
+						})
 					}).Children(func() {
 						ui.Show(state.Listening, func() {
 							RenderVoiceWaveWithRMS(func() bool { return state.Listening.Get() }, micRMSFn, reduceFn)

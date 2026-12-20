@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -362,6 +363,9 @@ func approvalPromptFromChallenge(ch ipc.ApprovalChallengePayload, expiresAt time
 		Epoch:                 ch.Epoch,
 		Source:                ch.PrincipalID,
 		TargetApp:             ch.TargetAppID,
+		TargetX:               ch.TargetX,
+		TargetY:               ch.TargetY,
+		HasTarget:             ch.HasTarget,
 		ActionSummary:         ch.Summary,
 		TypedEcho:             ch.TypedEcho,
 		SensitiveRedacted:     ch.SensitiveRedacted,
@@ -382,6 +386,9 @@ type ApprovalPrompt struct {
 	Epoch                 uint64
 	Source                string
 	TargetApp             string
+	TargetX               float64
+	TargetY               float64
+	HasTarget             bool
 	ActionSummary         string
 	TypedEcho             string // Exact text to be injected (ALWAYS redacted to "<redacted>" when SensitiveRedacted is true)
 	SensitiveRedacted     bool   // True when targeting password/secure input so echo is strictly "<redacted>"
@@ -817,15 +824,161 @@ func (m *ApprovalModel) decideApprovedFromGesture() {
 	}
 }
 
+const (
+	approvalWindowWidth   = 460
+	approvalWindowHeight  = 280
+	approvalCornerMargin  = 24
+	approvalTargetClearPx = 32
+)
+
+var defaultApprovalFallbackPos = mygo.Point{X: 80, Y: 80}
+
+func approvalDisplayUsableRect(d mygo.Display) (mygo.Rectangle, bool) {
+	if d.WorkArea.Width > 0 && d.WorkArea.Height > 0 {
+		return d.WorkArea, true
+	}
+	if d.Bounds.Width > 0 && d.Bounds.Height > 0 {
+		return d.Bounds, true
+	}
+	return mygo.Rectangle{}, false
+}
+
+func approvalRectContainsHalfOpen(r mygo.Rectangle, x, y float64) bool {
+	if r.Width <= 0 || r.Height <= 0 {
+		return false
+	}
+	return x >= float64(r.X) && x < float64(r.X+r.Width) &&
+		y >= float64(r.Y) && y < float64(r.Y+r.Height)
+}
+
+func approvalDisplayContainsPoint(d mygo.Display, x, y float64) bool {
+	if d.Bounds.Width > 0 && d.Bounds.Height > 0 {
+		return approvalRectContainsHalfOpen(d.Bounds, x, y)
+	}
+	return approvalRectContainsHalfOpen(d.WorkArea, x, y)
+}
+
+func approvalWindowHitsTarget(pos mygo.Point, winW, winH int, targetX, targetY float64) bool {
+	return targetX >= float64(pos.X-approvalTargetClearPx) &&
+		targetX <= float64(pos.X+winW+approvalTargetClearPx) &&
+		targetY >= float64(pos.Y-approvalTargetClearPx) &&
+		targetY <= float64(pos.Y+winH+approvalTargetClearPx)
+}
+
+// computeSafeApprovalCorner picks a WorkArea-clamped safe screen corner (24px margin)
+// that never overlaps an optional target coordinate (32px clearance buffer).
+// Preference order: top-left, bottom-right, top-right, bottom-left.
+// Falls back to {80, 80} when no valid display is available.
+func computeSafeApprovalCorner(winW, winH int, displays []mygo.Display, targetX, targetY float64, hasTarget bool) mygo.Point {
+	if winW <= 0 {
+		winW = approvalWindowWidth
+	}
+	if winH <= 0 {
+		winH = approvalWindowHeight
+	}
+	if hasTarget && (math.IsNaN(targetX) || math.IsInf(targetX, 0) || math.IsNaN(targetY) || math.IsInf(targetY, 0)) {
+		hasTarget = false
+	}
+
+	var wa mygo.Rectangle
+	haveChosen := false
+
+	if hasTarget {
+		for _, d := range displays {
+			rect, ok := approvalDisplayUsableRect(d)
+			if !ok {
+				continue
+			}
+			if approvalDisplayContainsPoint(d, targetX, targetY) {
+				wa = rect
+				haveChosen = true
+				break
+			}
+		}
+	}
+	if !haveChosen {
+		for _, d := range displays {
+			rect, ok := approvalDisplayUsableRect(d)
+			if !ok {
+				continue
+			}
+			if !haveChosen {
+				wa = rect
+				haveChosen = true
+			}
+			if d.Primary {
+				wa = rect
+				haveChosen = true
+				break
+			}
+		}
+	}
+	if !haveChosen {
+		return defaultApprovalFallbackPos
+	}
+
+	leftX := wa.X + approvalCornerMargin
+	rightX := wa.X + wa.Width - winW - approvalCornerMargin
+	if wa.Width < winW+2*approvalCornerMargin {
+		leftX = wa.X
+		rightX = max(wa.X, wa.X+wa.Width-winW)
+	}
+	topY := wa.Y + approvalCornerMargin
+	bottomY := wa.Y + wa.Height - winH - approvalCornerMargin
+	if wa.Height < winH+2*approvalCornerMargin {
+		topY = wa.Y
+		bottomY = max(wa.Y, wa.Y+wa.Height-winH)
+	}
+
+	candidates := [4]mygo.Point{
+		{X: leftX, Y: topY},
+		{X: rightX, Y: bottomY},
+		{X: rightX, Y: topY},
+		{X: leftX, Y: bottomY},
+	}
+	if !hasTarget {
+		return candidates[0]
+	}
+	for _, p := range candidates {
+		if !approvalWindowHitsTarget(p, winW, winH, targetX, targetY) {
+			return p
+		}
+	}
+
+	// Screen is too small for any corner to clear the target buffer; pick the
+	// clamped corner whose center is farthest from the target coordinate.
+	best := candidates[0]
+	bestDistSq := -1.0
+	halfW := float64(winW) / 2
+	halfH := float64(winH) / 2
+	for _, p := range candidates {
+		dx := (float64(p.X) + halfW) - targetX
+		dy := (float64(p.Y) + halfH) - targetY
+		distSq := dx*dx + dy*dy
+		if distSq > bestDistSq {
+			bestDistSq = distSq
+			best = p
+		}
+	}
+	return best
+}
+
+func safeApprovalWindowPosition(targetX, targetY float64, hasTarget bool) mygo.Point {
+	return computeSafeApprovalCorner(approvalWindowWidth, approvalWindowHeight, mygo.Screen.Displays(), targetX, targetY, hasTarget)
+}
+
 // ApprovalWindowOptions creates a fixed-position, standard, non-click-through security dialog.
 // NEVER uses SetInputRegion, NEVER places over target coordinates, and consumes activation clicks.
+// Uses defaultApprovalFallbackPos directly so unit tests and headless callers never block on the
+// MyGo main loop; live UI entrypoints override opts.Position inside App.WhenReady via
+// safeApprovalWindowPosition(targetX, targetY, hasTarget).
 func ApprovalWindowOptions(m *ApprovalModel) mygo.WindowOptions {
-	pos := &mygo.Point{X: 80, Y: 80}
+	pos := defaultApprovalFallbackPos
 	return mygo.WindowOptions{
 		Title:                  "Dive Makeup Security Approval",
-		Width:                  460,
-		Height:                 280,
-		Position:               pos,
+		Width:                  approvalWindowWidth,
+		Height:                 approvalWindowHeight,
+		Position:               &pos,
 		UseContentSize:         true,
 		AlwaysOnTop:            true,
 		DisableResize:          true,
@@ -1041,9 +1194,47 @@ const (
 	decisionCallTimeout = 5 * time.Second
 	decisionRetryDelay  = 150 * time.Millisecond
 	expiryCallTimeout   = 3 * time.Second
+	boundsCallTimeout   = 300 * time.Millisecond
 )
 
 type decisionSendFn func(ctx context.Context, payload ipc.ApprovalDecisionPayload) error
+type boundsSendFn func(ctx context.Context, payload ipc.ApprovalWindowBoundsPayload) error
+
+func windowOuterRect(w *mygo.Window, fallbackPos mygo.Point) domain.Rect {
+	if w != nil {
+		b := w.Bounds()
+		if b.Width > 0 && b.Height > 0 {
+			return domain.Rect{
+				X:      float64(b.X),
+				Y:      float64(b.Y),
+				Width:  float64(b.Width),
+				Height: float64(b.Height),
+			}
+		}
+	}
+	return domain.Rect{
+		X:      float64(fallbackPos.X),
+		Y:      float64(fallbackPos.Y),
+		Width:  float64(approvalWindowWidth),
+		Height: float64(approvalWindowHeight),
+	}
+}
+
+func reportApprovalWindowBounds(parentCtx context.Context, send boundsSendFn, chID string, epoch uint64, b domain.Rect) error {
+	if send == nil || strings.TrimSpace(chID) == "" || epoch == 0 || !b.Valid() {
+		return nil
+	}
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	callCtx, cancel := context.WithTimeout(parentCtx, boundsCallTimeout)
+	defer cancel()
+	return send(callCtx, ipc.ApprovalWindowBoundsPayload{
+		ChallengeID: chID,
+		Epoch:       epoch,
+		Bounds:      b,
+	})
+}
 
 func isTerminalApprovalError(err error) bool {
 	if err == nil {
@@ -1134,6 +1325,15 @@ func (c *persistentApprovalCoordinator) hasActive() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.activeChallenge != nil
+}
+
+func (c *persistentApprovalCoordinator) activeIdentity() (string, uint64, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.activeChallenge == nil {
+		return "", 0, false
+	}
+	return c.activeChallenge.ChallengeID, c.activeChallenge.Epoch, true
 }
 
 func (c *persistentApprovalCoordinator) matches(cid string, epoch uint64) bool {
@@ -1291,13 +1491,45 @@ func runPersistentApprovalUI(client *ipc.Client, logger *slog.Logger) {
 	mygo.App.SetLanguages("en", "zh-Hans", "zh-Hant", "ja", "de", "ko", "es", "fr")
 	mygo.App.WhenReady(func() {
 		opts := ApprovalWindowOptions(model)
+		pos := safeApprovalWindowPosition(0, 0, false)
+		opts.Position = &pos
 		opts.Hidden = true
+		lastSetPos := pos
 		w := mygo.NewWindow(opts)
 		w.SetContentProtection(true)
 		if len(approvalAppIconPNG) > 0 {
 			_ = w.SetIcon(approvalAppIconPNG)
 		}
-		coord := &persistentApprovalCoordinator{
+		sendBounds := func(ctx context.Context, payload ipc.ApprovalWindowBoundsPayload) error {
+			return client.Call(ctx, ipc.MsgApprovalWindowBounds, payload, nil)
+		}
+		type boundsReport struct {
+			challengeID string
+			epoch       uint64
+			bounds      domain.Rect
+		}
+		boundsCh := make(chan boundsReport, 1)
+		enqueueBounds := func(chID string, epoch uint64, b domain.Rect) {
+			if strings.TrimSpace(chID) == "" || epoch == 0 || !b.Valid() {
+				return
+			}
+			rep := boundsReport{challengeID: chID, epoch: epoch, bounds: b}
+			// Keep-latest non-blocking push so UI callbacks (OnMove / showWindow) never block on IPC.
+			select {
+			case boundsCh <- rep:
+			default:
+				select {
+				case <-boundsCh:
+				default:
+				}
+				select {
+				case boundsCh <- rep:
+				default:
+				}
+			}
+		}
+		var coord *persistentApprovalCoordinator
+		coord = &persistentApprovalCoordinator{
 			model:  model,
 			logger: logger,
 			send: func(ctx context.Context, payload ipc.ApprovalDecisionPayload) error {
@@ -1305,16 +1537,48 @@ func runPersistentApprovalUI(client *ipc.Client, logger *slog.Logger) {
 			},
 			runOnUI: w.Update,
 			showWindow: func() {
+				pos := safeApprovalWindowPosition(model.Prompt.TargetX, model.Prompt.TargetY, model.Prompt.HasTarget)
+				lastSetPos = pos
+				w.SetPosition(pos.X, pos.Y)
+				preBounds := windowOuterRect(w, pos)
+				if chID, epoch, ok := coord.activeIdentity(); ok {
+					enqueueBounds(chID, epoch, preBounds)
+				}
 				w.Show()
 				w.Focus()
+				if shownBounds := windowOuterRect(w, pos); shownBounds != preBounds {
+					if chID, epoch, ok := coord.activeIdentity(); ok {
+						enqueueBounds(chID, epoch, shownBounds)
+					}
+				}
 			},
 			hideWindow:    w.Hide,
 			callTimeout:   decisionCallTimeout,
 			retryDelay:    decisionRetryDelay,
 			expiryTimeout: expiryCallTimeout,
 		}
+		go func() {
+			for {
+				select {
+				case <-client.Done():
+					return
+				case rep := <-boundsCh:
+					if !coord.matches(rep.challengeID, rep.epoch) {
+						continue
+					}
+					if err := reportApprovalWindowBounds(context.Background(), sendBounds, rep.challengeID, rep.epoch, rep.bounds); err != nil && !isTerminalApprovalError(err) {
+						logger.Warn("failed to sync approval window bounds", "challenge_id", rep.challengeID, "epoch", rep.epoch, "err", err)
+					}
+				}
+			}
+		}()
 		w.OnShow(func() {
 			model.MarkShown()
+		})
+		w.OnMove(func() {
+			if chID, epoch, ok := coord.activeIdentity(); ok && w.IsVisible() {
+				enqueueBounds(chID, epoch, windowOuterRect(w, lastSetPos))
+			}
 		})
 		w.OnFocus(func() {
 			model.OnWindowFocus(coord.hasActive() && w.IsVisible())
@@ -1375,6 +1639,8 @@ func runPersistentApprovalUI(client *ipc.Client, logger *slog.Logger) {
 						}(chCopy)
 						continue
 					}
+					// 1. Reposition the hidden window on the UI thread and read its real outer bounds.
+					boundsReady := make(chan domain.Rect, 1)
 					w.Update(func() {
 						coord.setActive(chCopy)
 						model.LoadPrompt(approvalPromptFromChallenge(chCopy, expiresAt))
@@ -1383,8 +1649,42 @@ func runPersistentApprovalUI(client *ipc.Client, logger *slog.Logger) {
 						if w.IsVisible() {
 							w.Hide()
 						}
+						pos := safeApprovalWindowPosition(model.Prompt.TargetX, model.Prompt.TargetY, model.Prompt.HasTarget)
+						lastSetPos = pos
+						w.SetPosition(pos.X, pos.Y)
+						boundsReady <- windowOuterRect(w, pos)
+					})
+					var preBounds domain.Rect
+					select {
+					case preBounds = <-boundsReady:
+					case <-client.Done():
+						quitting.Store(true)
+						w.Update(func() {
+							model.Invalidate()
+							w.Hide()
+							mygo.App.Quit()
+						})
+						return
+					}
+					// 2. Synchronously send real outer window bounds to broker BEFORE showing the window
+					// so watcher.SetApprovalWindowRect covers the exact dialog rect from the first frame.
+					if err := reportApprovalWindowBounds(context.Background(), sendBounds, chCopy.ChallengeID, chCopy.Epoch, preBounds); err != nil && !isTerminalApprovalError(err) {
+						logger.Warn("failed to report approval window bounds before show", "challenge_id", chCopy.ChallengeID, "epoch", chCopy.Epoch, "err", err)
+					}
+					// 3. Show & focus only if this challenge is still active and unexpired, and re-sync
+					// asynchronously if the OS clamped window bounds on Show (e.g., menu bar offset).
+					w.Update(func() {
+						if !coord.matches(chCopy.ChallengeID, chCopy.Epoch) {
+							return
+						}
+						if !expiresAt.IsZero() && !time.Now().Before(expiresAt) {
+							return
+						}
 						w.Show()
 						w.Focus()
+						if shownBounds := windowOuterRect(w, lastSetPos); shownBounds != preBounds {
+							enqueueBounds(chCopy.ChallengeID, chCopy.Epoch, shownBounds)
+						}
 					})
 					// Automatically expire challenge and notify broker fail-closed before clearing.
 					if ttl := time.Until(expiresAt); ttl > 0 {
@@ -1398,6 +1698,8 @@ func runPersistentApprovalUI(client *ipc.Client, logger *slog.Logger) {
 								coord.expireChallenge(context.Background(), cid, epoch)
 							}
 						}(chCopy.ChallengeID, chCopy.Epoch, ttl+25*time.Millisecond)
+					} else if !expiresAt.IsZero() {
+						go coord.expireChallenge(context.Background(), chCopy.ChallengeID, chCopy.Epoch)
 					}
 				case <-client.Done():
 					quitting.Store(true)
@@ -1421,7 +1723,10 @@ func runPersistentApprovalUI(client *ipc.Client, logger *slog.Logger) {
 func runSingleApprovalUI(model *ApprovalModel, logger *slog.Logger) {
 	mygo.App.SetLanguages("en", "zh-Hans", "zh-Hant", "ja", "de", "ko", "es", "fr")
 	mygo.App.WhenReady(func() {
-		w := mygo.NewWindow(ApprovalWindowOptions(model))
+		opts := ApprovalWindowOptions(model)
+		pos := safeApprovalWindowPosition(model.Prompt.TargetX, model.Prompt.TargetY, model.Prompt.HasTarget)
+		opts.Position = &pos
+		w := mygo.NewWindow(opts)
 		w.SetContentProtection(true)
 		if len(approvalAppIconPNG) > 0 {
 			_ = w.SetIcon(approvalAppIconPNG)

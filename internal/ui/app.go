@@ -8,6 +8,7 @@ import (
 	"image"
 	"log/slog"
 	"math"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -615,6 +616,10 @@ type DesktopApp struct {
 	showInSeq                     atomic.Uint64
 	cliDiscoverSeq                atomic.Uint64
 	cliProbeSeq                   atomic.Uint64
+	localProbeSeq                 atomic.Uint64
+	providerSelectionSeq          atomic.Uint64
+	providerCommitMu              sync.Mutex
+	onboardingLocalDLSeq          atomic.Uint64
 	customInstrSeq                atomic.Uint64
 	customInstrTimerMu            sync.Mutex
 	customInstrTimer              *time.Timer
@@ -1154,6 +1159,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 		app.Settings.LangPref.Set(NormalizeLanguagePref(string(opts.Lang)))
 	}
 	app.Onboarding = NewOnboardingUIState(sharedLang, core.OnboardingState(), perms)
+	app.Onboarding.SyncLocalEndpointsFromConfig(initCfg.LocalLLM)
 	providerReadyInit := initCfg.Provider.Active != config.ProviderMock &&
 		(keyConfigured || (initCfg.Provider.Active == config.ProviderCustom && config.IsLoopbackEndpoint(initCfg.Provider.CustomBaseURL)))
 	app.Onboarding.ProviderReady.Set(providerReadyInit)
@@ -1650,8 +1656,21 @@ func (a *DesktopApp) wireSkillsPanel(smokeExit bool) {
 		if snap == nil || snap.Aborted {
 			return nil
 		}
+		var trust skills.TrustTier
+		var verified bool
+		a.skillsMu.Lock()
+		reg := a.skillsReg
+		a.skillsMu.Unlock()
+		if reg != nil {
+			if doc, ok := reg.Get(snap.SkillName); ok && doc != nil {
+				trust = doc.Trust
+				verified = !doc.Unverified
+			}
+		}
 		return &SkillRunStatus{
 			SkillName:             snap.SkillName,
+			Trust:                 trust,
+			Verified:              verified,
 			StepIndex:             snap.StepIndex,
 			TotalSteps:            snap.TotalSteps,
 			StepTitle:             snap.Title,
@@ -2959,9 +2978,9 @@ func buildOfflineSandboxReplaySteps(lang Language) (string, string, []ReplayStep
 				ID:     fmt.Sprintf("replay_%s_%d", sb.ID, i),
 			})
 		}
-		sbTitle := sb.TitleEN
-		if lang == LangZH || lang == LangZHTW {
-			sbTitle = sb.TitleZH
+		sbTitle := localizedSandboxTitle(sb.ID, lang)
+		if sbTitle == "" {
+			sbTitle = sb.TitleEN
 		}
 		steps = append(steps, ReplayStep{
 			Seq:         seq,
@@ -3075,17 +3094,7 @@ func routingPresetForConfig(cfg config.Config) string {
 }
 
 func formatSessionBudgetSummary(lang Language, b config.BudgetConfig) string {
-	zh := isChineseLang(lang)
-	if b.HardCostLimitUSD > 0 {
-		if zh {
-			return fmt.Sprintf("最长 %d 分钟 · 上限 $%.2f", b.MaxSessionMinutes, b.HardCostLimitUSD)
-		}
-		return fmt.Sprintf("Max %d min · Cap $%.2f", b.MaxSessionMinutes, b.HardCostLimitUSD)
-	}
-	if zh {
-		return fmt.Sprintf("最长 %d 分钟 · 本地统计", b.MaxSessionMinutes)
-	}
-	return fmt.Sprintf("Max %d min · Local tracking", b.MaxSessionMinutes)
+	return localizedBudgetSummary(lang, b)
 }
 
 func (a *DesktopApp) cancelCustomInstrTimer() {
@@ -3211,6 +3220,20 @@ func (a *DesktopApp) cancelLiveBarGlide() {
 	}
 }
 
+func (a *DesktopApp) nextProviderSelectionSeq() uint64 {
+	if a == nil {
+		return 0
+	}
+	return a.providerSelectionSeq.Add(1)
+}
+
+func (a *DesktopApp) isCurrentProviderSelectionSeq(seq uint64) bool {
+	if a == nil {
+		return false
+	}
+	return a.providerSelectionSeq.Load() == seq
+}
+
 func (a *DesktopApp) syncOnboardingLocalDownload(snap LocalLLMSnapshot) {
 	if a == nil || a.Dispatcher == nil || a.Onboarding == nil {
 		return
@@ -3223,15 +3246,57 @@ func (a *DesktopApp) syncOnboardingLocalDownload(snap LocalLLMSnapshot) {
 	if pct > 100 {
 		pct = 100
 	}
+	downloaded := slices.Clone(snap.DownloadedModels)
+	errTxt := strings.TrimSpace(snap.ErrorText)
+	dlSelSeq := a.onboardingLocalDLSeq.Load()
 	a.Dispatcher.Post(WindowRoleOnboarding, func() {
 		if a.Onboarding == nil {
 			return
 		}
+		wasBusy := a.Onboarding.LocalDownloadBusy != nil && a.Onboarding.LocalDownloadBusy.Peek()
 		if a.Onboarding.LocalDownloadBusy != nil {
 			a.Onboarding.LocalDownloadBusy.Set(busy)
 		}
 		if a.Onboarding.LocalDownloadPct != nil {
 			a.Onboarding.LocalDownloadPct.Set(pct)
+		}
+		if busy || errTxt != "" || !wasBusy {
+			return
+		}
+		if dlSelSeq != 0 && !a.isCurrentProviderSelectionSeq(dlSelSeq) {
+			return
+		}
+		if a.Onboarding.SelectedLocalBackend == nil || !strings.EqualFold(strings.TrimSpace(a.Onboarding.SelectedLocalBackend.Peek()), string(config.LocalRuntimeEmbedded)) {
+			return
+		}
+		cleanModel := effectiveModelDraftPeek(a.Onboarding.CustomLocalModelDraft, a.Onboarding.SelectedLocalModel)
+		targetID := config.DefaultLocalModelID
+		servedModel := config.DefaultOllamaVisionModel
+		if spec, found := config.LookupLocalModel(cleanModel); found {
+			targetID = spec.ID
+			servedModel = spec.ServedModelName
+		} else if cleanModel != "" {
+			targetID = cleanModel
+			servedModel = cleanModel
+		}
+		if !slices.Contains(downloaded, targetID) {
+			return
+		}
+		if dlSelSeq != 0 {
+			a.onboardingLocalDLSeq.CompareAndSwap(dlSelSeq, 0)
+		}
+		lang := a.currentLangSnapshot()
+		if a.Onboarding.Lang != nil {
+			lang = a.Onboarding.Lang.Get()
+		}
+		if a.Onboarding.ProviderReady != nil {
+			a.Onboarding.ProviderReady.Set(true)
+		}
+		if a.Onboarding.LocalStatusError != nil {
+			a.Onboarding.LocalStatusError.Set(false)
+		}
+		if a.Onboarding.LocalStatusText != nil {
+			a.Onboarding.LocalStatusText.Set(v050Label(lang, "local_connected") + " · " + servedModel)
 		}
 	})
 }
@@ -3334,11 +3399,7 @@ func (a *DesktopApp) handleQuickInputToggleMic() {
 		if a.Dispatcher != nil {
 			a.Dispatcher.Post(WindowRoleQuickInput, func() {
 				if a.QuickInput != nil && a.QuickInput.StatusHint != nil {
-					if isChineseLang(a.QuickInput.Lang.Get()) {
-						a.QuickInput.StatusHint.Set("麦克风正在其他入口使用中")
-					} else {
-						a.QuickInput.StatusHint.Set("Microphone is active from another control")
-					}
+					a.QuickInput.StatusHint.Set(v071Label(a.QuickInput.Lang.Get(), "status_mic_busy_other"))
 				}
 			})
 		}
@@ -3487,7 +3548,20 @@ var errStalePlatformVerify = errors.New("platform verification superseded")
 func (a *DesktopApp) verifyAndApplyOnboardingPlatform(
 	seq uint64,
 	plat config.PlatformID,
-	pKey, sKey, reg, wsID, cURL string,
+	pKey, sKey, reg, wsID, cURL, selectedModel string,
+	syncQS func(),
+	refreshTrayFn func(),
+) {
+	if a == nil {
+		return
+	}
+	a.verifyAndApplyOnboardingPlatformWithGen(seq, a.providerSelectionSeq.Load(), plat, pKey, sKey, reg, wsID, cURL, selectedModel, syncQS, refreshTrayFn)
+}
+
+func (a *DesktopApp) verifyAndApplyOnboardingPlatformWithGen(
+	seq, selSeq uint64,
+	plat config.PlatformID,
+	pKey, sKey, reg, wsID, cURL, selectedModel string,
 	syncQS func(),
 	refreshTrayFn func(),
 ) {
@@ -3500,9 +3574,9 @@ func (a *DesktopApp) verifyAndApplyOnboardingPlatform(
 	defer config.ZeroBytes(sRaw)
 
 	isStale := func() bool {
-		return a.platformVerifySeq.Load() != seq
+		return a.platformVerifySeq.Load() != seq || !a.isCurrentProviderSelectionSeq(selSeq)
 	}
-	postErr := func(msg string) {
+	postErr := func(buildMsg func(Language) string) {
 		if isStale() || a.Dispatcher == nil {
 			return
 		}
@@ -3510,20 +3584,29 @@ func (a *DesktopApp) verifyAndApplyOnboardingPlatform(
 			if isStale() || a.Onboarding == nil {
 				return
 			}
+			lang := a.currentLangSnapshot()
+			if a.Onboarding.Lang != nil {
+				lang = a.Onboarding.Lang.Get()
+			}
 			a.Onboarding.ProbeBusy.Set(false)
 			a.Onboarding.SetActivatedRoles(nil)
-			a.Onboarding.SetProbeStatus(msg, true)
+			a.Onboarding.SetProbeStatus(buildMsg(lang), true)
 		})
 	}
 
 	spec, ok := config.LookupPlatform(plat)
 	if !ok {
-		postErr(fmt.Sprintf("unknown platform %q", plat))
+		postErr(func(lang Language) string {
+			return localizedOnboardingVerifyStatus(lang, "unknown_platform", string(plat), "", 0)
+		})
 		return
 	}
-	previewCfg, _, err := config.BuildPlatformConfigPatch(a.Core.Config(), plat, reg, cURL, wsID)
+	curCfg := a.Core.Config()
+	previewCfg, _, err := config.BuildPlatformConfigPatchDetailed(curCfg, plat, reg, cURL, wsID, selectedModel)
 	if err != nil {
-		postErr(err.Error())
+		postErr(func(lang Language) string {
+			return localizedOnboardingVerifyStatus(lang, "verify_failed", spec.DisplayName, localizedSettingsError(lang, err), 0)
+		})
 		return
 	}
 	primarySlot := spec.PrimaryKey
@@ -3535,7 +3618,9 @@ func (a *DesktopApp) verifyAndApplyOnboardingPlatform(
 		}
 	}
 	if !spec.KeyOptional && len(pRaw) == 0 {
-		postErr("API key is required for " + spec.DisplayName)
+		postErr(func(lang Language) string {
+			return localizedOnboardingVerifyStatus(lang, "key_required", spec.DisplayName, "", 0)
+		})
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -3546,7 +3631,9 @@ func (a *DesktopApp) verifyAndApplyOnboardingPlatform(
 		return
 	}
 	if probeErr != nil {
-		postErr("Verification failed (existing config unchanged): " + localizedSettingsError(a.currentLangSnapshot(), probeErr))
+		postErr(func(lang Language) string {
+			return localizedOnboardingVerifyStatus(lang, "verify_failed", spec.DisplayName, localizedSettingsError(lang, probeErr), 0)
+		})
 		return
 	}
 	updates := make(map[config.SecretKey][]byte, 2)
@@ -3565,27 +3652,43 @@ func (a *DesktopApp) verifyAndApplyOnboardingPlatform(
 	var secretDeletes []config.SecretKey
 	// Remove any stale custom.api_key when committing an official platform (including Vercel AI Gateway)
 	// so StartLiveSession can never pick up a leftover custom key ahead of the new platform slot.
+	// Also clear stale custom.api_key when switching CustomGateway between distinct non-Vercel hosts
+	// without providing a new key.
 	if !isRawCustomHost && primarySlot != config.SecretKeyCustomAPIKey && (!spec.RequiresDualKey || spec.SecondaryKey != config.SecretKeyCustomAPIKey) {
 		secretDeletes = []config.SecretKey{config.SecretKeyCustomAPIKey}
+	} else if isRawCustomHost && len(pRaw) == 0 {
+		prevOrigin := normalizedOriginFromURL(curCfg.Provider.CustomBaseURL)
+		nextOrigin := normalizedOriginFromURL(previewCfg.Provider.CustomBaseURL)
+		if prevOrigin != "" && nextOrigin != "" && prevOrigin != nextOrigin && !isVercelAIGatewayURL(curCfg.Provider.CustomBaseURL) {
+			secretDeletes = []config.SecretKey{config.SecretKeyCustomAPIKey}
+		}
 	}
 
-	var finalRoles []string
+	var finalRoleCodes []config.ActivatedRoleCode
+	a.providerCommitMu.Lock()
+	if isStale() {
+		a.providerCommitMu.Unlock()
+		return
+	}
 	_, err = a.Core.CommitPlatformBundleFromLatest(func(latest config.Config) (config.Config, error) {
 		if isStale() {
 			return latest, errStalePlatformVerify
 		}
-		next, roles, patchErr := config.BuildPlatformConfigPatch(latest, plat, reg, cURL, wsID)
+		next, roleCodes, patchErr := config.BuildPlatformConfigPatchDetailed(latest, plat, reg, cURL, wsID, selectedModel)
 		if patchErr != nil {
 			return latest, patchErr
 		}
-		finalRoles = roles
+		finalRoleCodes = roleCodes
 		return next, nil
 	}, updates, secretDeletes)
+	a.providerCommitMu.Unlock()
 	if err != nil {
 		if errors.Is(err, errStalePlatformVerify) || isStale() {
 			return
 		}
-		postErr("Save failed (existing config unchanged): " + localizedSettingsError(a.currentLangSnapshot(), err))
+		postErr(func(lang Language) string {
+			return localizedOnboardingVerifyStatus(lang, "save_failed", spec.DisplayName, localizedSettingsError(lang, err), 0)
+		})
 		return
 	}
 	if isStale() {
@@ -3596,12 +3699,20 @@ func (a *DesktopApp) verifyAndApplyOnboardingPlatform(
 			if isStale() || a.Onboarding == nil {
 				return
 			}
+			lang := a.currentLangSnapshot()
+			if a.Onboarding.Lang != nil {
+				lang = a.Onboarding.Lang.Get()
+			}
+			roleLabels := make([]string, 0, len(finalRoleCodes))
+			for _, code := range finalRoleCodes {
+				roleLabels = append(roleLabels, localizedActivatedRole(lang, code))
+			}
 			a.Onboarding.ProbeBusy.Set(false)
 			a.Onboarding.ProviderReady.Set(true)
-			a.Onboarding.SetActivatedRoles(finalRoles)
+			a.Onboarding.SetActivatedRoles(roleLabels)
 			a.Onboarding.APIKeyDraft.Set("")
 			a.Onboarding.SecondaryKeyDraft.Set("")
-			a.Onboarding.SetProbeStatus(fmt.Sprintf("Connected to %s (%dms)", spec.DisplayName, latency.Milliseconds()), false)
+			a.Onboarding.SetProbeStatus(localizedOnboardingVerifyStatus(lang, "connected", spec.DisplayName, "", latency.Milliseconds()), false)
 		})
 		a.Dispatcher.Post(WindowRoleSettings, func() {
 			if a.Settings != nil {
@@ -3620,6 +3731,968 @@ func (a *DesktopApp) verifyAndApplyOnboardingPlatform(
 	if refreshTrayFn != nil {
 		refreshTrayFn()
 	}
+}
+
+func (a *DesktopApp) setCLIAgentsAcrossUI(seq uint64, agents []OnboardingCLIAgent) {
+	if a == nil || a.Dispatcher == nil {
+		return
+	}
+	a.Dispatcher.Post(WindowRoleOnboarding, func() {
+		if a.cliDiscoverSeq.Load() != seq || a.Onboarding == nil {
+			return
+		}
+		a.Onboarding.SetCLIAgents(agents)
+	})
+	a.Dispatcher.Post(WindowRoleSettings, func() {
+		if a.cliDiscoverSeq.Load() != seq || a.Settings == nil || a.Settings.V030 == nil {
+			return
+		}
+		a.Settings.V030.SetCLIAgents(agents)
+	})
+}
+
+func upsertCLIAgentSlice(existing []OnboardingCLIAgent, conv OnboardingCLIAgent) []OnboardingCLIAgent {
+	out := slices.Clone(existing)
+	for i := range out {
+		if strings.EqualFold(out[i].ID, conv.ID) {
+			out[i] = conv
+			return out
+		}
+	}
+	return append(out, conv)
+}
+
+func (a *DesktopApp) syncSettingsConfigAndKeys(latest config.Config) {
+	if a == nil || a.Dispatcher == nil {
+		return
+	}
+	a.Dispatcher.Post(WindowRoleSettings, func() {
+		if a.Settings == nil {
+			return
+		}
+		keySet := a.Settings.KeyConfigured != nil && a.Settings.KeyConfigured.Peek()
+		a.Settings.SyncFromConfig(latest, keySet)
+		if a.Settings.V030 != nil {
+			a.Settings.V030.SyncFromConfig(latest)
+		}
+		a.Settings.refreshAllKeyStatuses()
+	})
+}
+
+func (a *DesktopApp) postCLIBridgeModelInvalidError() {
+	if a == nil || a.Dispatcher == nil {
+		return
+	}
+	a.Dispatcher.Post(WindowRoleOnboarding, func() {
+		if a.Onboarding == nil || a.Onboarding.StatusMessage == nil {
+			return
+		}
+		lang := a.currentLangSnapshot()
+		if a.Onboarding.Lang != nil {
+			lang = a.Onboarding.Lang.Get()
+		}
+		a.Onboarding.StatusMessage.Set(v050Label(lang, "cli_bridge_model_invalid"))
+	})
+	a.Dispatcher.Post(WindowRoleSettings, func() {
+		if a.Settings == nil {
+			return
+		}
+		lang := a.currentLangSnapshot()
+		if a.Settings.Lang != nil {
+			lang = a.Settings.Lang.Get()
+		}
+		a.Settings.setFeedback(v050Label(lang, "cli_bridge_model_invalid"), true)
+	})
+}
+
+func (a *DesktopApp) discoverCLIAgents(allowTier2 bool) {
+	if a == nil || buildflags.IsStoreBuild() {
+		return
+	}
+	a.ipcMu.Lock()
+	lc := a.launcherClient
+	a.ipcMu.Unlock()
+	if lc == nil {
+		return
+	}
+	seq := a.cliDiscoverSeq.Add(1)
+	go func(mySeq uint64, client *uiclient.LauncherClient) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		snap, err := client.CLIBridgeDiscover(ctx, allowTier2)
+		if a.cliDiscoverSeq.Load() != mySeq {
+			return
+		}
+		if err != nil {
+			a.Logger.Warn("CLI bridge discover failed", "err", err)
+			return
+		}
+		agents := make([]OnboardingCLIAgent, 0, len(snap.Agents))
+		for _, ag := range snap.Agents {
+			agents = append(agents, OnboardingCLIAgent{
+				ID:               ag.ID,
+				DisplayName:      ag.DisplayName,
+				Tier:             ag.Tier,
+				Installed:        ag.Installed,
+				Version:          ag.Version,
+				SupportsVision:   ag.SupportsVision,
+				ReadOnlyVerified: ag.ReadOnlyVerified,
+				AuthHint:         ag.AuthHint,
+			})
+		}
+		a.setCLIAgentsAcrossUI(mySeq, agents)
+	}(seq, lc)
+}
+
+func (a *DesktopApp) commitVerifiedCLIBridgeSelection(mySeq uint64, conv OnboardingCLIAgent, allowTier2 bool, cleanModel string, refreshTrayFn func()) {
+	if a == nil {
+		return
+	}
+	a.commitVerifiedCLIBridgeSelectionWithGen(mySeq, a.providerSelectionSeq.Load(), conv, allowTier2, cleanModel, refreshTrayFn)
+}
+
+func (a *DesktopApp) commitVerifiedCLIBridgeSelectionWithGen(mySeq, selSeq uint64, conv OnboardingCLIAgent, allowTier2 bool, cleanModel string, refreshTrayFn func()) {
+	if a == nil || a.Core == nil || buildflags.IsStoreBuild() {
+		return
+	}
+	isStale := func() bool {
+		return a.cliProbeSeq.Load() != mySeq || !a.isCurrentProviderSelectionSeq(selSeq)
+	}
+	if err := config.ValidateCLIBridgeModelID(cleanModel); err != nil {
+		if !isStale() {
+			a.postCLIBridgeModelInvalidError()
+		}
+		return
+	}
+	if !conv.ReadOnlyVerified {
+		return
+	}
+	kind := config.CLIBridgeKind(strings.ToLower(strings.TrimSpace(conv.ID)))
+	if !kind.Valid() || !kind.IsEnabled() || (kind.IsTier2() && !allowTier2) {
+		return
+	}
+	a.providerCommitMu.Lock()
+	if isStale() {
+		a.providerCommitMu.Unlock()
+		return
+	}
+	if _, err := a.Core.SaveConfigPatch(func(c *config.Config) {
+		c.Planner.CLIBridge = kind
+		c.Planner.CLIBridgeTier2OptIn = allowTier2
+		c.Planner.CLIBridgeModel = cleanModel
+	}); err != nil {
+		a.providerCommitMu.Unlock()
+		a.Logger.Warn("persist selected CLI bridge failed", "agent", conv.ID, "err", err)
+		if a.Dispatcher != nil {
+			a.Dispatcher.Post(WindowRoleOnboarding, func() {
+				if isStale() || a.Onboarding == nil || a.Onboarding.CLIProbing == nil {
+					return
+				}
+				a.Onboarding.CLIProbing.Set(false)
+			})
+		}
+		return
+	}
+	a.providerCommitMu.Unlock()
+	if isStale() {
+		return
+	}
+	latest := a.Core.Config()
+	a.syncSettingsConfigAndKeys(latest)
+	if a.Dispatcher != nil {
+		a.Dispatcher.Post(WindowRoleOnboarding, func() {
+			if isStale() || a.Onboarding == nil {
+				return
+			}
+			if a.Onboarding.SelectedCLIID != nil {
+				a.Onboarding.SelectedCLIID.Set(string(kind))
+			}
+			if a.Onboarding.CLITier2OptIn != nil {
+				a.Onboarding.CLITier2OptIn.Set(allowTier2)
+			}
+			if a.Onboarding.SelectedCLIModel != nil {
+				a.Onboarding.SelectedCLIModel.Set(cleanModel)
+			}
+			if a.Onboarding.AppliedCLIModel != nil {
+				a.Onboarding.AppliedCLIModel.Set(cleanModel)
+			}
+			if a.Onboarding.CLIProbing != nil {
+				a.Onboarding.CLIProbing.Set(false)
+			}
+			if a.Onboarding.ProviderReady != nil {
+				a.Onboarding.ProviderReady.Set(true)
+			}
+		})
+	}
+	if refreshTrayFn != nil {
+		refreshTrayFn()
+	}
+}
+
+func (a *DesktopApp) selectCLIAgent(agentID string, allowTier2 bool, modelID string, refreshTrayFn func()) {
+	if a == nil || buildflags.IsStoreBuild() {
+		return
+	}
+	cleanModel := strings.TrimSpace(modelID)
+	if err := config.ValidateCLIBridgeModelID(cleanModel); err != nil {
+		a.postCLIBridgeModelInvalidError()
+		return
+	}
+	cleanID := strings.TrimSpace(agentID)
+	if cleanID == "" || strings.EqualFold(cleanID, string(config.CLIBridgeNone)) {
+		if a.Core == nil {
+			return
+		}
+		seq := a.cliProbeSeq.Add(1)
+		selSeq := a.nextProviderSelectionSeq()
+		isStale := func() bool {
+			return a.cliProbeSeq.Load() != seq || !a.isCurrentProviderSelectionSeq(selSeq)
+		}
+		go func() {
+			a.providerCommitMu.Lock()
+			if isStale() {
+				a.providerCommitMu.Unlock()
+				return
+			}
+			if _, err := a.Core.SaveConfigPatch(func(c *config.Config) {
+				c.Planner.CLIBridge = config.CLIBridgeNone
+				c.Planner.CLIBridgeModel = ""
+				c.Planner.CLIBridgeTier2OptIn = allowTier2
+			}); err != nil {
+				a.providerCommitMu.Unlock()
+				a.Logger.Warn("disable CLI bridge failed", "err", err)
+				return
+			}
+			a.providerCommitMu.Unlock()
+			if isStale() {
+				return
+			}
+			latest := a.Core.Config()
+			a.syncSettingsConfigAndKeys(latest)
+			if a.Dispatcher != nil {
+				a.Dispatcher.Post(WindowRoleOnboarding, func() {
+					if isStale() || a.Onboarding == nil {
+						return
+					}
+					if a.Onboarding.SelectedCLIID != nil {
+						a.Onboarding.SelectedCLIID.Set("")
+					}
+					if a.Onboarding.SelectedCLIModel != nil {
+						a.Onboarding.SelectedCLIModel.Set("")
+					}
+					if a.Onboarding.AppliedCLIModel != nil {
+						a.Onboarding.AppliedCLIModel.Set("")
+					}
+					if a.Onboarding.CustomCLIModelDraft != nil {
+						a.Onboarding.CustomCLIModelDraft.Set("")
+					}
+					if a.Onboarding.CLIProbing != nil {
+						a.Onboarding.CLIProbing.Set(false)
+					}
+				})
+			}
+			if refreshTrayFn != nil {
+				refreshTrayFn()
+			}
+		}()
+		return
+	}
+	kind := config.CLIBridgeKind(strings.ToLower(cleanID))
+	if !kind.Valid() || !kind.IsEnabled() || (kind.IsTier2() && !allowTier2) {
+		return
+	}
+	a.ipcMu.Lock()
+	lc := a.launcherClient
+	a.ipcMu.Unlock()
+	if lc == nil {
+		if a.Dispatcher != nil {
+			a.Dispatcher.Post(WindowRoleSettings, func() {
+				if a.Settings != nil {
+					lang := a.currentLangSnapshot()
+					if a.Settings.Lang != nil {
+						lang = a.Settings.Lang.Get()
+					}
+					a.Settings.setFeedback(v071Label(lang, "cli_bridge_no_launcher"), true)
+				}
+			})
+			a.Dispatcher.Post(WindowRoleOnboarding, func() {
+				if a.Onboarding != nil {
+					if a.Onboarding.CLIProbing != nil {
+						a.Onboarding.CLIProbing.Set(false)
+					}
+					if a.Onboarding.StatusMessage != nil {
+						lang := a.currentLangSnapshot()
+						if a.Onboarding.Lang != nil {
+							lang = a.Onboarding.Lang.Get()
+						}
+						a.Onboarding.StatusMessage.Set(v071Label(lang, "cli_bridge_no_launcher"))
+					}
+				}
+			})
+		}
+		return
+	}
+	seq := a.cliProbeSeq.Add(1)
+	selSeq := a.nextProviderSelectionSeq()
+	isStale := func() bool {
+		return a.cliProbeSeq.Load() != seq || !a.isCurrentProviderSelectionSeq(selSeq)
+	}
+	if a.Dispatcher != nil {
+		a.Dispatcher.Post(WindowRoleOnboarding, func() {
+			if isStale() || a.Onboarding == nil || a.Onboarding.CLIProbing == nil {
+				return
+			}
+			a.Onboarding.CLIProbing.Set(true)
+		})
+	}
+	go func(mySeq, mySelSeq uint64, client *uiclient.LauncherClient, id string, tier2 bool, mdl string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		info, err := client.CLIBridgeProbe(ctx, id, tier2)
+		if isStale() {
+			return
+		}
+		if err != nil {
+			a.Logger.Warn("CLI bridge probe failed", "agent", id, "err", err)
+			if a.Dispatcher != nil {
+				a.Dispatcher.Post(WindowRoleSettings, func() {
+					if isStale() || a.Settings == nil {
+						return
+					}
+					lang := a.currentLangSnapshot()
+					if a.Settings.Lang != nil {
+						lang = a.Settings.Lang.Get()
+					}
+					a.Settings.setFeedback(v071Label(lang, "cli_bridge_unverified_feedback"), true)
+				})
+				a.Dispatcher.Post(WindowRoleOnboarding, func() {
+					if isStale() || a.Onboarding == nil {
+						return
+					}
+					if a.Onboarding.CLIProbing != nil {
+						a.Onboarding.CLIProbing.Set(false)
+					}
+					if a.Onboarding.StatusMessage != nil {
+						lang := a.currentLangSnapshot()
+						if a.Onboarding.Lang != nil {
+							lang = a.Onboarding.Lang.Get()
+						}
+						a.Onboarding.StatusMessage.Set(v071Label(lang, "cli_bridge_unverified_feedback"))
+					}
+				})
+			}
+			return
+		}
+		conv := OnboardingCLIAgent{
+			ID:               info.ID,
+			DisplayName:      info.DisplayName,
+			Tier:             info.Tier,
+			Installed:        info.Installed,
+			Version:          info.Version,
+			SupportsVision:   info.SupportsVision,
+			ReadOnlyVerified: info.ReadOnlyVerified,
+			AuthHint:         info.AuthHint,
+		}
+		if a.Dispatcher != nil {
+			a.Dispatcher.Post(WindowRoleOnboarding, func() {
+				if isStale() || a.Onboarding == nil {
+					return
+				}
+				a.Onboarding.SetCLIAgents(upsertCLIAgentSlice(a.Onboarding.CLIAgents.Peek(), conv))
+				if a.Onboarding.SelectedCLIID != nil {
+					a.Onboarding.SelectedCLIID.Set(conv.ID)
+				}
+				if !conv.ReadOnlyVerified {
+					if a.Onboarding.CLIProbing != nil {
+						a.Onboarding.CLIProbing.Set(false)
+					}
+					if a.Onboarding.StatusMessage != nil {
+						lang := a.currentLangSnapshot()
+						if a.Onboarding.Lang != nil {
+							lang = a.Onboarding.Lang.Get()
+						}
+						a.Onboarding.StatusMessage.Set(v071Label(lang, "cli_bridge_unverified_feedback"))
+					}
+				}
+			})
+			a.Dispatcher.Post(WindowRoleSettings, func() {
+				if isStale() || a.Settings == nil || a.Settings.V030 == nil {
+					return
+				}
+				var cur []OnboardingCLIAgent
+				if a.Settings.V030.CLIAgents != nil {
+					cur = a.Settings.V030.CLIAgents.Peek()
+				}
+				a.Settings.V030.SetCLIAgents(upsertCLIAgentSlice(cur, conv))
+				if !conv.ReadOnlyVerified {
+					lang := a.currentLangSnapshot()
+					if a.Settings.Lang != nil {
+						lang = a.Settings.Lang.Get()
+					}
+					a.Settings.setFeedback(v071Label(lang, "cli_bridge_unverified_feedback"), true)
+				}
+			})
+		}
+		a.commitVerifiedCLIBridgeSelectionWithGen(mySeq, mySelSeq, conv, tier2, mdl, refreshTrayFn)
+	}(seq, selSeq, lc, string(kind), allowTier2, cleanModel)
+}
+
+func parseOnboardingLocalMode(backend string) (config.LocalRuntimeMode, bool) {
+	switch strings.ToLower(strings.TrimSpace(backend)) {
+	case "", string(config.LocalRuntimeEmbedded):
+		return config.LocalRuntimeEmbedded, true
+	case string(config.LocalRuntimeOllama):
+		return config.LocalRuntimeOllama, true
+	case string(config.LocalRuntimeLMStudio):
+		return config.LocalRuntimeLMStudio, true
+	case string(config.LocalRuntimeLemonade):
+		return config.LocalRuntimeLemonade, true
+	case string(config.LocalRuntimeOMLX):
+		return config.LocalRuntimeOMLX, true
+	default:
+		return "", false
+	}
+}
+
+func validateOnboardingLoopbackEndpoint(mode config.LocalRuntimeMode, raw string) (string, error) {
+	ep := strings.TrimSpace(raw)
+	if ep == "" {
+		ep = (config.LocalLLMConfig{}).LoopbackBaseURLForMode(mode)
+	}
+	if !config.IsLoopbackEndpoint(ep) {
+		return "", config.ErrDisallowedEndpoint
+	}
+	u, err := url.Parse(ep)
+	if err != nil || u == nil || !strings.EqualFold(u.Scheme, "http") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", config.ErrDisallowedEndpoint
+	}
+	switch mode {
+	case config.LocalRuntimeOMLX:
+		norm, ok := config.NormalizeOMLXLoopbackURL(ep)
+		if !ok {
+			return "", config.ErrInvalidConfig
+		}
+		return norm, nil
+	case config.LocalRuntimeLemonade:
+		clean := strings.TrimRight(ep, "/")
+		if !strings.HasSuffix(clean, "/v1") && !strings.HasSuffix(clean, "/api/v1") {
+			clean += "/v1"
+		}
+		testCfg := config.LocalLLMConfig{LemonadeBaseURL: clean}
+		if err := testCfg.Validate(); err != nil {
+			return "", err
+		}
+		return clean, nil
+	case config.LocalRuntimeOllama:
+		norm, ok := config.NormalizeOllamaLoopbackURL(ep)
+		if !ok {
+			return "", config.ErrInvalidConfig
+		}
+		return norm, nil
+	case config.LocalRuntimeLMStudio:
+		norm, ok := config.NormalizeLMStudioLoopbackURL(ep)
+		if !ok {
+			return "", config.ErrInvalidConfig
+		}
+		return norm, nil
+	default:
+		return strings.TrimRight(ep, "/"), nil
+	}
+}
+
+func (a *DesktopApp) runOnboardingLocalLoopbackProbe(ctx context.Context, targetMode config.LocalRuntimeMode, cleanEP string, draftTok []byte) (reachable, authReq bool, models []string, emptyKey string) {
+	tok := draftTok
+	if len(tok) == 0 && a.Core != nil {
+		var slot config.SecretKey
+		savedEP := ""
+		curLocal := a.Core.Config().LocalLLM
+		switch targetMode {
+		case config.LocalRuntimeLemonade:
+			slot = config.SecretKeyLocalLemonadeAPIKey
+			savedEP = curLocal.EffectiveLemonadeBaseURL()
+		case config.LocalRuntimeOMLX:
+			slot = config.SecretKeyLocalOMLXAPIKey
+			savedEP = curLocal.EffectiveOMLXBaseURL()
+		}
+		if slot != "" && normalizedOriginFromURL(cleanEP) == normalizedOriginFromURL(savedEP) {
+			if stored, sErr := a.Core.ReadLocalToken(slot); sErr == nil && len(stored) > 0 {
+				defer config.ZeroBytes(stored)
+				tok = stored
+			}
+		}
+	}
+	client := &http.Client{
+		Timeout: 1200 * time.Millisecond,
+		Transport: &http.Transport{
+			Proxy: nil,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	switch targetMode {
+	case config.LocalRuntimeOllama:
+		origin := strings.TrimSuffix(strings.TrimRight(cleanEP, "/"), "/v1")
+		reachable, models = probeOllamaLoopbackURL(ctx, client, origin+"/api/tags")
+		emptyKey = "local_ollama_empty"
+	case config.LocalRuntimeLMStudio:
+		reachable, authReq, models, _ = probeOpenAIModelsLoopbackDetailed(ctx, client, strings.TrimRight(cleanEP, "/")+"/models", nil)
+		emptyKey = "local_lmstudio_empty"
+	case config.LocalRuntimeLemonade:
+		origin := strings.TrimSuffix(strings.TrimSuffix(strings.TrimRight(cleanEP, "/"), "/api/v1"), "/v1")
+		reachable, authReq, models, _ = probeLemonadeLoopback(ctx, client, origin, tok)
+		emptyKey = "local_lemonade_empty"
+	case config.LocalRuntimeOMLX:
+		reachable, authReq, models, _ = probeOpenAIModelsLoopbackDetailed(ctx, client, strings.TrimRight(cleanEP, "/")+"/models", tok)
+		emptyKey = "local_omlx_empty"
+	}
+	return reachable, authReq, models, emptyKey
+}
+
+func (a *DesktopApp) probeOnboardingLocalBackend(backend, endpoint, apiKey string) {
+	if a == nil || a.Dispatcher == nil {
+		return
+	}
+	mode, ok := parseOnboardingLocalMode(backend)
+	if !ok || mode == config.LocalRuntimeEmbedded {
+		return
+	}
+	seq := a.localProbeSeq.Add(1)
+	selSeq := a.providerSelectionSeq.Load()
+	isStale := func() bool {
+		return a.localProbeSeq.Load() != seq || !a.isCurrentProviderSelectionSeq(selSeq)
+	}
+	postStatus := func(models []string, isErr bool, buildMsg func(Language) string) {
+		if isStale() {
+			return
+		}
+		a.Dispatcher.Post(WindowRoleOnboarding, func() {
+			if isStale() || a.Onboarding == nil {
+				return
+			}
+			lang := a.currentLangSnapshot()
+			if a.Onboarding.Lang != nil {
+				lang = a.Onboarding.Lang.Get()
+			}
+			if a.Onboarding.LocalDiscoveredModels != nil {
+				a.Onboarding.LocalDiscoveredModels.Set(slices.Clone(models))
+			}
+			if len(models) > 0 && a.Onboarding.SelectedLocalModel != nil {
+				cur := strings.TrimSpace(a.Onboarding.SelectedLocalModel.Peek())
+				if cur == "" || !slices.Contains(models, cur) {
+					a.Onboarding.SelectedLocalModel.Set(models[0])
+				}
+			}
+			if a.Onboarding.LocalStatusError != nil {
+				a.Onboarding.LocalStatusError.Set(isErr)
+			}
+			if a.Onboarding.LocalStatusText != nil {
+				a.Onboarding.LocalStatusText.Set(buildMsg(lang))
+			}
+		})
+	}
+	ep, err := validateOnboardingLoopbackEndpoint(mode, endpoint)
+	if err != nil {
+		postStatus(nil, true, func(lang Language) string {
+			return v071Label(lang, "local_err_bad_endpoint")
+		})
+		return
+	}
+	tokCopy := []byte(strings.TrimSpace(apiKey))
+	go func(mySeq uint64, targetMode config.LocalRuntimeMode, cleanEP string, draftTok []byte) {
+		defer config.ZeroBytes(draftTok)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		reachable, authReq, models, emptyKey := a.runOnboardingLocalLoopbackProbe(ctx, targetMode, cleanEP, draftTok)
+		if isStale() {
+			return
+		}
+		switch {
+		case reachable && len(models) > 0:
+			postStatus(models, false, func(lang Language) string {
+				return fmt.Sprintf("%s · %d", v050Label(lang, "local_connected"), len(models))
+			})
+		case authReq:
+			postStatus(nil, true, func(lang Language) string {
+				return v050Label(lang, "local_auth_required")
+			})
+		case reachable:
+			postStatus(nil, false, func(lang Language) string {
+				return v050Label(lang, emptyKey)
+			})
+		default:
+			postStatus(nil, true, func(lang Language) string {
+				return v050Label(lang, "local_offline_hint")
+			})
+		}
+	}(seq, mode, ep, tokCopy)
+}
+
+func (a *DesktopApp) applyOnboardingLocalBackend(backend, endpoint, apiKey, modelID string, syncQS func(), refreshTrayFn func()) {
+	if a == nil || a.Core == nil {
+		return
+	}
+	mode, ok := parseOnboardingLocalMode(backend)
+	if !ok {
+		return
+	}
+	selSeq := a.nextProviderSelectionSeq()
+	a.localProbeSeq.Add(1)
+	isStale := func() bool {
+		return !a.isCurrentProviderSelectionSeq(selSeq)
+	}
+	cleanModel := strings.TrimSpace(modelID)
+	rawKey := []byte(strings.TrimSpace(apiKey))
+	postLocalStatus := func(isErr bool, markReady bool, clearDraft bool, buildMsg func(Language) string) {
+		if isStale() || a.Dispatcher == nil {
+			return
+		}
+		a.Dispatcher.Post(WindowRoleOnboarding, func() {
+			if isStale() || a.Onboarding == nil {
+				return
+			}
+			lang := a.currentLangSnapshot()
+			if a.Onboarding.Lang != nil {
+				lang = a.Onboarding.Lang.Get()
+			}
+			if markReady && a.Onboarding.ProviderReady != nil {
+				a.Onboarding.ProviderReady.Set(true)
+			}
+			if clearDraft && a.Onboarding.LocalAPIKeyDraft != nil {
+				a.Onboarding.LocalAPIKeyDraft.Set("")
+			}
+			if a.Onboarding.LocalStatusError != nil {
+				a.Onboarding.LocalStatusError.Set(isErr)
+			}
+			if a.Onboarding.LocalStatusText != nil {
+				a.Onboarding.LocalStatusText.Set(buildMsg(lang))
+			}
+		})
+	}
+	syncOnboardingAfterLocalCommit := func(latest config.Config) {
+		if isStale() || a.Dispatcher == nil {
+			return
+		}
+		a.Dispatcher.Post(WindowRoleOnboarding, func() {
+			if isStale() || a.Onboarding == nil {
+				return
+			}
+			a.Onboarding.SyncLocalEndpointsFromConfig(latest.LocalLLM)
+			if a.Onboarding.SelectedCLIID != nil {
+				a.Onboarding.SelectedCLIID.Set("")
+			}
+			if a.Onboarding.SelectedCLIModel != nil {
+				a.Onboarding.SelectedCLIModel.Set("")
+			}
+			if a.Onboarding.AppliedCLIModel != nil {
+				a.Onboarding.AppliedCLIModel.Set("")
+			}
+			if a.Onboarding.CustomCLIModelDraft != nil {
+				a.Onboarding.CustomCLIModelDraft.Set("")
+			}
+			if a.Onboarding.CLIProbing != nil {
+				a.Onboarding.CLIProbing.Set(false)
+			}
+		})
+	}
+
+	if mode == config.LocalRuntimeEmbedded {
+		// Store / disabled-download builds fail closed BEFORE touching existing configuration.
+		if buildflags.DisableExternalRuntimeDownload || buildflags.IsStoreBuild() {
+			config.ZeroBytes(rawKey)
+			postLocalStatus(true, false, false, func(lang Language) string {
+				return storeLabel(lang, "local_err_store_disabled")
+			})
+			return
+		}
+		activeModelID := config.DefaultLocalModelID
+		servedModel := config.DefaultOllamaVisionModel
+		customGGUF := ""
+		if spec, found := config.LookupLocalModel(cleanModel); found {
+			activeModelID = spec.ID
+			servedModel = spec.ServedModelName
+		} else if strings.HasSuffix(strings.ToLower(cleanModel), ".gguf") {
+			customGGUF = cleanModel
+		} else if cleanModel != "" {
+			activeModelID = cleanModel
+			servedModel = cleanModel
+		}
+		commitEmbeddedConfig := func() (config.Config, error) {
+			a.providerCommitMu.Lock()
+			if isStale() {
+				a.providerCommitMu.Unlock()
+				return config.Config{}, errStalePlatformVerify
+			}
+			if _, err := a.Core.SaveConfigPatch(func(c *config.Config) {
+				c.Profile = config.ProfileCustom
+				c.Provider.Active = config.ProviderCustom
+				c.Provider.CustomProtocol = config.CustomProtocolOpenAI
+				c.Provider.OpenRouterRealtime = false
+				c.Provider.OpenAIResponsesWS = false
+				c.LocalLLM.Enabled = true
+				c.LocalLLM.RuntimeMode = config.LocalRuntimeEmbedded
+				c.LocalLLM.ActiveModelID = activeModelID
+				if customGGUF != "" {
+					c.LocalLLM.CustomGGUFPath = customGGUF
+				}
+				c.Provider.CustomBaseURL = c.LocalLLM.LoopbackBaseURLForMode(config.LocalRuntimeEmbedded)
+				c.Provider.CustomModel = servedModel
+				c.Decision.Strategy = config.DecisionStrategyLocalOnly
+				c.Decision.Backend = config.DecisionBackendLocal
+				c.Grounding.Enabled = false
+				c.Planner.Enabled = false
+				c.Planner.CLIBridge = config.CLIBridgeNone
+				c.Planner.CLIBridgeModel = ""
+				c.Planner.CLIBridgeTier2OptIn = false
+				c.Fallback.Enabled = false
+			}); err != nil {
+				a.providerCommitMu.Unlock()
+				return config.Config{}, err
+			}
+			a.providerCommitMu.Unlock()
+			if isStale() {
+				return config.Config{}, errStalePlatformVerify
+			}
+			latest := a.Core.Config()
+			a.syncSettingsConfigAndKeys(latest)
+			syncOnboardingAfterLocalCommit(latest)
+			if syncQS != nil {
+				syncQS()
+			}
+			if refreshTrayFn != nil {
+				refreshTrayFn()
+			}
+			return latest, nil
+		}
+		go func() {
+			defer config.ZeroBytes(rawKey)
+			if a.Settings == nil || a.Settings.LocalLLM == nil {
+				postLocalStatus(true, false, false, func(lang Language) string {
+					return v050Label(lang, "local_no_launcher")
+				})
+				return
+			}
+			sec := a.Settings.LocalLLM
+			statusCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			snap := LocalLLMSnapshot{PackageFlavor: "thin"}
+			if sec.OnRefreshStatus != nil {
+				if s, err := sec.OnRefreshStatus(statusCtx); err == nil {
+					snap = s
+				}
+			}
+			if isStale() {
+				return
+			}
+			if snap.RuntimeInstalled && (customGGUF != "" || slices.Contains(snap.DownloadedModels, activeModelID)) {
+				if _, err := commitEmbeddedConfig(); err != nil {
+					if errors.Is(err, errStalePlatformVerify) || isStale() {
+						return
+					}
+					postLocalStatus(true, false, false, func(lang Language) string {
+						return localizedSettingsError(lang, err)
+					})
+					return
+				}
+				a.onboardingLocalDLSeq.CompareAndSwap(selSeq, 0)
+				a.syncOnboardingLocalDownload(LocalLLMSnapshot{})
+				postLocalStatus(false, true, false, func(lang Language) string {
+					return v050Label(lang, "local_connected") + " · " + servedModel
+				})
+				return
+			}
+			a.ipcMu.Lock()
+			lc := a.launcherClient
+			a.ipcMu.Unlock()
+			if lc == nil || sec.OnDownloadModel == nil {
+				postLocalStatus(true, false, false, func(lang Language) string {
+					return v050Label(lang, "local_no_launcher")
+				})
+				return
+			}
+			mirrorEnabled := a.Core.Config().LocalLLM.MirrorEnabled
+			a.onboardingLocalDLSeq.Store(selSeq)
+			a.syncOnboardingLocalDownload(LocalLLMSnapshot{DownloadingID: activeModelID, DownloadPercent: 0})
+			dlCtx, dlCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer dlCancel()
+			dlSnap, dlErr := sec.OnDownloadModel(dlCtx, activeModelID, mirrorEnabled)
+			if isStale() {
+				return
+			}
+			if dlErr != nil {
+				a.onboardingLocalDLSeq.CompareAndSwap(selSeq, 0)
+				a.syncOnboardingLocalDownload(LocalLLMSnapshot{})
+				postLocalStatus(true, false, false, func(lang Language) string {
+					return localizeLocalLLMError(lang, dlErr.Error())
+				})
+				return
+			}
+			if dlSnap.ErrorText != "" {
+				a.onboardingLocalDLSeq.CompareAndSwap(selSeq, 0)
+				a.syncOnboardingLocalDownload(dlSnap)
+				postLocalStatus(true, false, false, func(lang Language) string {
+					return localizeLocalLLMError(lang, dlSnap.ErrorText)
+				})
+				return
+			}
+			// Only persist embedded config AFTER runtime/model is ready or download started cleanly.
+			if _, err := commitEmbeddedConfig(); err != nil {
+				a.onboardingLocalDLSeq.CompareAndSwap(selSeq, 0)
+				if errors.Is(err, errStalePlatformVerify) || isStale() {
+					return
+				}
+				a.syncOnboardingLocalDownload(LocalLLMSnapshot{})
+				postLocalStatus(true, false, false, func(lang Language) string {
+					return localizedSettingsError(lang, err)
+				})
+				return
+			}
+			a.syncOnboardingLocalDownload(dlSnap)
+			if dlSnap.DownloadingID != "" && a.Dispatcher != nil {
+				sec.StartDownloadPolling(func(fn func()) {
+					a.Dispatcher.Post(WindowRoleSettings, fn)
+				})
+			} else if dlSnap.ErrorText == "" {
+				a.onboardingLocalDLSeq.CompareAndSwap(selSeq, 0)
+				postLocalStatus(false, true, false, func(lang Language) string {
+					return v050Label(lang, "local_connected") + " · " + servedModel
+				})
+			}
+		}()
+		return
+	}
+
+	ep, err := validateOnboardingLoopbackEndpoint(mode, endpoint)
+	if err != nil {
+		config.ZeroBytes(rawKey)
+		postLocalStatus(true, false, false, func(lang Language) string {
+			return v071Label(lang, "local_err_bad_endpoint")
+		})
+		return
+	}
+	effModel := cleanModel
+	if effModel == "" {
+		effModel = config.DefaultOllamaVisionModel
+	}
+	go func(targetMode config.LocalRuntimeMode, cleanEP, mdl string, tok []byte) {
+		defer config.ZeroBytes(tok)
+		// Verify loopback reachability before committing config or marking ProviderReady=true.
+		probeCtx, probeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		reachable, authReq, _, _ := a.runOnboardingLocalLoopbackProbe(probeCtx, targetMode, cleanEP, tok)
+		probeCancel()
+		if isStale() {
+			return
+		}
+		if authReq {
+			postLocalStatus(true, false, false, func(lang Language) string {
+				return v050Label(lang, "local_auth_required")
+			})
+			return
+		}
+		if !reachable {
+			postLocalStatus(true, false, false, func(lang Language) string {
+				return v050Label(lang, "local_offline_hint")
+			})
+			return
+		}
+		curLocal := a.Core.Config().LocalLLM
+		var keySlot config.SecretKey
+		savedEP := ""
+		switch targetMode {
+		case config.LocalRuntimeLemonade:
+			keySlot = config.SecretKeyLocalLemonadeAPIKey
+			savedEP = curLocal.EffectiveLemonadeBaseURL()
+		case config.LocalRuntimeOMLX:
+			keySlot = config.SecretKeyLocalOMLXAPIKey
+			savedEP = curLocal.EffectiveOMLXBaseURL()
+		}
+		var updates map[config.SecretKey][]byte
+		var deletes []config.SecretKey
+		if keySlot != "" {
+			if len(tok) > 0 {
+				updates = map[config.SecretKey][]byte{keySlot: bytes.Clone(tok)}
+			} else if prevOrig, nextOrig := normalizedOriginFromURL(savedEP), normalizedOriginFromURL(cleanEP); prevOrig != "" && nextOrig != "" && prevOrig != nextOrig {
+				deletes = []config.SecretKey{keySlot}
+			}
+		}
+		defer func() {
+			for k, v := range updates {
+				config.ZeroBytes(v)
+				delete(updates, k)
+			}
+		}()
+		a.providerCommitMu.Lock()
+		if isStale() {
+			a.providerCommitMu.Unlock()
+			return
+		}
+		_, err := a.Core.CommitPlatformBundleFromLatest(func(latest config.Config) (config.Config, error) {
+			if isStale() {
+				return latest, errStalePlatformVerify
+			}
+			next := latest.Clone()
+			next.Profile = config.ProfileCustom
+			next.Provider.Active = config.ProviderCustom
+			next.Provider.CustomProtocol = config.CustomProtocolOpenAI
+			next.Provider.OpenRouterRealtime = false
+			next.Provider.OpenAIResponsesWS = false
+			next.LocalLLM.Enabled = true
+			next.LocalLLM.RuntimeMode = targetMode
+			switch targetMode {
+			case config.LocalRuntimeOllama:
+				next.LocalLLM.OllamaModel = mdl
+				next.LocalLLM.OllamaBaseURL = cleanEP
+				next.Provider.CustomBaseURL = next.LocalLLM.EffectiveOllamaBaseURL()
+			case config.LocalRuntimeLMStudio:
+				next.LocalLLM.LMStudioModel = mdl
+				next.LocalLLM.LMStudioBaseURL = cleanEP
+				next.Provider.CustomBaseURL = next.LocalLLM.EffectiveLMStudioBaseURL()
+			case config.LocalRuntimeLemonade:
+				next.LocalLLM.LemonadeModel = mdl
+				next.LocalLLM.LemonadeBaseURL = cleanEP
+				next.Provider.CustomBaseURL = next.LocalLLM.EffectiveLemonadeBaseURL()
+			case config.LocalRuntimeOMLX:
+				next.LocalLLM.OMLXModel = mdl
+				next.LocalLLM.OMLXBaseURL = cleanEP
+				next.Provider.CustomBaseURL = next.LocalLLM.EffectiveOMLXBaseURL()
+			}
+			next.Provider.CustomModel = mdl
+			next.Decision.Strategy = config.DecisionStrategyLocalOnly
+			next.Decision.Backend = config.DecisionBackendLocal
+			next.Grounding.Enabled = false
+			next.Planner.Enabled = false
+			next.Planner.CLIBridge = config.CLIBridgeNone
+			next.Planner.CLIBridgeModel = ""
+			next.Planner.CLIBridgeTier2OptIn = false
+			next.Fallback.Enabled = false
+			return next, nil
+		}, updates, deletes)
+		a.providerCommitMu.Unlock()
+		if err != nil {
+			if errors.Is(err, errStalePlatformVerify) || isStale() {
+				return
+			}
+			postLocalStatus(true, false, false, func(lang Language) string {
+				return localizedSettingsError(lang, err)
+			})
+			return
+		}
+		if isStale() {
+			return
+		}
+		latest := a.Core.Config()
+		a.syncSettingsConfigAndKeys(latest)
+		syncOnboardingAfterLocalCommit(latest)
+		postLocalStatus(false, true, len(tok) > 0, func(lang Language) string {
+			return v050Label(lang, "local_connected") + " · " + mdl
+		})
+		if syncQS != nil {
+			syncQS()
+		}
+		if refreshTrayFn != nil {
+			refreshTrayFn()
+		}
+	}(mode, ep, effModel, rawKey)
 }
 
 func summarizeActiveProvider(cfg config.Config) string {
@@ -3890,10 +4963,7 @@ func (a *DesktopApp) switchAIModel(cardID string, openSetup func(config.Platform
 	hasKey, _ := a.Core.HasAPIKey(spec.PrimaryKey)
 	if !hasKey {
 		postLocalizedNotice(func(lang Language) string {
-			if isChineseLang(lang) {
-				return "请先为 " + spec.DisplayName + " 配置 API 密钥。"
-			}
-			return "Add an API key for " + spec.DisplayName + " first."
+			return fmt.Sprintf(v071Label(lang, "err_need_api_key_fmt"), spec.DisplayName)
 		})
 		if openSetup != nil {
 			openSetup(targetPlatform)
@@ -3915,10 +4985,7 @@ func (a *DesktopApp) switchAIModel(cardID string, openSetup func(config.Platform
 	if _, probeErr := a.Core.testProviderConnection(probeCtx, nextCfg, spec.PrimaryKey, nil, false); probeErr != nil {
 		postLocalizedNotice(func(lang Language) string {
 			sanitized := localizedSettingsError(lang, probeErr)
-			if isChineseLang(lang) {
-				return "切换失败（已保留当前会话）：" + sanitized
-			}
-			return "Switch failed (current session kept): " + sanitized
+			return fmt.Sprintf(v071Label(lang, "err_switch_failed_fmt"), sanitized)
 		})
 		syncQS()
 		return
@@ -3934,10 +5001,7 @@ func (a *DesktopApp) switchAIModel(cardID string, openSetup func(config.Platform
 	if saveErr != nil {
 		postLocalizedNotice(func(lang Language) string {
 			sanitized := localizedSettingsError(lang, saveErr)
-			if isChineseLang(lang) {
-				return "切换失败（已保留当前会话）：" + sanitized
-			}
-			return "Switch failed (current session kept): " + sanitized
+			return fmt.Sprintf(v071Label(lang, "err_switch_failed_fmt"), sanitized)
 		})
 		if syncQS != nil {
 			syncQS()
@@ -3953,10 +5017,7 @@ func (a *DesktopApp) switchAIModel(cardID string, openSetup func(config.Platform
 			})
 		}
 		postLocalizedNotice(func(lang Language) string {
-			if isChineseLang(lang) {
-				return "已切换至 " + spec.DisplayName + " · 请点击开始或按快捷键重新连接"
-			}
-			return "Switched to " + spec.DisplayName + " · Press hotkey or mic to reconnect"
+			return fmt.Sprintf(v071Label(lang, "status_switched_reconnect_fmt"), spec.DisplayName)
 		})
 		if syncQS != nil {
 			syncQS()
@@ -4065,6 +5126,34 @@ func (a *DesktopApp) persistCustomInstructions(text string) {
 	a.customInstrTimerMu.Unlock()
 }
 
+func isWaylandSession() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("XDG_SESSION_TYPE")), "wayland") ||
+		strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) != ""
+}
+
+func shouldShowTrayForShowInMode(goos string, mode QuickSettingsShowIn) bool {
+	if goos != "darwin" {
+		return true
+	}
+	return mode != ShowInDock
+}
+
+func applyShowInModeOnMain(mode QuickSettingsShowIn, tray *mygo.Tray) {
+	if runtime.GOOS == "darwin" {
+		if mode == ShowInMenuBar {
+			mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+		} else {
+			mygo.App.SetActivationPolicy(mygo.ActivationPolicyRegular)
+		}
+	}
+	if tray != nil {
+		tray.SetVisible(shouldShowTrayForShowInMode(runtime.GOOS, mode))
+	}
+}
+
 // Run launches the MyGo native GPU desktop event loop wired to all protected windows,
 // dynamic multi-display Overlay rebuild, System Tray, and Carbon/Win32 GlobalShortcut.
 func (a *DesktopApp) Run() error {
@@ -4074,9 +5163,14 @@ func (a *DesktopApp) Run() error {
 	mygo.App.SetLanguages("en", "zh-Hans", "zh-Hant", "ja", "de", "ko", "es", "fr")
 
 	if !a.opts.SmokeExit {
-		// Audit P1-1: Give Dive Makeup a single clean macOS Dock icon while dive-launcher stays LSUIElement
-		// and dive-approval runs as ActivationPolicyAccessory.
-		mygo.App.SetActivationPolicy(mygo.ActivationPolicyRegular)
+		// Audit P1-1: Honor persisted ShowInMode ("menubar" -> Accessory, "dock"/"both" -> Regular)
+		// while dive-launcher stays LSUIElement and dive-approval runs as ActivationPolicyAccessory.
+		initShowIn := QuickSettingsShowIn(a.Core.Config().UI.EffectiveShowInMode())
+		if initShowIn == ShowInMenuBar {
+			mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+		} else {
+			mygo.App.SetActivationPolicy(mygo.ActivationPolicyRegular)
+		}
 		// Audit P1-2: Enforce single desktop instance; secondary launches forward focus to the existing window.
 		if !mygo.App.RequestSingleInstanceLock() {
 			a.Logger.Info("another Dive Makeup desktop instance is already running; handing off focus")
@@ -4161,6 +5255,50 @@ func (a *DesktopApp) Run() error {
 			}
 			return wa
 		}
+		activeWorkAreaForRect := func(x, y, w, h int) domain.Rect {
+			displays := mygo.Screen.Displays()
+			if len(displays) == 0 {
+				return domain.Rect{X: 0, Y: 0, Width: 1280, Height: 720}
+			}
+			if w <= 0 || h <= 0 {
+				return activeWorkAreaForPoint(x, y)
+			}
+			bestIdx := -1
+			bestArea := 0.0
+			winRect := domain.Rect{X: float64(x), Y: float64(y), Width: float64(w), Height: float64(h)}
+			for i, d := range displays {
+				b := domain.Rect{
+					X: float64(d.Bounds.X), Y: float64(d.Bounds.Y),
+					Width: float64(d.Bounds.Width), Height: float64(d.Bounds.Height),
+				}
+				inter := intersectRect(winRect, b)
+				if inter.Valid() {
+					area := inter.Width * inter.Height
+					if area > bestArea {
+						bestArea = area
+						bestIdx = i
+					}
+				}
+			}
+			if bestIdx < 0 {
+				return activeWorkAreaForPoint(x+w/2, y+h/2)
+			}
+			target := displays[bestIdx]
+			wa := domain.Rect{
+				X: float64(target.WorkArea.X), Y: float64(target.WorkArea.Y),
+				Width: float64(target.WorkArea.Width), Height: float64(target.WorkArea.Height),
+			}
+			if !wa.Valid() {
+				wa = domain.Rect{
+					X: float64(target.Bounds.X), Y: float64(target.Bounds.Y),
+					Width: float64(target.Bounds.Width), Height: float64(target.Bounds.Height),
+				}
+			}
+			if !wa.Valid() {
+				return domain.Rect{X: 0, Y: 0, Width: 1280, Height: 720}
+			}
+			return wa
+		}
 
 		// 1. LiveBar (compact 260×44 non-focusing floating island, 44×44 mini-orb collapsible)
 		// anchored cleanly via saved anchor or ComputeLiveBarAnchor respecting WorkArea-first semantics.
@@ -4191,7 +5329,7 @@ func (a *DesktopApp) Run() error {
 		startUICfg := a.Core.Config().UI
 		if !a.opts.SmokeExit && startUICfg.LiveBarAnchorSet {
 			wa := activeWorkAreaForPoint(int(startUICfg.LiveBarAnchorX), int(startUICfg.LiveBarAnchorY))
-			cx, cy, _ := SnapAnchorToWorkArea(startUICfg.LiveBarAnchorX, startUICfg.LiveBarAnchorY, float64(liveOpts.Width), float64(liveOpts.Height), wa)
+			cx, cy, _ := SnapLiveBarAnchorWithInset(startUICfg.LiveBarAnchorX, startUICfg.LiveBarAnchorY, float64(liveOpts.Width), float64(liveOpts.Height), wa, liveBarSnapEdgeInsetPx)
 			liveOpts.Position = &mygo.Point{X: int(cx), Y: int(cy)}
 		} else if pos := computePrimaryLiveBarPos(startUICfg.EffectiveLiveBarDock(), liveOpts.Width, liveOpts.Height); pos != nil {
 			liveOpts.Position = pos
@@ -4209,6 +5347,56 @@ func (a *DesktopApp) Run() error {
 			}
 			a.lastProgrammaticMoveNs.Store(time.Now().UnixNano())
 			liveWin.SetPosition(x, y)
+		}
+		a.LiveBar.DisableManualPointerDrag = isWaylandSession()
+		a.LiveBar.OnGetCursorScreenPoint = func() mygo.Point {
+			return mygo.Screen.CursorScreenPoint()
+		}
+		a.LiveBar.OnGetWindowPos = func() (int, int) {
+			return liveWin.Position()
+		}
+		a.LiveBar.OnMoveWindow = func(x, y int) {
+			if quitting.Load() || a.islandHandoff.ShouldSkipLiveBarWindowOps() {
+				return
+			}
+			a.cancelLiveBarGlide()
+			lw, lh := liveWin.Size()
+			if lw <= 0 || lh <= 0 {
+				lw, lh = a.LiveBar.DesiredSize()
+			}
+			wa := activeWorkAreaForRect(x, y, lw, lh)
+			cx, cy := float64(x), float64(y)
+			maxX := wa.X + wa.Width - float64(lw)
+			if maxX < wa.X {
+				cx = wa.X
+			} else {
+				cx = math.Max(wa.X, math.Min(cx, maxX))
+			}
+			maxY := wa.Y + wa.Height - float64(lh)
+			if maxY < wa.Y {
+				cy = wa.Y
+			} else {
+				cy = math.Max(wa.Y, math.Min(cy, maxY))
+			}
+			setLiveBarPos(int(math.Round(cx)), int(math.Round(cy)))
+		}
+		a.LiveBar.OnCommitWindowDrag = func(x, y int) {
+			if quitting.Load() || a.islandHandoff.ShouldSkipLiveBarWindowOps() {
+				return
+			}
+			a.cancelLiveBarGlide()
+			lw, lh := liveWin.Size()
+			if lw <= 0 || lh <= 0 {
+				lw, lh = a.LiveBar.DesiredSize()
+			}
+			wa := activeWorkAreaForRect(x, y, lw, lh)
+			cx, cy, edge := SnapLiveBarAnchorWithInset(float64(x), float64(y), float64(lw), float64(lh), wa, liveBarSnapEdgeInsetPx)
+			curX, curY := liveWin.Position()
+			if int(cx) != curX || int(cy) != curY {
+				setLiveBarPos(int(cx), int(cy))
+			}
+			collapsed := a.LiveBar.CollapsedMini != nil && a.LiveBar.CollapsedMini.Peek()
+			a.persistLiveBarState(cx, cy, edge, collapsed)
 		}
 		showLiveBar := func() {
 			if a.islandHandoff.ShouldSkipLiveBarWindowOps() {
@@ -4273,7 +5461,7 @@ func (a *DesktopApp) Run() error {
 				lw, lh = a.LiveBar.DesiredSize()
 			}
 			wa := activeWorkAreaForPoint(lx+lw/2, ly+lh/2)
-			cx, cy, _ := SnapAnchorToWorkArea(float64(lx), float64(ly), float64(lw), float64(lh), wa)
+			cx, cy, _ := SnapLiveBarAnchorWithInset(float64(lx), float64(ly), float64(lw), float64(lh), wa, liveBarSnapEdgeInsetPx)
 			if int(cx) != lx || int(cy) != ly {
 				setLiveBarPos(int(cx), int(cy))
 			}
@@ -4291,7 +5479,7 @@ func (a *DesktopApp) Run() error {
 					w, h := a.LiveBar.DesiredSize()
 					if pos := computePrimaryLiveBarPos(dock, w, h); pos != nil {
 						wa := activeWorkAreaForPoint(pos.X+w/2, pos.Y+h/2)
-						cx, cy, edge := SnapAnchorToWorkArea(float64(pos.X), float64(pos.Y), float64(w), float64(h), wa)
+						cx, cy, edge := SnapLiveBarAnchorWithInset(float64(pos.X), float64(pos.Y), float64(w), float64(h), wa, liveBarSnapEdgeInsetPx)
 						a.islandHandoff.RecordAnchor(cx+float64(w)/2.0, cy, wa)
 						if inputWin != nil {
 							iw, ih := a.QuickInput.DesiredSize()
@@ -4307,9 +5495,9 @@ func (a *DesktopApp) Run() error {
 					w, h = a.LiveBar.DesiredSize()
 				}
 				if pos := computePrimaryLiveBarPos(dock, w, h); pos != nil {
-					setLiveBarPos(pos.X, pos.Y)
 					wa := activeWorkAreaForPoint(pos.X+w/2, pos.Y+h/2)
-					cx, cy, edge := SnapAnchorToWorkArea(float64(pos.X), float64(pos.Y), float64(w), float64(h), wa)
+					cx, cy, edge := SnapLiveBarAnchorWithInset(float64(pos.X), float64(pos.Y), float64(w), float64(h), wa, liveBarSnapEdgeInsetPx)
+					setLiveBarPos(int(cx), int(cy))
 					collapsed := a.LiveBar.CollapsedMini != nil && a.LiveBar.CollapsedMini.Peek()
 					a.persistLiveBarState(cx, cy, edge, collapsed)
 					if a.islandHandoff.IsActive() && inputWin != nil {
@@ -4459,9 +5647,9 @@ func (a *DesktopApp) Run() error {
 			if oldH <= 0 {
 				oldH = h
 			}
-			wa := activeWorkAreaForPoint(lx+oldW/2, ly+oldH/2)
+			wa := activeWorkAreaForRect(lx, ly, oldW, oldH)
 			targetX := float64(lx) + float64(oldW-w)/2.0
-			cx, cy, edge := SnapAnchorToWorkArea(targetX, float64(ly), float64(w), float64(h), wa)
+			cx, cy, edge := SnapLiveBarAnchorWithInset(targetX, float64(ly), float64(w), float64(h), wa, liveBarSnapEdgeInsetPx)
 			liveWin.SetSize(w, h)
 			setLiveBarPos(int(cx), int(cy))
 			collapsed := a.LiveBar.CollapsedMini != nil && a.LiveBar.CollapsedMini.Peek()
@@ -4482,7 +5670,7 @@ func (a *DesktopApp) Run() error {
 			liveWin.SetSize(w, h)
 		}
 		liveWin.OnMove(func() {
-			if quitting.Load() || a.islandHandoff.ShouldSkipLiveBarWindowOps() {
+			if quitting.Load() || a.islandHandoff.ShouldSkipLiveBarWindowOps() || a.LiveBar.IsManualDragging() {
 				return
 			}
 			lastProg := a.lastProgrammaticMoveNs.Load()
@@ -4495,8 +5683,8 @@ func (a *DesktopApp) Run() error {
 			if lw <= 0 || lh <= 0 {
 				lw, lh = a.LiveBar.DesiredSize()
 			}
-			wa := activeWorkAreaForPoint(lx+lw/2, ly+lh/2)
-			cx, cy, edge := SnapAnchorToWorkArea(float64(lx), float64(ly), float64(lw), float64(lh), wa)
+			wa := activeWorkAreaForRect(lx, ly, lw, lh)
+			cx, cy, edge := SnapLiveBarAnchorWithInset(float64(lx), float64(ly), float64(lw), float64(lh), wa, liveBarSnapEdgeInsetPx)
 			collapsed := a.LiveBar.CollapsedMini != nil && a.LiveBar.CollapsedMini.Peek()
 			a.persistLiveBarState(cx, cy, edge, collapsed)
 		})
@@ -4509,12 +5697,14 @@ func (a *DesktopApp) Run() error {
 			a.triggerTrayRefresh()
 		})
 		liveWin.OnBlur(func() {
+			a.LiveBar.CancelActiveDrag()
 			ignoreBlur := a.islandHandoff.ShouldIgnoreLiveBarBlur()
 			a.Dispatcher.Post(WindowRoleLiveBar, func() {
 				a.handleLiveBarBlur(ignoreBlur)
 			})
 		})
 		liveWin.OnHide(func() {
+			a.LiveBar.CancelActiveDrag()
 			a.cancelLiveBarGlide()
 			ignoreHide := a.islandHandoff.ShouldIgnoreLiveBarBlur()
 			if !ignoreHide {
@@ -4554,7 +5744,7 @@ func (a *DesktopApp) Run() error {
 						wa = activeWorkAreaForPoint(int(centerX), int(anchorY))
 					}
 					targetX := centerX - float64(lw)/2.0
-					cx, cy, _ := SnapAnchorToWorkArea(targetX, anchorY, float64(lw), float64(lh), wa)
+					cx, cy, _ := SnapLiveBarAnchorWithInset(targetX, anchorY, float64(lw), float64(lh), wa, liveBarSnapEdgeInsetPx)
 					setLiveBarPos(int(cx), int(cy))
 				}
 				liveWin.Show()
@@ -4579,6 +5769,7 @@ func (a *DesktopApp) Run() error {
 				a.islandHandoff.RecordAnchor(float64(lx)+float64(lw)/2.0, float64(ly), wa)
 			}
 			a.islandHandoff.BeginOpen()
+			a.LiveBar.CancelActiveDrag()
 			if !wasActive {
 				liveWin.Hide()
 			}
@@ -5082,6 +6273,14 @@ func (a *DesktopApp) Run() error {
 		}
 		openOnboarding := func() {
 			a.onboardingVisible.Store(true)
+			if a.Core != nil {
+				localCfg := a.Core.Config().LocalLLM
+				a.Dispatcher.Post(WindowRoleOnboarding, func() {
+					if a.Onboarding != nil {
+						a.Onboarding.SyncLocalEndpointsFromConfig(localCfg)
+					}
+				})
+			}
 			onbWin.SetTitle(copyFor(a.Onboarding.Lang.Get()).OnbTitle)
 			onbWin.Show()
 			onbWin.Focus()
@@ -5348,6 +6547,43 @@ func (a *DesktopApp) Run() error {
 			OnOpenAbout:      openAbout,
 			OnQuit:           func() { mygo.App.Quit() },
 		}
+		buildTrayState := func(lang Language) TrayState {
+			st := a.currentTrayState(lang)
+			st.OnOpenSetup = func() {
+				a.Dispatcher.Post(WindowRoleOnboarding, func() {
+					a.Onboarding.Step.Set(control.OnboardingStepProviderSetup)
+				})
+				openOnboarding()
+			}
+			st.OnFixPermissions = func() {
+				openControlCenter(TabScreenPerms)
+			}
+			st.OnOpenQuickSettings = func() {
+				openIslandSheet(IslandModeSettings)
+			}
+			return st
+		}
+		var lastAppMenuLang Language
+		var lastAppMenuVis atomic.Int32 // 0=unset, 1=hidden, 2=shown
+		applyNativeMenus := func(lang Language, force bool) {
+			if a.opts.SmokeExit {
+				return
+			}
+			vis := a.liveBarVisible.Load()
+			visCode := int32(1)
+			if vis {
+				visCode = 2
+			}
+			if !force && lastAppMenuLang == lang && lastAppMenuVis.Load() == visCode {
+				return
+			}
+			lastAppMenuLang = lang
+			lastAppMenuVis.Store(visCode)
+			mygo.App.SetMenu(BuildAppMenuWithVisibility(lang, &vis, trayCB))
+			if force {
+				mygo.App.Dock.SetMenu(BuildDockMenu(lang, trayCB))
+			}
+		}
 		refreshTray = func() {
 			if tray == nil {
 				return
@@ -5357,38 +6593,22 @@ func (a *DesktopApp) Run() error {
 					return
 				}
 				lang := a.currentLangSnapshot()
-				st := a.currentTrayState(lang)
-				st.OnOpenSetup = func() {
-					a.Dispatcher.Post(WindowRoleOnboarding, func() {
-						a.Onboarding.Step.Set(control.OnboardingStepProviderSetup)
-					})
-					openOnboarding()
-				}
-				st.OnFixPermissions = func() {
-					openControlCenter(TabScreenPerms)
-				}
-				st.OnOpenQuickSettings = func() {
-					openIslandSheet(IslandModeSettings)
-				}
-				RefreshTrayMenu(tray, st, trayCB)
+				RefreshTrayMenu(tray, buildTrayState(lang), trayCB)
+				applyNativeMenus(lang, false)
 			})
 		}
 		a.onRefreshTrayFunc.Store(refreshTray)
-		if t, err := SetupTray(a.LiveBar.Lang.Get(), trayCB); err == nil {
+		if t, err := SetupTrayWithState(buildTrayState(a.LiveBar.Lang.Get()), trayCB); err == nil {
 			tray = t
-			refreshTray()
+			if !a.opts.SmokeExit {
+				initMode := QuickSettingsShowIn(a.Core.Config().UI.EffectiveShowInMode())
+				tray.SetVisible(shouldShowTrayForShowInMode(runtime.GOOS, initMode))
+			}
 		} else {
 			a.Logger.Warn("system tray unavailable on host", "err", err)
 		}
 
-		applyNativeMenus := func(lang Language) {
-			if a.opts.SmokeExit {
-				return
-			}
-			mygo.App.SetMenu(BuildAppMenu(lang, trayCB))
-			mygo.App.Dock.SetMenu(BuildDockMenu(lang, trayCB))
-		}
-		applyNativeMenus(a.LiveBar.Lang.Get())
+		applyNativeMenus(a.LiveBar.Lang.Get(), true)
 
 		// Declare all 8 supported languages before native OS locale lookup / Run() (Issue #11).
 		// (kept once at top of Run() and inside WhenReady)
@@ -5454,7 +6674,7 @@ func (a *DesktopApp) Run() error {
 				refreshTray()
 			}
 			a.triggerQuickSettingsSync()
-			applyNativeMenus(lang)
+			applyNativeMenus(lang, true)
 			if !shouldPersist {
 				return
 			}
@@ -5782,11 +7002,7 @@ func (a *DesktopApp) Run() error {
 			case LocalCmdNextStep:
 				if !a.hasActiveSkillRun() || a.Settings == nil || a.Settings.Skills == nil || a.Settings.Skills.OnNextStep == nil {
 					if a.QuickInput.ErrorText != nil {
-						if isChineseLang(a.QuickInput.Lang.Get()) {
-							a.QuickInput.ErrorText.Set("当前没有进行中的桌面技能")
-						} else {
-							a.QuickInput.ErrorText.Set("No active desktop skill to advance")
-						}
+						a.QuickInput.ErrorText.Set(v071Label(a.QuickInput.Lang.Get(), "err_no_active_skill_next"))
 					}
 					return false
 				}
@@ -5795,11 +7011,7 @@ func (a *DesktopApp) Run() error {
 			case LocalCmdPrevStep:
 				if !a.hasActiveSkillRun() || a.Settings == nil || a.Settings.Skills == nil || a.Settings.Skills.OnPrevStep == nil {
 					if a.QuickInput.ErrorText != nil {
-						if isChineseLang(a.QuickInput.Lang.Get()) {
-							a.QuickInput.ErrorText.Set("当前没有进行中的桌面技能")
-						} else {
-							a.QuickInput.ErrorText.Set("No active desktop skill to step back")
-						}
+						a.QuickInput.ErrorText.Set(v071Label(a.QuickInput.Lang.Get(), "err_no_active_skill_prev"))
 					}
 					return false
 				}
@@ -5809,11 +7021,7 @@ func (a *DesktopApp) Run() error {
 				hasSkill := a.hasActiveSkillRun() && a.Settings != nil && a.Settings.Skills != nil && a.Settings.Skills.OnRedrawCue != nil
 				if !hasSkill && !overlayManagerHasAnnotations(a.OverlayManager) {
 					if a.QuickInput.ErrorText != nil {
-						if isChineseLang(a.QuickInput.Lang.Get()) {
-							a.QuickInput.ErrorText.Set("当前屏幕上没有可重放的标注")
-						} else {
-							a.QuickInput.ErrorText.Set("No active annotations to replay")
-						}
+						a.QuickInput.ErrorText.Set(v071Label(a.QuickInput.Lang.Get(), "err_no_annotations_replay"))
 					}
 					return false
 				}
@@ -5842,11 +7050,7 @@ func (a *DesktopApp) Run() error {
 					if _, active := a.Core.ActivePolicy(); active {
 						a.Dispatcher.Post(WindowRoleQuickInput, func() {
 							if a.QuickInput != nil && a.QuickInput.StatusHint != nil {
-								if isChineseLang(a.QuickInput.Lang.Get()) {
-									a.QuickInput.StatusHint.Set("当前会话已在运行中")
-								} else {
-									a.QuickInput.StatusHint.Set("Session is already active")
-								}
+								a.QuickInput.StatusHint.Set(v071Label(a.QuickInput.Lang.Get(), "status_session_already_active"))
 							}
 						})
 						return
@@ -6051,8 +7255,8 @@ func (a *DesktopApp) Run() error {
 				go a.switchAIModel(cardID, func(targetPlatform config.PlatformID) {
 					mygo.RunOnMain(func() {
 						a.Dispatcher.Post(WindowRoleOnboarding, func() {
-							a.Onboarding.SelectedPlatform.Set(targetPlatform)
-							a.Onboarding.ChooseAISubview.Set("apikey")
+							setOnboardingPlatform(a.Onboarding, targetPlatform)
+							a.Onboarding.ChooseAISubview.Set(onboardingSubviewForPlatform(targetPlatform))
 							a.Onboarding.Step.Set(control.OnboardingStepProviderSetup)
 						})
 						openOnboarding()
@@ -6272,16 +7476,12 @@ func (a *DesktopApp) Run() error {
 						})
 						return
 					}
-					if runtime.GOOS == "darwin" && !a.opts.SmokeExit && a.showInSeq.Load() == mySeq {
+					if !a.opts.SmokeExit && a.showInSeq.Load() == mySeq {
 						mygo.RunOnMain(func() {
 							if a.showInSeq.Load() != mySeq {
 								return
 							}
-							if m == ShowInMenuBar {
-								mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
-							} else {
-								mygo.App.SetActivationPolicy(mygo.ActivationPolicyRegular)
-							}
+							applyShowInModeOnMain(m, tray)
 						})
 					}
 				}(seq, mode, val)
@@ -6314,9 +7514,12 @@ func (a *DesktopApp) Run() error {
 				if a.Onboarding.OnResetGuide != nil {
 					a.Onboarding.OnResetGuide()
 				} else {
+					a.nextProviderSelectionSeq()
 					a.platformVerifySeq.Add(1)
 					a.cliDiscoverSeq.Add(1)
 					a.cliProbeSeq.Add(1)
+					a.localProbeSeq.Add(1)
+					a.onboardingLocalDLSeq.Store(0)
 					st := a.Core.ResetOnboarding()
 					a.Dispatcher.Post(WindowRoleOnboarding, func() {
 						a.Onboarding.ResetTransientForOnboarding()
@@ -6436,126 +7639,39 @@ func (a *DesktopApp) Run() error {
 				refreshTray()
 			}()
 		}
-		a.Onboarding.OnVerifyAndApplyPlatform = func(platform config.PlatformID, primaryKey, secondaryKey, region, workspaceID, customURL string) {
+		verifyPlatform := func(platform config.PlatformID, primaryKey, secondaryKey, region, workspaceID, customURL, selectedModel string) {
+			selSeq := a.nextProviderSelectionSeq()
 			seq := a.platformVerifySeq.Add(1)
 			a.Onboarding.ProbeBusy.Set(true)
 			a.Onboarding.ProbeStatusText.Set("")
-			go a.verifyAndApplyOnboardingPlatform(seq, platform, primaryKey, secondaryKey, region, workspaceID, customURL, syncQuickSettings, refreshTray)
+			go a.verifyAndApplyOnboardingPlatformWithGen(seq, selSeq, platform, primaryKey, secondaryKey, region, workspaceID, customURL, selectedModel, syncQuickSettings, refreshTray)
+		}
+		a.Onboarding.OnVerifyAndApplyPlatformWithModel = verifyPlatform
+		a.Onboarding.OnVerifyAndApplyPlatform = func(platform config.PlatformID, primaryKey, secondaryKey, region, workspaceID, customURL string) {
+			verifyPlatform(platform, primaryKey, secondaryKey, region, workspaceID, customURL, "")
 		}
 		a.Onboarding.OnContinueLocalBackground = func() {
 			a.Onboarding.StatusMessage.Set("")
 			a.Onboarding.Step.Set(a.Core.AdvanceOnboardingFromProvider(true))
 		}
-		a.Onboarding.OnDiscoverCLI = func(allowTier2 bool) {
-			if buildflags.IsStoreBuild() {
-				return
-			}
-			a.ipcMu.Lock()
-			lc := a.launcherClient
-			a.ipcMu.Unlock()
-			if lc == nil {
-				return
-			}
-			seq := a.cliDiscoverSeq.Add(1)
-			go func(mySeq uint64, client *uiclient.LauncherClient) {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				snap, err := client.CLIBridgeDiscover(ctx, allowTier2)
-				if a.cliDiscoverSeq.Load() != mySeq {
-					return
-				}
-				if err != nil {
-					a.Logger.Warn("CLI bridge discover failed", "err", err)
-					return
-				}
-				agents := make([]OnboardingCLIAgent, 0, len(snap.Agents))
-				for _, ag := range snap.Agents {
-					agents = append(agents, OnboardingCLIAgent{
-						ID:               ag.ID,
-						DisplayName:      ag.DisplayName,
-						Tier:             ag.Tier,
-						Installed:        ag.Installed,
-						Version:          ag.Version,
-						SupportsVision:   ag.SupportsVision,
-						ReadOnlyVerified: ag.ReadOnlyVerified,
-						AuthHint:         ag.AuthHint,
-					})
-				}
-				a.Dispatcher.Post(WindowRoleOnboarding, func() {
-					if a.cliDiscoverSeq.Load() != mySeq || a.Onboarding == nil {
-						return
-					}
-					a.Onboarding.SetCLIAgents(agents)
-				})
-			}(seq, lc)
+		a.Onboarding.OnProbeLocalBackend = func(backend, endpoint, apiKey string) {
+			a.probeOnboardingLocalBackend(backend, endpoint, apiKey)
 		}
+		a.Onboarding.OnApplyLocalBackend = func(backend, endpoint, apiKey, modelID string) {
+			a.applyOnboardingLocalBackend(backend, endpoint, apiKey, modelID, syncQuickSettings, refreshTray)
+		}
+		a.Onboarding.OnDiscoverCLI = a.discoverCLIAgents
 		a.Onboarding.OnSelectCLI = func(agentID string, allowTier2 bool) {
-			if buildflags.IsStoreBuild() {
-				return
+			a.selectCLIAgent(agentID, allowTier2, "", refreshTray)
+		}
+		a.Onboarding.OnSelectCLIWithModel = func(agentID string, allowTier2 bool, modelID string) {
+			a.selectCLIAgent(agentID, allowTier2, modelID, refreshTray)
+		}
+		if a.Settings != nil && a.Settings.V030 != nil {
+			a.Settings.V030.OnDiscoverCLIBridge = a.discoverCLIAgents
+			a.Settings.V030.OnSelectCLIBridge = func(agentID string, allowTier2 bool, modelID string) {
+				a.selectCLIAgent(agentID, allowTier2, modelID, refreshTray)
 			}
-			a.ipcMu.Lock()
-			lc := a.launcherClient
-			a.ipcMu.Unlock()
-			if lc == nil {
-				return
-			}
-			seq := a.cliProbeSeq.Add(1)
-			go func(mySeq uint64, client *uiclient.LauncherClient, id string, tier2 bool) {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				info, err := client.CLIBridgeProbe(ctx, id, tier2)
-				if a.cliProbeSeq.Load() != mySeq {
-					return
-				}
-				if err != nil {
-					a.Logger.Warn("CLI bridge probe failed", "agent", id, "err", err)
-					return
-				}
-				conv := OnboardingCLIAgent{
-					ID:               info.ID,
-					DisplayName:      info.DisplayName,
-					Tier:             info.Tier,
-					Installed:        info.Installed,
-					Version:          info.Version,
-					SupportsVision:   info.SupportsVision,
-					ReadOnlyVerified: info.ReadOnlyVerified,
-					AuthHint:         info.AuthHint,
-				}
-				a.Dispatcher.Post(WindowRoleOnboarding, func() {
-					if a.cliProbeSeq.Load() != mySeq || a.Onboarding == nil {
-						return
-					}
-					existing := slices.Clone(a.Onboarding.CLIAgents.Peek())
-					replaced := false
-					for i := range existing {
-						if existing[i].ID == conv.ID {
-							existing[i] = conv
-							replaced = true
-							break
-						}
-					}
-					if !replaced {
-						existing = append(existing, conv)
-					}
-					a.Onboarding.SetCLIAgents(existing)
-					a.Onboarding.SelectedCLIID.Set(conv.ID)
-				})
-				if info.ReadOnlyVerified {
-					if a.cliProbeSeq.Load() != mySeq {
-						return
-					}
-					if _, err := a.Core.SaveConfigPatch(func(c *config.Config) {
-						c.Planner.CLIBridge = config.CLIBridgeKind(info.ID)
-						c.Planner.CLIBridgeTier2OptIn = tier2
-					}); err != nil {
-						a.Logger.Warn("persist selected CLI bridge failed", "agent", info.ID, "err", err)
-						return
-					}
-					if a.cliProbeSeq.Load() == mySeq {
-						refreshTray()
-					}
-				}
-			}(seq, lc, agentID, allowTier2)
 		}
 		a.Onboarding.OnRevealAppInFinder = func() {
 			a.ipcMu.Lock()
@@ -6630,9 +7746,12 @@ func (a *DesktopApp) Run() error {
 			}
 		}
 		a.Onboarding.OnResetGuide = func() {
+			a.nextProviderSelectionSeq()
 			a.platformVerifySeq.Add(1)
 			a.cliDiscoverSeq.Add(1)
 			a.cliProbeSeq.Add(1)
+			a.localProbeSeq.Add(1)
+			a.onboardingLocalDLSeq.Store(0)
 			st := a.Core.ResetOnboarding()
 			a.Dispatcher.Post(WindowRoleOnboarding, func() {
 				if a.Onboarding != nil {

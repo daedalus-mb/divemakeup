@@ -28,7 +28,7 @@ var (
 	iconOnbSpinnerDot   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3a9 9 0 0 1 9 9"/></svg>`))
 )
 
-// High-contrast electric-blue gradient for the primary 1+3 Choose-AI hero card (white text >= 5.1:1 everywhere).
+// High-contrast electric-blue gradient for the primary 2+2 Choose-AI hero card (white text >= 5.1:1 everywhere).
 var (
 	gradOnbPrimaryCard = &ui.LinearGradient{
 		From:  s.Hex("#2563EB"),
@@ -57,18 +57,171 @@ type OnboardingCLIAgent struct {
 	AuthHint         string
 }
 
-func isChineseOnbLang(lang Language) bool {
-	return lang == LangZH || lang == LangZHTW
+func defaultMultiPlatform(lang Language) config.PlatformID {
+	switch lang {
+	case LangZH, LangZHTW:
+		return config.PlatformBailian
+	default:
+		return config.PlatformOpenRouter
+	}
 }
 
-func defaultPrimaryPlatform(lang Language) config.PlatformID {
-	if isChineseOnbLang(lang) {
-		return config.PlatformBailian
-	}
+func defaultSingleAPIPlatform(lang Language) config.PlatformID {
+	_ = lang
 	return config.PlatformGemini
 }
 
-// localizedPermissionStatus translates normalized OS permission states into localized ZH/EN copy.
+func firstPlatformPreset(id config.PlatformID) string {
+	_, presets := config.PlatformPrimaryModelPresets(id)
+	if len(presets) > 0 {
+		return presets[0]
+	}
+	return ""
+}
+
+func setOnboardingPlatform(state *OnboardingUIState, id config.PlatformID) {
+	if state == nil {
+		return
+	}
+	if state.SelectedPlatform != nil {
+		state.SelectedPlatform.Set(id)
+	}
+	if state.SelectedModel != nil {
+		state.SelectedModel.Set(firstPlatformPreset(id))
+	}
+	if state.CustomModelDraft != nil {
+		state.CustomModelDraft.Set("")
+	}
+	if state.PrefixHintText != nil {
+		state.PrefixHintText.Set("")
+	}
+}
+
+func effectiveModelDraftPeek(customSig, selectedSig *ui.Signal[string]) string {
+	if customSig != nil {
+		if c := strings.TrimSpace(customSig.Peek()); c != "" {
+			return c
+		}
+	}
+	if selectedSig != nil {
+		return strings.TrimSpace(selectedSig.Peek())
+	}
+	return ""
+}
+
+func onboardingSubviewForPlatform(id config.PlatformID) string {
+	if slices.Contains(config.MultiModelPlatformIDs(), id) {
+		return "multi_platform"
+	}
+	return "apikey"
+}
+
+func hasUnappliedCLICustomDraft(st *OnboardingUIState) bool {
+	if st == nil || st.CustomCLIModelDraft == nil {
+		return false
+	}
+	draft := strings.TrimSpace(st.CustomCLIModelDraft.Get())
+	if draft == "" {
+		return false
+	}
+	applied := ""
+	if st.AppliedCLIModel != nil {
+		applied = strings.TrimSpace(st.AppliedCLIModel.Get())
+	}
+	return draft != applied
+}
+
+func defaultEndpointForLocalBackend(backend string) string {
+	var mode config.LocalRuntimeMode
+	switch strings.ToLower(strings.TrimSpace(backend)) {
+	case string(config.LocalRuntimeOllama):
+		mode = config.LocalRuntimeOllama
+	case string(config.LocalRuntimeLMStudio):
+		mode = config.LocalRuntimeLMStudio
+	case string(config.LocalRuntimeLemonade):
+		mode = config.LocalRuntimeLemonade
+	case string(config.LocalRuntimeOMLX):
+		mode = config.LocalRuntimeOMLX
+	default:
+		mode = config.LocalRuntimeEmbedded
+	}
+	return (config.LocalLLMConfig{}).LoopbackBaseURLForMode(mode)
+}
+
+func (st *OnboardingUIState) effectiveEndpointForLocalBackend(backend string) string {
+	var local config.LocalLLMConfig
+	if st != nil && st.SavedLocalLLM != nil {
+		local = st.SavedLocalLLM.Peek()
+	}
+	switch strings.ToLower(strings.TrimSpace(backend)) {
+	case string(config.LocalRuntimeOllama):
+		return local.EffectiveOllamaBaseURL()
+	case string(config.LocalRuntimeLMStudio):
+		return local.EffectiveLMStudioBaseURL()
+	case string(config.LocalRuntimeLemonade):
+		return local.EffectiveLemonadeBaseURL()
+	case string(config.LocalRuntimeOMLX):
+		return local.EffectiveOMLXBaseURL()
+	default:
+		return local.LoopbackBaseURLForMode(config.LocalRuntimeEmbedded)
+	}
+}
+
+// SyncLocalEndpointsFromConfig caches persisted local loopback URLs so Onboarding
+// restores custom ports (Ollama, LM Studio, Lemonade, oMLX) instead of hardcoded defaults.
+func (st *OnboardingUIState) SyncLocalEndpointsFromConfig(local config.LocalLLMConfig) {
+	if st == nil {
+		return
+	}
+	if st.SavedLocalLLM != nil {
+		st.SavedLocalLLM.Set(local)
+	}
+	if st.LocalEndpointDraft != nil && strings.TrimSpace(st.LocalEndpointDraft.Peek()) == "" {
+		backend := ""
+		if st.SelectedLocalBackend != nil {
+			backend = strings.ToLower(strings.TrimSpace(st.SelectedLocalBackend.Peek()))
+		}
+		if backend != "" && backend != string(config.LocalRuntimeEmbedded) {
+			st.LocalEndpointDraft.Set(st.effectiveEndpointForLocalBackend(backend))
+		}
+	}
+}
+
+func localizedPrefixHint(lang Language, rawKey string) string {
+	_, code := config.HintPlatformForKeyPrefixCode(rawKey)
+	v := v070For(lang)
+	switch code {
+	case config.PrefixAdvisoryBailianCodingPlan:
+		return v.OnbHintBailianCodingPlan
+	case config.PrefixAdvisoryGemini:
+		return v.OnbHintGemini
+	case config.PrefixAdvisoryOpenRouter:
+		return v.OnbHintOpenRouter
+	case config.PrefixAdvisoryOpenAIProj:
+		return v.OnbHintOpenAIProj
+	case config.PrefixAdvisoryAnthropic:
+		return v.OnbHintAnthropic
+	case config.PrefixAdvisoryGroq:
+		return v.OnbHintGroq
+	case config.PrefixAdvisorySharedSK:
+		return v.OnbHintSharedSK
+	default:
+		return ""
+	}
+}
+
+func notifyOnboardingSelectCLI(state *OnboardingUIState, agentID string, allowTier2 bool, modelID string) {
+	if state == nil {
+		return
+	}
+	if state.OnSelectCLIWithModel != nil {
+		state.OnSelectCLIWithModel(agentID, allowTier2, modelID)
+	} else if state.OnSelectCLI != nil {
+		state.OnSelectCLI(agentID, allowTier2)
+	}
+}
+
+// localizedPermissionStatus translates normalized OS permission states into localized copy.
 func localizedPermissionStatus(lang Language, raw string) string {
 	c := copyFor(lang)
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -99,10 +252,13 @@ type OnboardingUIState struct {
 	CompletedSandboxes *ui.Signal[*[]string]
 	StatusMessage      *ui.Signal[string]
 
-	// v0.7.0 1+3 Choose-AI, API key, local background, CLI discovery, text-only & practice coach signals.
-	ChooseAICard          *ui.Signal[string] // "primary", "local", "apikey", "cli"
-	ChooseAISubview       *ui.Signal[string] // "", "apikey", "local", "cli"
+	// v0.7.1 2+2 Choose-AI, role-typed models, local 5-backend, CLI discovery, text-only & practice coach signals.
+	ChooseAICard          *ui.Signal[string] // "multi_platform", "cli", "store_cloud", "local", "apikey"
+	ChooseAISubview       *ui.Signal[string] // "", "multi_platform", "apikey", "local", "cli"
 	SelectedPlatform      *ui.Signal[config.PlatformID]
+	SelectedModel         *ui.Signal[string]
+	CustomModelDraft      *ui.Signal[string]
+	ShowAllPlatforms      *ui.Signal[bool]
 	APIKeyDraft           *ui.Signal[string]
 	SecondaryKeyDraft     *ui.Signal[string]
 	CustomBaseURLDraft    *ui.Signal[string]
@@ -115,9 +271,22 @@ type OnboardingUIState struct {
 	ProbeBusy             *ui.Signal[bool]
 	LocalDownloadBusy     *ui.Signal[bool]
 	LocalDownloadPct      *ui.Signal[int]
+	SelectedLocalBackend  *ui.Signal[string] // "embedded", "ollama", "lmstudio", "lemonade", "omlx"
+	SelectedLocalModel    *ui.Signal[string]
+	CustomLocalModelDraft *ui.Signal[string]
+	LocalEndpointDraft    *ui.Signal[string]
+	LocalAPIKeyDraft      *ui.Signal[string]
+	LocalDiscoveredModels *ui.Signal[[]string]
+	LocalStatusText       *ui.Signal[string]
+	LocalStatusError      *ui.Signal[bool]
+	SavedLocalLLM         *ui.Signal[config.LocalLLMConfig]
 	CLIAgents             *ui.Signal[[]OnboardingCLIAgent]
 	CLITier2OptIn         *ui.Signal[bool]
 	SelectedCLIID         *ui.Signal[string]
+	SelectedCLIModel      *ui.Signal[string]
+	AppliedCLIModel       *ui.Signal[string]
+	CustomCLIModelDraft   *ui.Signal[string]
+	CLIProbing            *ui.Signal[bool]
 	TextOnlyMode          *ui.Signal[bool]
 	ShortcutLabel         *ui.Signal[string]
 	ShortcutVerified      *ui.Signal[bool]
@@ -143,16 +312,20 @@ type OnboardingUIState struct {
 	OnFinish            func()
 	OnContext           func(ctx *ui.Context)
 
-	// v0.7.0 optional callbacks (all nil-safe).
-	OnTrySandbox              func()
-	OnVerifyAndApplyPlatform  func(platform config.PlatformID, primaryKey, secondaryKey, region, workspaceID, customURL string)
-	OnContinueLocalBackground func()
-	OnDiscoverCLI             func(allowTier2 bool)
-	OnSelectCLI               func(agentID string, allowTier2 bool)
-	OnRevealAppInFinder       func()
-	OnPollPermissions         func()
-	OnRunCoachTask            func(taskID string) // "circle", "skill", "safety"
-	OnTextOnlyModeChange      func(textOnly bool)
+	// v0.7.0/v0.7.1 optional callbacks (all nil-safe).
+	OnTrySandbox                      func()
+	OnVerifyAndApplyPlatform          func(platform config.PlatformID, primaryKey, secondaryKey, region, workspaceID, customURL string)
+	OnVerifyAndApplyPlatformWithModel func(platform config.PlatformID, primaryKey, secondaryKey, region, workspaceID, customURL, selectedModel string)
+	OnContinueLocalBackground         func()
+	OnProbeLocalBackend               func(backend, endpoint, apiKey string)
+	OnApplyLocalBackend               func(backend, endpoint, apiKey, modelID string)
+	OnDiscoverCLI                     func(allowTier2 bool)
+	OnSelectCLI                       func(agentID string, allowTier2 bool)
+	OnSelectCLIWithModel              func(agentID string, allowTier2 bool, modelID string)
+	OnRevealAppInFinder               func()
+	OnPollPermissions                 func()
+	OnRunCoachTask                    func(taskID string) // "circle", "skill", "safety"
+	OnTextOnlyModeChange              func(textOnly bool)
 
 	// Unexported UI animation & test-only layout hooks.
 	previewCycleIdx         *ui.Signal[int]
@@ -166,6 +339,11 @@ func NewOnboardingUIState(langSig *ui.Signal[Language], initial control.Onboardi
 		langSig = ui.NewSignal(LangZH)
 	}
 	sbCopy := slices.Clone(initial.CompletedSandboxes)
+	initPlatform := defaultMultiPlatform(langSig.Peek())
+	initLocalBackend := string(config.LocalRuntimeEmbedded)
+	if buildflags.DisableExternalRuntimeDownload || buildflags.IsStoreBuild() {
+		initLocalBackend = string(config.LocalRuntimeOllama)
+	}
 	return &OnboardingUIState{
 		Lang:                  langSig,
 		Theme:                 ui.NewSignal(ThemeLight),
@@ -177,9 +355,12 @@ func NewOnboardingUIState(langSig *ui.Signal[Language], initial control.Onboardi
 		ProviderReady:         ui.NewSignal(false),
 		CompletedSandboxes:    ui.NewSignal(&sbCopy),
 		StatusMessage:         ui.NewSignal(""),
-		ChooseAICard:          ui.NewSignal("primary"),
+		ChooseAICard:          ui.NewSignal("multi_platform"),
 		ChooseAISubview:       ui.NewSignal(""),
-		SelectedPlatform:      ui.NewSignal(defaultPrimaryPlatform(langSig.Peek())),
+		SelectedPlatform:      ui.NewSignal(initPlatform),
+		SelectedModel:         ui.NewSignal(firstPlatformPreset(initPlatform)),
+		CustomModelDraft:      ui.NewSignal(""),
+		ShowAllPlatforms:      ui.NewSignal(false),
 		APIKeyDraft:           ui.NewSignal(""),
 		SecondaryKeyDraft:     ui.NewSignal(""),
 		CustomBaseURLDraft:    ui.NewSignal(""),
@@ -192,9 +373,22 @@ func NewOnboardingUIState(langSig *ui.Signal[Language], initial control.Onboardi
 		ProbeBusy:             ui.NewSignal(false),
 		LocalDownloadBusy:     ui.NewSignal(false),
 		LocalDownloadPct:      ui.NewSignal(0),
+		SelectedLocalBackend:  ui.NewSignal(initLocalBackend),
+		SelectedLocalModel:    ui.NewSignal(config.DefaultOllamaVisionModel),
+		CustomLocalModelDraft: ui.NewSignal(""),
+		LocalEndpointDraft:    ui.NewSignal(""),
+		LocalAPIKeyDraft:      ui.NewSignal(""),
+		LocalDiscoveredModels: ui.NewSignalFunc[[]string](nil, slices.Equal),
+		LocalStatusText:       ui.NewSignal(""),
+		LocalStatusError:      ui.NewSignal(false),
+		SavedLocalLLM:         ui.NewSignal(config.LocalLLMConfig{}),
 		CLIAgents:             ui.NewSignalFunc[[]OnboardingCLIAgent](nil, slices.Equal),
 		CLITier2OptIn:         ui.NewSignal(false),
 		SelectedCLIID:         ui.NewSignal(""),
+		SelectedCLIModel:      ui.NewSignal(""),
+		AppliedCLIModel:       ui.NewSignal(""),
+		CustomCLIModelDraft:   ui.NewSignal(""),
+		CLIProbing:            ui.NewSignal(false),
 		TextOnlyMode:          ui.NewSignal(false),
 		ShortcutLabel:         ui.NewSignal(defaultShortcutForOS(runtime.GOOS)),
 		ShortcutVerified:      ui.NewSignal(false),
@@ -286,10 +480,18 @@ func (st *OnboardingUIState) ResetTransientForOnboarding() {
 		return
 	}
 	if st.ChooseAICard != nil {
-		st.ChooseAICard.Set("primary")
+		st.ChooseAICard.Set("multi_platform")
 	}
 	if st.ChooseAISubview != nil {
 		st.ChooseAISubview.Set("")
+	}
+	resetLang := LangEN
+	if st.Lang != nil {
+		resetLang = st.Lang.Peek()
+	}
+	setOnboardingPlatform(st, defaultMultiPlatform(resetLang))
+	if st.ShowAllPlatforms != nil {
+		st.ShowAllPlatforms.Set(false)
 	}
 	if st.APIKeyDraft != nil {
 		st.APIKeyDraft.Set("")
@@ -324,6 +526,34 @@ func (st *OnboardingUIState) ResetTransientForOnboarding() {
 	if st.LocalDownloadPct != nil {
 		st.LocalDownloadPct.Set(0)
 	}
+	defaultLocalBackend := string(config.LocalRuntimeEmbedded)
+	if !st.allowEmbeddedLocalBackend() {
+		defaultLocalBackend = string(config.LocalRuntimeOllama)
+	}
+	if st.SelectedLocalBackend != nil {
+		st.SelectedLocalBackend.Set(defaultLocalBackend)
+	}
+	if st.SelectedLocalModel != nil {
+		st.SelectedLocalModel.Set(config.DefaultOllamaVisionModel)
+	}
+	if st.CustomLocalModelDraft != nil {
+		st.CustomLocalModelDraft.Set("")
+	}
+	if st.LocalEndpointDraft != nil {
+		st.LocalEndpointDraft.Set("")
+	}
+	if st.LocalAPIKeyDraft != nil {
+		st.LocalAPIKeyDraft.Set("")
+	}
+	if st.LocalDiscoveredModels != nil {
+		st.LocalDiscoveredModels.Set(nil)
+	}
+	if st.LocalStatusText != nil {
+		st.LocalStatusText.Set("")
+	}
+	if st.LocalStatusError != nil {
+		st.LocalStatusError.Set(false)
+	}
 	st.SetActivatedRoles(nil)
 	st.SetCLIAgents(nil)
 	if st.CLITier2OptIn != nil {
@@ -331,6 +561,18 @@ func (st *OnboardingUIState) ResetTransientForOnboarding() {
 	}
 	if st.SelectedCLIID != nil {
 		st.SelectedCLIID.Set("")
+	}
+	if st.SelectedCLIModel != nil {
+		st.SelectedCLIModel.Set("")
+	}
+	if st.AppliedCLIModel != nil {
+		st.AppliedCLIModel.Set("")
+	}
+	if st.CustomCLIModelDraft != nil {
+		st.CustomCLIModelDraft.Set("")
+	}
+	if st.CLIProbing != nil {
+		st.CLIProbing.Set(false)
 	}
 	if st.ShortcutVerified != nil {
 		st.ShortcutVerified.Set(false)
@@ -356,23 +598,24 @@ func (st *OnboardingUIState) isStoreChannel() bool {
 	return buildflags.IsStoreBuild()
 }
 
+func (st *OnboardingUIState) allowEmbeddedLocalBackend() bool {
+	return !buildflags.DisableExternalRuntimeDownload && !st.isStoreChannel()
+}
+
 func (st *OnboardingUIState) showFinderReveal() bool {
 	return runtime.GOOS == "darwin" || (st != nil && st.showFinderRevealForTest)
 }
 
-// OnboardingWindowOptions configures the v0.7.0 Glacier Onboarding wizard window (720×596).
+// OnboardingWindowOptions configures the v0.7.1 Glacier Onboarding wizard window (720×620).
 // Caller MUST apply win.SetContentProtection(true) immediately after creation.
 func OnboardingWindowOptions(state *OnboardingUIState) mygo.WindowOptions {
-	r := ActiveRadiusSpec()
 	return mygo.WindowOptions{
 		Title:          copyFor(state.Lang.Get()).OnbTitle,
 		Width:          720,
-		Height:         596,
+		Height:         620,
 		UseContentSize: true,
 		Hidden:         true,
 		DisableResize:  false,
-		Vibrancy:       PlatformVibrancyForOS(runtime.GOOS, false),
-		CornerRadius:   int(r.Window),
 		Content:        ui.View(func() { RenderOnboarding(state) }),
 	}
 }
@@ -678,16 +921,15 @@ func chooseAICtaLabel(lang Language, activeCard string, isStore bool) string {
 		return v.OnbCTALocal
 	case "apikey":
 		return v.OnbCTAAPIKey
+	case "store_cloud":
+		return v.OnbCTAStoreCloud
 	case "cli":
 		if isStore {
-			return v.OnbCTAServer
+			return v.OnbCTAStoreCloud
 		}
 		return v.OnbCTACLI
 	default:
-		if isChineseOnbLang(lang) {
-			return v.OnbCTABailian
-		}
-		return v.OnbCTAGemini
+		return v.OnbCTAMultiPlatform
 	}
 }
 
@@ -781,12 +1023,14 @@ func renderWelcomePreviewBar(state *OnboardingUIState, lang Language, reduce boo
 func renderChooseAIMainGrid(state *OnboardingUIState, lang Language, ctx *ui.Context) {
 	v := v070For(lang)
 	activeCard := state.ChooseAICard.Get()
-	if activeCard == "" {
-		activeCard = "primary"
+	if activeCard == "" || activeCard == "primary" {
+		activeCard = "multi_platform"
 	}
 	isStore := state.isStoreChannel()
+	if isStore && activeCard == "cli" {
+		activeCard = "store_cloud"
+	}
 	r := ActiveRadiusSpec()
-	isZH := isChineseOnbLang(lang)
 
 	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(580), s.Gap(4), s.Align(s.Start)).Children(func() {
 		ui.Text(v.OnbChooseAITitle).Style(
@@ -795,86 +1039,148 @@ func renderChooseAIMainGrid(state *OnboardingUIState, lang Language, ctx *ui.Con
 		ui.Text(v.OnbChooseAISub).Style(s.FontSize(14), s.TextColor(tokInkSecondary))
 	})
 
-	// Asymmetric 1+3 Grid faithful to ~/jietu/001.png.
-	ui.Row().Style(s.Width(s.Fill), s.MaxWidth(580), s.Gap(12), s.Align(s.Stretch)).Children(func() {
-		// Left tall electric-blue primary card.
-		primaryBorder := s.RGBA(255, 255, 255, 0.22)
-		var primaryBorderW float32 = 1
-		if activeCard == "primary" {
-			primaryBorder = s.Hex("#7DD3FC")
-			primaryBorderW = 2.5
-		}
-		primaryTitle := "Google Gemini"
-		primaryDesc := v.OnbPrimaryGeminiDesc
-		if isZH {
-			primaryTitle = v.OnbPrimaryBailianTitle
-			primaryDesc = v.OnbPrimaryBailianDesc
-		}
-
-		ui.Column().Style(
-			s.Grow(1.06),
-			s.MinWidth(0),
-			s.Height(296),
-			s.Padding(s.Pad(18, 20)),
-			s.Radius(r.Card),
-			ui.GradientFill(gradOnbPrimaryCard),
-			s.BorderWidth(primaryBorderW),
-			s.BorderColor(primaryBorder),
-			s.Shadow(shadowSelected),
-			s.Cursor(s.CursorPointer),
-			motionState,
-			s.Hover(ui.GradientFill(gradOnbPrimaryCardHover)),
-			s.Pressed(s.Scale(0.99)),
-		).Label(primaryTitle).OnClick(func() {
-			state.ChooseAICard.Set("primary")
-			state.SelectedPlatform.Set(defaultPrimaryPlatform(lang))
-		}).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-				ui.Box().Style(
-					s.Width(38), s.Height(38), s.Radius(11),
-					s.Align(s.Center), s.Justify(s.Center),
-					s.Background(s.RGBA(14, 26, 51, 0.24)),
-				).Children(func() {
-					ui.Icon(iconSparkles).Style(s.Width(20), s.Height(20), s.TextColor(s.Hex("#FFFFFF")))
-				})
-				ui.Spacer()
-				ui.Row().Style(
-					s.Padding(s.Pad(4, 11)),
-					s.Radius(999),
-					s.Background(s.RGBA(14, 26, 51, 0.28)),
-				).Children(func() {
-					ui.Text(v.OnbHeroBadge).Style(
-						s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true),
-					)
+	// Symmetric 2+2 Grid: two equal primary cards on top (~184px), two compact cards below (~84px).
+	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(580), s.Gap(12)).Children(func() {
+		// Top row: Multi-model AI platform (left) + CLI Subscription / Store Cloud (right).
+		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Stretch)).Children(func() {
+			multiSelected := activeCard == "multi_platform"
+			multiBorder := s.RGBA(255, 255, 255, 0.22)
+			var multiBorderW float32 = 1
+			if multiSelected {
+				multiBorder = s.Hex("#7DD3FC")
+				multiBorderW = 2.5
+			}
+			// Borderless flex wrappers guarantee exact 50/50 outer widths regardless of selected border thickness.
+			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Height(184),
+					s.Padding(s.Pad(16, 18)),
+					s.Radius(r.Card),
+					ui.GradientFill(gradOnbPrimaryCard),
+					s.BorderWidth(multiBorderW),
+					s.BorderColor(multiBorder),
+					s.Shadow(shadowSelected),
+					s.Cursor(s.CursorPointer),
+					motionState,
+					s.Hover(ui.GradientFill(gradOnbPrimaryCardHover)),
+					s.Pressed(s.Scale(0.99)),
+				).Label(v.OnbCardMultiTitle).OnClick(func() {
+					state.ChooseAICard.Set("multi_platform")
+					if !slices.Contains(config.MultiModelPlatformIDs(), state.SelectedPlatform.Peek()) {
+						setOnboardingPlatform(state, defaultMultiPlatform(lang))
+					}
+				}).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+						ui.Box().Style(
+							s.Width(34), s.Height(34), s.Radius(10),
+							s.Align(s.Center), s.Justify(s.Center),
+							s.Background(s.RGBA(14, 26, 51, 0.24)),
+						).Children(func() {
+							ui.Icon(iconSparkles).Style(s.Width(18), s.Height(18), s.TextColor(s.Hex("#FFFFFF")))
+						})
+						ui.Spacer()
+						ui.Row().Style(
+							s.Padding(s.Pad(3, 10)),
+							s.Radius(999),
+							s.Background(s.RGBA(14, 26, 51, 0.28)),
+						).Children(func() {
+							ui.Text(v.OnbHeroBadge).Style(
+								s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true),
+							)
+						})
+					})
+					ui.Spacer()
+					ui.Column().Style(s.Gap(5), s.Align(s.Start)).Children(func() {
+						ui.Text(v.OnbCardMultiTitle).Style(
+							s.FontSize(18), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.LetterSpacing(-0.3),
+						)
+						ui.Text(v.OnbCardMultiSub).Style(
+							s.FontSize(MinBodyFontSize), s.LineHeight(1.36), s.TextColor(s.RGBA(255, 255, 255, 0.94)),
+						)
+					})
 				})
 			})
-			ui.Spacer()
-			ui.Column().Style(s.Gap(6), s.Align(s.Start)).Children(func() {
-				ui.Text(primaryTitle).Style(
-					s.FontSize(22), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.LetterSpacing(-0.4),
-				)
-				ui.Text(primaryDesc).Style(
-					s.FontSize(MinBodyFontSize), s.LineHeight(1.42), s.TextColor(s.RGBA(255, 255, 255, 0.94)),
-				)
+
+			rightID := "cli"
+			rightTitle := v.OnbCardCLITitle
+			rightSub := v.OnbCardCLISub
+			rightBadge := v.OnbCLICardBadge
+			rightIcon := iconOnbTerminal
+			if isStore {
+				rightID = "store_cloud"
+				rightTitle = v.OnbCardStoreCloudTitle
+				rightSub = v.OnbCardStoreCloudSub
+				rightBadge = v.OnbStoreCloudBadge
+				rightIcon = iconOnbServer
+			}
+			rightSelected := activeCard == rightID
+			rightBorder := tokBorder
+			var rightBorderW float32 = 1
+			rightBg := tokSurface
+			if rightSelected {
+				rightBorder = s.LightDark(s.Hex("#0284C7"), s.Hex("#7DD3FC"))
+				rightBorderW = 2.5
+				rightBg = s.LightDark(s.Hex("#F0F9FF"), s.RGBA(56, 189, 248, 0.12))
+			}
+			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Height(184),
+					s.Padding(s.Pad(16, 18)),
+					s.Radius(r.Card),
+					s.Background(rightBg),
+					s.BorderWidth(rightBorderW),
+					s.BorderColor(rightBorder),
+					s.Cursor(s.CursorPointer),
+					motionState,
+					s.Hover(s.Background(tokSurfaceHover)),
+					s.Pressed(s.Scale(0.99)),
+				).Label(rightTitle).OnClick(func() {
+					state.ChooseAICard.Set(rightID)
+				}).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+						ui.Box().Style(
+							s.Width(34), s.Height(34), s.Radius(10),
+							s.Align(s.Center), s.Justify(s.Center),
+							s.Background(tokAccentSoft),
+						).Children(func() {
+							ui.Icon(rightIcon).Style(s.Width(18), s.Height(18), s.TextColor(tokAccentInk))
+						})
+						ui.Spacer()
+						ui.Row().Style(
+							s.Padding(s.Pad(3, 10)),
+							s.Radius(999),
+							s.Background(tokSurfaceSubtle),
+							s.BorderWidth(1),
+							s.BorderColor(tokBorder),
+						).Children(func() {
+							ui.Text(rightBadge).Style(
+								s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(tokInkSecondary), s.NoWrap(true),
+							)
+						})
+					})
+					ui.Spacer()
+					ui.Column().Style(s.Gap(5), s.Align(s.Start)).Children(func() {
+						ui.Text(rightTitle).Style(
+							s.FontSize(18), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.LetterSpacing(-0.3),
+						)
+						ui.Text(rightSub).Style(
+							s.FontSize(MinBodyFontSize), s.LineHeight(1.36), s.TextColor(tokInkSecondary),
+						)
+					})
+				})
 			})
 		})
 
-		// Right 3 stacked equal-height compact glass cards.
-		type rightOption struct {
+		// Bottom row: Local model (left) + Single-vendor / custom API key (right).
+		type compactOption struct {
 			ID    string
 			Icon  *ui.SVG
 			Title string
 			Sub   string
 		}
-		thirdTitle := v.OnbCardCLITitle
-		thirdSub := v.OnbCardCLISub
-		thirdIcon := iconOnbTerminal
-		if isStore {
-			thirdTitle = v.OnbCardServerTitle
-			thirdSub = v.OnbCardServerSub
-			thirdIcon = iconOnbServer
-		}
-		opts := []rightOption{
+		bottomOpts := []compactOption{
 			{
 				ID:    "local",
 				Icon:  iconCpu,
@@ -887,16 +1193,9 @@ func renderChooseAIMainGrid(state *OnboardingUIState, lang Language, ctx *ui.Con
 				Title: v.OnbCardAPIKeyTitle,
 				Sub:   v.OnbCardAPIKeySub,
 			},
-			{
-				ID:    "cli",
-				Icon:  thirdIcon,
-				Title: thirdTitle,
-				Sub:   thirdSub,
-			},
 		}
-
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(10), s.Height(296)).Children(func() {
-			for _, opt := range opts {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Stretch)).Children(func() {
+			for _, opt := range bottomOpts {
 				o := opt
 				selected := activeCard == o.ID
 				borderCol := tokBorder
@@ -907,36 +1206,38 @@ func renderChooseAIMainGrid(state *OnboardingUIState, lang Language, ctx *ui.Con
 					borderW = 2
 					bgCol = s.LightDark(s.Hex("#F0F9FF"), s.RGBA(56, 189, 248, 0.12))
 				}
-				ui.Row().Style(
-					s.Grow(1),
-					s.Width(s.Fill),
-					s.Padding(s.Pad(10, 14)),
-					s.Gap(11),
-					s.Align(s.Center),
-					s.Radius(r.Card),
-					s.Background(bgCol),
-					s.BorderWidth(borderW),
-					s.BorderColor(borderCol),
-					s.Cursor(s.CursorPointer),
-					motionState,
-					s.Hover(s.Background(tokSurfaceHover)),
-				).Label(o.Title).OnClick(func() {
-					state.ChooseAICard.Set(o.ID)
-				}).Children(func() {
-					ui.Box().Style(
-						s.Width(34), s.Height(34), s.Radius(10), s.NoShrink(true),
-						s.Align(s.Center), s.Justify(s.Center),
-						s.Background(tokAccentSoft),
-					).Children(func() {
-						ui.Icon(o.Icon).Style(s.Width(18), s.Height(18), s.TextColor(tokAccentInk))
-					})
-					ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0), s.Align(s.Start)).Children(func() {
-						ui.Text(o.Title).Style(
-							s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.SingleLine(true), s.Ellipsis("…"),
-						)
-						ui.Text(o.Sub).Style(
-							s.FontSize(MinBodyFontSize), s.LineHeight(1.3), s.TextColor(tokInkSecondary),
-						)
+				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Height(84),
+						s.Padding(s.Pad(10, 14)),
+						s.Gap(11),
+						s.Align(s.Center),
+						s.Radius(r.Card),
+						s.Background(bgCol),
+						s.BorderWidth(borderW),
+						s.BorderColor(borderCol),
+						s.Cursor(s.CursorPointer),
+						motionState,
+						s.Hover(s.Background(tokSurfaceHover)),
+					).Label(o.Title).OnClick(func() {
+						state.ChooseAICard.Set(o.ID)
+					}).Children(func() {
+						ui.Box().Style(
+							s.Width(34), s.Height(34), s.Radius(10), s.NoShrink(true),
+							s.Align(s.Center), s.Justify(s.Center),
+							s.Background(tokAccentSoft),
+						).Children(func() {
+							ui.Icon(o.Icon).Style(s.Width(18), s.Height(18), s.TextColor(tokAccentInk))
+						})
+						ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0), s.Align(s.Start)).Children(func() {
+							ui.Text(o.Title).Style(
+								s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.SingleLine(true), s.Ellipsis("…"),
+							)
+							ui.Text(o.Sub).Style(
+								s.FontSize(MinBodyFontSize), s.LineHeight(1.3), s.TextColor(tokInkSecondary),
+							)
+						})
 					})
 				})
 			}
@@ -973,10 +1274,10 @@ func renderChooseAIMainGrid(state *OnboardingUIState, lang Language, ctx *ui.Con
 }
 
 func renderChooseAIAPIKeySubview(state *OnboardingUIState, lang Language, ctx *ui.Context) {
-	renderChooseAIAPIKeySubviewFor(state, lang, ctx, "")
+	renderChooseAIAPIKeySubviewFor(state, lang, ctx, "", "apikey")
 }
 
-func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx *ui.Context, forcedPlatform config.PlatformID) {
+func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx *ui.Context, forcedPlatform config.PlatformID, group string) {
 	v := v070For(lang)
 	r := ActiveRadiusSpec()
 	platform := forcedPlatform
@@ -985,17 +1286,25 @@ func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx
 	}
 	spec, ok := config.LookupPlatform(platform)
 	if !ok {
-		platform = defaultPrimaryPlatform(lang)
+		if group == "multi_platform" {
+			platform = defaultMultiPlatform(lang)
+		} else {
+			platform = defaultSingleAPIPlatform(lang)
+		}
 		spec, _ = config.LookupPlatform(platform)
 	}
+	modelRole, modelPresets := config.PlatformPrimaryModelPresets(platform)
+	roleLabel := v.OnbRoleVisionPlanner
+	if modelRole == config.PlatformModelRoleRealtime {
+		roleLabel = v.OnbRoleRealtime
+	}
 	updatePrefixHint := func() {
-		_, hint := config.HintPlatformForKeyPrefix(state.APIKeyDraft.Peek())
-		state.PrefixHintText.Set(hint)
+		state.PrefixHintText.Set(localizedPrefixHint(lang, state.APIKeyDraft.Peek()))
 	}
 
-	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(580), s.Gap(4), s.Align(s.Center)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(580), s.Gap(3), s.Align(s.Center)).Children(func() {
 		ui.Text(platformDisplayLabel(platform, lang)).Style(
-			s.FontSize(22), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.LetterSpacing(-0.4),
+			s.FontSize(21), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.LetterSpacing(-0.4),
 		)
 		sub := v.OnbAPIKeySub
 		if spec.RequiresDualKey {
@@ -1004,8 +1313,8 @@ func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx
 		ui.Text(sub).Style(s.FontSize(MinBodyFontSize), s.TextColor(tokInkSecondary), s.TextAlign(s.Center))
 	})
 
-	// Minimal centered masked input card (macos_03_api_key.png style).
-	ui.Column().Style(onbCenteredCard, s.MaxWidth(560), s.Padding(s.Pad(14, 18)), s.Gap(10)).Children(func() {
+	// Minimal centered masked input card.
+	ui.Column().Style(onbCenteredCard, s.MaxWidth(580), s.Padding(s.Pad(12, 16)), s.Gap(8)).Children(func() {
 		if spec.RequiresDualKey {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 				ui.Text(v.OnbDoubaoVoiceLabel).Style(
@@ -1015,7 +1324,7 @@ func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx
 					Password(true).
 					Placeholder(v.OnbDoubaoVoicePH).
 					Style(ccInputStyle, s.Width(s.Fill), s.Radius(r.Input), s.FontSize(14)).
-					Label("Doubao Voice API Key").
+					Label(v.OnbDoubaoVoiceInputLabel).
 					OnChange(updatePrefixHint)
 			})
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
@@ -1024,15 +1333,15 @@ func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx
 				)
 				ui.TextInput(state.SecondaryKeyDraft).
 					Password(true).
-					Placeholder("ARK_API_KEY").
+					Placeholder(v.OnbDoubaoArkPH).
 					Style(ccInputStyle, s.Width(s.Fill), s.Radius(r.Input), s.FontSize(14)).
-					Label("Volcengine Ark API Key")
+					Label(v.OnbDoubaoArkInputLabel)
 			})
 		} else {
 			ui.TextInput(state.APIKeyDraft).
 				Password(true).
 				Placeholder(v.OnbAPIKeyPH).
-				Style(ccInputStyle, s.Width(s.Fill), s.Radius(r.Input), s.FontSize(14), s.Padding(s.Pad(10, 14))).
+				Style(ccInputStyle, s.Width(s.Fill), s.Radius(r.Input), s.FontSize(14), s.Padding(s.Pad(9, 13))).
 				Label(v.OnbAPIKeyInputLabel).
 				OnChange(updatePrefixHint)
 		}
@@ -1076,7 +1385,7 @@ func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx
 				ui.TextInput(state.BailianWorkspaceDraft).
 					Placeholder(v.OnbWorkspacePH).
 					Style(ccInputStyle, s.Grow(1), s.Radius(r.Input), s.FontSize(MinBodyFontSize)).
-					Label("Bailian Workspace ID")
+					Label(v.OnbWorkspaceLabel)
 			})
 		}
 
@@ -1094,7 +1403,7 @@ func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx
 			hintText := strings.TrimSpace(state.PrefixHintText.Get())
 			if hintText == "" {
 				if raw := state.APIKeyDraft.Get(); raw != "" {
-					_, hintText = config.HintPlatformForKeyPrefix(raw)
+					hintText = localizedPrefixHint(lang, raw)
 				}
 			}
 			if hintText != "" {
@@ -1110,37 +1419,41 @@ func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx
 
 		// Lock-icon OS Keychain local destination statement.
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-			ui.Icon(iconLock).Style(s.Width(14), s.Height(14), s.TextColor(tokInkMuted), s.NoShrink(true))
+			ui.Icon(iconLock).Style(s.Width(13), s.Height(13), s.TextColor(tokInkMuted), s.NoShrink(true))
 			ui.Text(v.OnbKeychainNote).Style(s.FontSize(MinBodyFontSize), s.TextColor(tokInkMuted), s.Grow(1), s.MinWidth(0))
 		})
 	})
 
-	// Compact selectable pills for ALL 10 platforms from config.PlatformCatalog().
-	// Hidden when forcedPlatform is set (e.g. Store-channel custom server redirect).
-	if forcedPlatform == "" {
-		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(580), s.Gap(6), s.Align(s.Start)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-				ui.Text(v.OnbChoosePlatformLabel).Style(
-					s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(tokInkSecondary),
+	// Role-typed model selector block: preset chips + custom model ID override input.
+	// Preset pills live inside an isolated ui.Dynamic so typing into CustomModelDraft keeps focus.
+	ui.Column().Style(onbCenteredCard, s.MaxWidth(580), s.Padding(s.Pad(10, 16)), s.Gap(7)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Text(v.OnbModelSectionTitle).Style(
+				s.FontSize(MinBodyFontSize), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary),
+			)
+			ui.Row().Style(
+				s.Padding(s.Pad(2, 8)), s.Radius(999),
+				s.Background(tokAccentSoft), s.BorderWidth(1), s.BorderColor(tokBorder),
+			).Children(func() {
+				ui.Text(roleLabel).Style(
+					s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(tokAccentInk), s.NoWrap(true),
 				)
-				ui.Spacer()
-				ui.Row().Style(s.Cursor(s.CursorPointer), s.Padding(s.Pad(2, 6))).Label(v050Label(lang, "free_guide_btn")).OnClick(func() {
-					target := config.FreeTierGuideURL(string(lang))
-					if state.OnOpenURL != nil {
-						state.OnOpenURL(target)
-					} else if ctx != nil {
-						ctx.OpenURL(target)
-					}
-				}).Children(func() {
-					ui.Text(v050Label(lang, "free_guide_btn")).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(tokAccentInk), s.NoWrap(true))
-				})
 			})
+		})
+		ui.Dynamic(func() {
+			curSel := ""
+			if state.SelectedModel != nil {
+				curSel = strings.TrimSpace(state.SelectedModel.Get())
+			}
+			if curSel == "" && len(modelPresets) > 0 {
+				curSel = modelPresets[0]
+			}
+			hasCustom := state.CustomModelDraft != nil && strings.TrimSpace(state.CustomModelDraft.Get()) != ""
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
-				for _, ps := range config.PlatformCatalog() {
-					p := ps
-					selected := platform == p.ID
-					lbl := platformDisplayLabel(p.ID, lang)
-					bg := tokSurface
+				for _, preset := range modelPresets {
+					m := preset
+					selected := !hasCustom && curSel == m
+					bg := tokSurfaceSubtle
 					fg := tokInkPrimary
 					bc := tokBorder
 					if selected {
@@ -1149,24 +1462,118 @@ func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx
 						bc = tokAccent
 					}
 					ui.Row().Style(
-						s.Padding(s.Pad(5, 10)),
-						s.Gap(5),
-						s.Align(s.Center),
+						s.Padding(s.Pad(4, 10)),
 						s.Radius(999),
 						s.Background(bg),
 						s.BorderWidth(1),
 						s.BorderColor(bc),
 						s.Cursor(s.CursorPointer),
 						motionState,
-					).Label(lbl).OnClick(func() {
-						state.SelectedPlatform.Set(p.ID)
-					}).Children(func() {
-						if p.FreeTierAvailable {
-							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(tokStatusOKFg), s.NoShrink(true)).Label(v.OnbFreeTierLabel)
+					).Label(m).OnClick(func() {
+						if state.SelectedModel != nil {
+							state.SelectedModel.Set(m)
 						}
-						ui.Text(lbl).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+						if state.CustomModelDraft != nil {
+							state.CustomModelDraft.Set("")
+						}
+					}).Children(func() {
+						ui.Text(m).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
 					})
 				}
+			})
+		})
+		if state.CustomModelDraft != nil {
+			ui.TextInput(state.CustomModelDraft).
+				Placeholder(v.OnbCustomModelPH).
+				Style(ccInputStyle, s.Width(s.Fill), s.Radius(r.Input), s.FontSize(MinBodyFontSize)).
+				Label(v.OnbCustomModelLabel)
+		}
+	})
+
+	// Grouped selectable platform pills (4 multi-model or 6 single-vendor) with toggle to show all 10.
+	// Hidden when forcedPlatform is set (e.g. Store-channel custom gateway redirect).
+	if forcedPlatform == "" {
+		ui.Dynamic(func() {
+			showAll := state.ShowAllPlatforms != nil && state.ShowAllPlatforms.Get()
+			var specs []config.PlatformSpec
+			heading := v.OnbChoosePlatformLabel
+			toggleLbl := v.OnbShowGroupOnlyBtn
+			if showAll {
+				specs = config.PlatformCatalog()
+			} else {
+				toggleLbl = v.OnbShowAllPlatformsBtn
+				var ids []config.PlatformID
+				if group == "multi_platform" {
+					ids = config.MultiModelPlatformIDs()
+					heading = v.OnbMultiPlatformLabel
+				} else {
+					ids = config.SingleAPIPlatformIDs()
+					heading = v.OnbSingleAPIPlatformLabel
+				}
+				for _, id := range ids {
+					if ps, ok := config.LookupPlatform(id); ok {
+						specs = append(specs, ps)
+					}
+				}
+			}
+
+			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(580), s.Gap(5), s.Align(s.Start)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Text(heading).Style(
+						s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(tokInkSecondary),
+					)
+					ui.Spacer()
+					ui.Row().Style(s.Cursor(s.CursorPointer), s.Padding(s.Pad(2, 6))).Label(toggleLbl).OnClick(func() {
+						if state.ShowAllPlatforms != nil {
+							state.ShowAllPlatforms.Set(!showAll)
+						}
+					}).Children(func() {
+						ui.Text(toggleLbl).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(tokAccentInk), s.NoWrap(true))
+					})
+					ui.Row().Style(s.Cursor(s.CursorPointer), s.Padding(s.Pad(2, 6))).Label(v050Label(lang, "free_guide_btn")).OnClick(func() {
+						target := config.FreeTierGuideURL(string(lang))
+						if state.OnOpenURL != nil {
+							state.OnOpenURL(target)
+						} else if ctx != nil {
+							ctx.OpenURL(target)
+						}
+					}).Children(func() {
+						ui.Text(v050Label(lang, "free_guide_btn")).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(tokInkSecondary), s.NoWrap(true))
+					})
+				})
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+					for _, ps := range specs {
+						p := ps
+						selected := platform == p.ID
+						lbl := platformDisplayLabel(p.ID, lang)
+						bg := tokSurface
+						fg := tokInkPrimary
+						bc := tokBorder
+						if selected {
+							bg = tokAccentSoft
+							fg = tokAccentInk
+							bc = tokAccent
+						}
+						ui.Row().Style(
+							s.Padding(s.Pad(4, 10)),
+							s.Gap(5),
+							s.Align(s.Center),
+							s.Radius(999),
+							s.Background(bg),
+							s.BorderWidth(1),
+							s.BorderColor(bc),
+							s.Cursor(s.CursorPointer),
+							motionState,
+						).Label(lbl).OnClick(func() {
+							setOnboardingPlatform(state, p.ID)
+						}).Children(func() {
+							if p.FreeTierAvailable {
+								ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(tokStatusOKFg), s.NoShrink(true)).Label(v.OnbFreeTierLabel)
+							}
+							ui.Text(lbl).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+						})
+					}
+				})
 			})
 		})
 	}
@@ -1186,7 +1593,7 @@ func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx
 				s.Width(s.Fill), s.MaxWidth(580), s.Padding(s.Pad(8, 12)), s.Gap(4), s.Radius(12),
 				s.Background(tokStatusDangerBg), s.BorderWidth(1),
 				s.BorderColor(s.LightDark(s.Hex("#FECACA"), s.RGBA(248, 113, 113, 0.35))),
-			).Label("Probe Error").Children(func() {
+			).Label(v.OnbProbeErrorLabel).Children(func() {
 				if probeMsg != "" {
 					ui.Text(probeMsg).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Semibold), s.TextColor(tokStatusDangerFg))
 				}
@@ -1214,61 +1621,361 @@ func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx
 func renderChooseAILocalSubview(state *OnboardingUIState, lang Language) {
 	v := v070For(lang)
 	r := ActiveRadiusSpec()
-	dlBusy := state.LocalDownloadBusy != nil && state.LocalDownloadBusy.Get()
-	pct := 0
-	if state.LocalDownloadPct != nil {
-		pct = state.LocalDownloadPct.Get()
-		if pct < 0 {
-			pct = 0
-		}
-		if pct > 100 {
-			pct = 100
+	allowEmbedded := state.allowEmbeddedLocalBackend()
+	defaultBackend := string(config.LocalRuntimeEmbedded)
+	if !allowEmbedded {
+		defaultBackend = string(config.LocalRuntimeOllama)
+	}
+	backend := defaultBackend
+	if state.SelectedLocalBackend != nil {
+		if b := strings.ToLower(strings.TrimSpace(state.SelectedLocalBackend.Get())); b != "" {
+			backend = b
 		}
 	}
+	if !allowEmbedded && backend == string(config.LocalRuntimeEmbedded) {
+		backend = string(config.LocalRuntimeOllama)
+	}
+	isEmbedded := allowEmbedded && backend == string(config.LocalRuntimeEmbedded)
+	needsAPIKey := backend == string(config.LocalRuntimeLemonade) || backend == string(config.LocalRuntimeOMLX)
 
-	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(560), s.Gap(6), s.Align(s.Center)).Children(func() {
-		ui.Text(v.OnbCardLocalTitle).Style(onbHeroHeading)
-		ui.Text(v.OnbLocalSub).Style(onbHeroSub)
+	type localBackendOpt struct {
+		ID    string
+		Label string
+	}
+	backends := make([]localBackendOpt, 0, 5)
+	if allowEmbedded {
+		backends = append(backends, localBackendOpt{string(config.LocalRuntimeEmbedded), v.OnbLocalBackendEmbedded})
+	}
+	backends = append(backends,
+		localBackendOpt{string(config.LocalRuntimeOllama), "Ollama"},
+		localBackendOpt{string(config.LocalRuntimeLMStudio), "LM Studio"},
+		localBackendOpt{string(config.LocalRuntimeLemonade), "Lemonade"},
+		localBackendOpt{string(config.LocalRuntimeOMLX), "oMLX"},
+	)
+
+	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(580), s.Gap(4), s.Align(s.Center)).Children(func() {
+		ui.Text(v.OnbCardLocalTitle).Style(
+			s.FontSize(22), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.LetterSpacing(-0.4),
+		)
+		localSub := v.OnbLocalSub
+		if !allowEmbedded {
+			localSub = v071Label(lang, "onb_local_store_sub")
+		}
+		ui.Text(localSub).Style(s.FontSize(MinBodyFontSize), s.TextColor(tokInkSecondary), s.TextAlign(s.Center))
 	})
 
-	ui.Column().Style(onbCenteredCard, s.Gap(12)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
+	ui.Column().Style(onbCenteredCard, s.MaxWidth(580), s.Padding(s.Pad(12, 16)), s.Gap(10)).Children(func() {
+		// Header row with localized backends summary.
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Box().Style(
-				s.Width(40), s.Height(40), s.Radius(12), s.NoShrink(true),
+				s.Width(36), s.Height(36), s.Radius(10), s.NoShrink(true),
 				s.Align(s.Center), s.Justify(s.Center), s.Background(tokAccentSoft),
 			).Children(func() {
-				ui.Icon(iconCpu).Style(s.Width(20), s.Height(20), s.TextColor(tokAccentInk))
+				ui.Icon(iconCpu).Style(s.Width(18), s.Height(18), s.TextColor(tokAccentInk))
 			})
-			ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
+			ui.Column().Style(s.Gap(1), s.Grow(1), s.MinWidth(0)).Children(func() {
 				ui.Text(v.OnbLocalEngineTitle).Style(styleBodyLabel)
-				ui.Text("Built-in Local · Ollama · LM Studio · Lemonade · oMLX").Style(s.FontSize(MinBodyFontSize), s.TextColor(tokInkSecondary))
+				subtitle := v.OnbLocalBackendsSubtitle
+				if !allowEmbedded {
+					subtitle = "Ollama · LM Studio · Lemonade · oMLX"
+				}
+				ui.Text(subtitle).Style(s.FontSize(MinBodyFontSize), s.TextColor(tokInkSecondary))
 			})
 		})
 
-		if dlBusy {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-					ui.Text(v.OnbLocalDownloading).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(tokAccentInk))
-					ui.Spacer()
-					ui.Text(fmt.Sprintf("%d%%", pct)).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary))
-				})
-				ui.Box().Style(s.Width(s.Fill), s.Height(8), s.Radius(4), s.Background(tokSurfaceSubtle)).Children(func() {
-					barW := float32(pct) / 100.0
-					if barW < 0.04 {
-						barW = 0.04
+		// 5-backend switch pills.
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+			for _, bo := range backends {
+				opt := bo
+				selected := backend == opt.ID
+				bg := tokSurfaceSubtle
+				fg := tokInkPrimary
+				bc := tokBorder
+				if selected {
+					bg = tokAccentSoft
+					fg = tokAccentInk
+					bc = tokAccent
+				}
+				ui.Row().Style(
+					s.Padding(s.Pad(5, 11)), s.Radius(999),
+					s.Background(bg), s.BorderWidth(1), s.BorderColor(bc),
+					s.Cursor(s.CursorPointer), motionState,
+				).Label(opt.Label).OnClick(func() {
+					if state.SelectedLocalBackend != nil {
+						state.SelectedLocalBackend.Set(opt.ID)
 					}
-					ui.Box().Style(s.Width(s.Percent(barW*100)), s.Height(8), s.Radius(4), s.Background(tokAccent))
+					if state.LocalDiscoveredModels != nil {
+						state.LocalDiscoveredModels.Set(nil)
+					}
+					if state.LocalStatusText != nil {
+						state.LocalStatusText.Set("")
+					}
+					if state.LocalStatusError != nil {
+						state.LocalStatusError.Set(false)
+					}
+					if opt.ID == string(config.LocalRuntimeEmbedded) {
+						if state.LocalEndpointDraft != nil {
+							state.LocalEndpointDraft.Set("")
+						}
+						if state.SelectedLocalModel != nil {
+							cur := strings.TrimSpace(state.SelectedLocalModel.Peek())
+							if cur != "qwen3-vl:4b" && cur != "gemma4:e4b" && cur != "qwen3-vl:8b" {
+								state.SelectedLocalModel.Set(config.DefaultOllamaVisionModel)
+							}
+						}
+					} else {
+						if state.LocalEndpointDraft != nil {
+							state.LocalEndpointDraft.Set(state.effectiveEndpointForLocalBackend(opt.ID))
+						}
+					}
+				}).Children(func() {
+					ui.Text(opt.Label).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
 				})
+			}
+		})
+
+		renderGlacierDivider()
+
+		if isEmbedded {
+			// Built-in 3 curated GGUF models + custom model/path + progress bar + download & enable.
+			curated := config.CuratedLocalModels()
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.Text(v.OnbLocalModelSectionTitle).Style(
+					s.FontSize(MinBodyFontSize), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary),
+				)
+				ui.Dynamic(func() {
+					curModel := config.DefaultOllamaVisionModel
+					if state.SelectedLocalModel != nil {
+						if m := strings.TrimSpace(state.SelectedLocalModel.Get()); m != "" {
+							curModel = m
+						}
+					}
+					hasCustom := state.CustomLocalModelDraft != nil && strings.TrimSpace(state.CustomLocalModelDraft.Get()) != ""
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+						for _, spec := range curated {
+							modelID := spec.ServedModelName
+							chipLbl := fmt.Sprintf("%s · %s", modelID, spec.SizeGB)
+							selected := !hasCustom && curModel == modelID
+							bg := tokSurfaceSubtle
+							fg := tokInkPrimary
+							bc := tokBorder
+							if selected {
+								bg = tokAccentSoft
+								fg = tokAccentInk
+								bc = tokAccent
+							}
+							ui.Row().Style(
+								s.Padding(s.Pad(5, 11)), s.Radius(999),
+								s.Background(bg), s.BorderWidth(1), s.BorderColor(bc),
+								s.Cursor(s.CursorPointer), motionState,
+							).Label(modelID).OnClick(func() {
+								if state.SelectedLocalModel != nil {
+									state.SelectedLocalModel.Set(modelID)
+								}
+								if state.CustomLocalModelDraft != nil {
+									state.CustomLocalModelDraft.Set("")
+								}
+							}).Children(func() {
+								ui.Text(chipLbl).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+							})
+						}
+					})
+				})
+				if state.CustomLocalModelDraft != nil {
+					ui.TextInput(state.CustomLocalModelDraft).
+						Placeholder(v.OnbLocalEmbeddedCustomPH).
+						Style(ccInputStyle, s.Width(s.Fill), s.Radius(r.Input), s.FontSize(MinBodyFontSize)).
+						Label(v.OnbLocalCustomModelLabel)
+				}
+			})
+
+			ui.Dynamic(func() {
+				dlBusy := state.LocalDownloadBusy != nil && state.LocalDownloadBusy.Get()
+				if !dlBusy {
+					return
+				}
+				pct := 0
+				if state.LocalDownloadPct != nil {
+					pct = state.LocalDownloadPct.Get()
+					if pct < 0 {
+						pct = 0
+					}
+					if pct > 100 {
+						pct = 100
+					}
+				}
+				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+						ui.Text(v.OnbLocalDownloading).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(tokAccentInk))
+						ui.Spacer()
+						ui.Text(fmt.Sprintf("%d%%", pct)).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary))
+					})
+					ui.Box().Style(s.Width(s.Fill), s.Height(8), s.Radius(4), s.Background(tokSurfaceSubtle)).Children(func() {
+						barW := float32(pct) / 100.0
+						if barW < 0.04 {
+							barW = 0.04
+						}
+						ui.Box().Style(s.Width(s.Percent(barW*100)), s.Height(8), s.Radius(4), s.Background(tokAccent))
+					})
+				})
+			})
+		} else {
+			// External loopback backends: Ollama / LM Studio / Lemonade / oMLX.
+			defaultEP := state.effectiveEndpointForLocalBackend(backend)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					if state.LocalEndpointDraft != nil {
+						ui.TextInput(state.LocalEndpointDraft).
+							Placeholder(defaultEP).
+							Style(ccInputStyle, s.Grow(1), s.Radius(r.Input), s.FontSize(MinBodyFontSize)).
+							Label(v.OnbLocalEndpointLabel)
+					}
+					ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(6, 12)), s.Radius(r.Button), s.NoShrink(true)).Label(v.OnbLocalProbeBtn).OnClick(func() {
+						ep := defaultEP
+						if state.LocalEndpointDraft != nil {
+							if d := strings.TrimSpace(state.LocalEndpointDraft.Peek()); d != "" {
+								ep = d
+							}
+						}
+						apiKey := ""
+						if state.LocalAPIKeyDraft != nil {
+							apiKey = state.LocalAPIKeyDraft.Peek()
+						}
+						if state.OnProbeLocalBackend != nil {
+							state.OnProbeLocalBackend(backend, ep, apiKey)
+						}
+					}).Children(func() {
+						ui.Icon(iconRefresh).Style(s.Width(13), s.Height(13), s.TextColor(tokInkSecondary))
+						ui.Text(v.OnbLocalProbeBtn).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+					})
+				})
+
+				if needsAPIKey && state.LocalAPIKeyDraft != nil {
+					ui.TextInput(state.LocalAPIKeyDraft).
+						Password(true).
+						Placeholder(v.OnbLocalAPIKeyPH).
+						Style(ccInputStyle, s.Width(s.Fill), s.Radius(r.Input), s.FontSize(MinBodyFontSize)).
+						Label(v.OnbLocalAPIKeyLabel)
+				}
+
+				ui.Text(v.OnbLocalModelSectionTitle).Style(
+					s.FontSize(MinBodyFontSize), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary),
+				)
+				ui.Dynamic(func() {
+					var models []string
+					if state.LocalDiscoveredModels != nil {
+						models = state.LocalDiscoveredModels.Get()
+					}
+					if len(models) == 0 {
+						models = []string{"qwen3-vl:4b", "gemma4:e4b", "qwen3-vl:8b"}
+					}
+					curModel := config.DefaultOllamaVisionModel
+					if state.SelectedLocalModel != nil {
+						if m := strings.TrimSpace(state.SelectedLocalModel.Get()); m != "" {
+							curModel = m
+						}
+					}
+					hasCustom := state.CustomLocalModelDraft != nil && strings.TrimSpace(state.CustomLocalModelDraft.Get()) != ""
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+						for _, mID := range models {
+							m := mID
+							selected := !hasCustom && curModel == m
+							bg := tokSurfaceSubtle
+							fg := tokInkPrimary
+							bc := tokBorder
+							if selected {
+								bg = tokAccentSoft
+								fg = tokAccentInk
+								bc = tokAccent
+							}
+							ui.Row().Style(
+								s.Padding(s.Pad(4, 10)), s.Radius(999),
+								s.Background(bg), s.BorderWidth(1), s.BorderColor(bc),
+								s.Cursor(s.CursorPointer), motionState,
+							).Label(m).OnClick(func() {
+								if state.SelectedLocalModel != nil {
+									state.SelectedLocalModel.Set(m)
+								}
+								if state.CustomLocalModelDraft != nil {
+									state.CustomLocalModelDraft.Set("")
+								}
+							}).Children(func() {
+								ui.Text(m).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+							})
+						}
+					})
+				})
+
+				if state.CustomLocalModelDraft != nil {
+					ui.TextInput(state.CustomLocalModelDraft).
+						Placeholder(v.OnbLocalCustomModelPH).
+						Style(ccInputStyle, s.Width(s.Fill), s.Radius(r.Input), s.FontSize(MinBodyFontSize)).
+						Label(v.OnbLocalCustomModelLabel)
+				}
 			})
 		}
 
+		// Local backend status banner (isolated ui.Dynamic).
+		ui.Dynamic(func() {
+			if state.LocalStatusText == nil {
+				return
+			}
+			msg := strings.TrimSpace(state.LocalStatusText.Get())
+			if msg == "" {
+				return
+			}
+			isErr := state.LocalStatusError != nil && state.LocalStatusError.Get()
+			bg := tokStatusOKBg
+			fg := tokStatusOKFg
+			bc := s.LightDark(s.Hex("#A7F3D0"), s.RGBA(16, 185, 129, 0.35))
+			if isErr {
+				bg = tokStatusDangerBg
+				fg = tokStatusDangerFg
+				bc = s.LightDark(s.Hex("#FECACA"), s.RGBA(248, 113, 113, 0.35))
+			}
+			ui.Row().Style(
+				s.Width(s.Fill), s.Padding(s.Pad(6, 10)), s.Radius(10),
+				s.Background(bg), s.BorderWidth(1), s.BorderColor(bc),
+			).Children(func() {
+				ui.Text(msg).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(fg))
+			})
+		})
+
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Row().Style(styleGhostPillBtn, s.Radius(r.Button)).Label(v.OnbLocalOpenSettingsBtn).OnClick(func() {
+			actionLbl := v.OnbLocalEnableBtn
+			if isEmbedded {
+				actionLbl = v.OnbLocalDownloadApplyBtn
+			}
+			ui.Row().Style(stylePrimaryPillBtn, s.Padding(s.Pad(7, 16))).Label(actionLbl).OnClick(func() {
+				effModel := effectiveModelDraftPeek(state.CustomLocalModelDraft, state.SelectedLocalModel)
+				ep := ""
+				apiKey := ""
+				if !isEmbedded {
+					ep = state.effectiveEndpointForLocalBackend(backend)
+					if state.LocalEndpointDraft != nil {
+						if d := strings.TrimSpace(state.LocalEndpointDraft.Peek()); d != "" {
+							ep = d
+						}
+					}
+					if state.LocalAPIKeyDraft != nil {
+						apiKey = state.LocalAPIKeyDraft.Peek()
+					}
+				}
+				if state.OnApplyLocalBackend != nil {
+					state.OnApplyLocalBackend(backend, ep, apiKey, effModel)
+				} else if isEmbedded && state.OnContinueLocalBackground != nil {
+					state.OnContinueLocalBackground()
+				}
+			}).Children(func() {
+				ui.Text(actionLbl).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+			})
+			ui.Spacer()
+			ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(6, 12)), s.Radius(r.Button)).Label(v.OnbLocalOpenSettingsBtn).OnClick(func() {
 				if state.OnOpenSettings != nil {
 					state.OnOpenSettings()
 				}
 			}).Children(func() {
-				ui.Text(v.OnbLocalOpenSettingsBtn).Style(s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+				ui.Text(v.OnbLocalOpenSettingsBtn).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
 			})
 		})
 	})
@@ -1276,8 +1983,9 @@ func renderChooseAILocalSubview(state *OnboardingUIState, lang Language) {
 
 func renderChooseAICLISubview(state *OnboardingUIState, lang Language) {
 	v := v070For(lang)
+	r := ActiveRadiusSpec()
 	if state.isStoreChannel() {
-		renderChooseAIAPIKeySubviewFor(state, lang, ui.Current(), config.PlatformCustomGateway)
+		renderChooseAIAPIKeySubviewFor(state, lang, ui.Current(), config.PlatformCustomGateway, "apikey")
 		return
 	}
 	tier2 := state.CLITier2OptIn != nil && state.CLITier2OptIn.Get()
@@ -1328,10 +2036,22 @@ func renderChooseAICLISubview(state *OnboardingUIState, lang Language) {
 					s.BorderColor(bc),
 					s.Cursor(s.CursorPointer),
 				).Label(agent.DisplayName).OnClick(func() {
-					state.SelectedCLIID.Set(agent.ID)
-					if state.OnSelectCLI != nil {
-						state.OnSelectCLI(agent.ID, tier2)
+					modelToSend := ""
+					if selectedID != agent.ID {
+						if state.SelectedCLIModel != nil {
+							state.SelectedCLIModel.Set("")
+						}
+						if state.AppliedCLIModel != nil {
+							state.AppliedCLIModel.Set("")
+						}
+						if state.CustomCLIModelDraft != nil {
+							state.CustomCLIModelDraft.Set("")
+						}
+					} else if state.AppliedCLIModel != nil {
+						modelToSend = strings.TrimSpace(state.AppliedCLIModel.Peek())
 					}
+					state.SelectedCLIID.Set(agent.ID)
+					notifyOnboardingSelectCLI(state, agent.ID, tier2, modelToSend)
 				}).Children(func() {
 					ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
 						ui.Text(agent.DisplayName).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.SingleLine(true))
@@ -1355,7 +2075,7 @@ func renderChooseAICLISubview(state *OnboardingUIState, lang Language) {
 
 		renderGlacierDivider()
 
-		// Tier-2 opt-in toggle.
+		// Tier-2 opt-in toggle (explicitly mentions AGY, Kimi, Cursor).
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.Text(v.OnbCLITier2Desc).Style(s.FontSize(MinBodyFontSize), s.TextColor(tokInkSecondary), s.Grow(1), s.MinWidth(0))
 			ui.Switch(state.CLITier2OptIn, "").Label(v.OnbCLITier2SwitchLabel).OnChange(func() {
@@ -1391,15 +2111,134 @@ func renderChooseAICLISubview(state *OnboardingUIState, lang Language) {
 						s.BorderColor(bc),
 						s.Cursor(s.CursorPointer),
 					).Label(agent.DisplayName).OnClick(func() {
-						state.SelectedCLIID.Set(agent.ID)
-						if state.OnSelectCLI != nil {
-							state.OnSelectCLI(agent.ID, true)
+						modelToSend := ""
+						if selectedID != agent.ID {
+							if state.SelectedCLIModel != nil {
+								state.SelectedCLIModel.Set("")
+							}
+							if state.AppliedCLIModel != nil {
+								state.AppliedCLIModel.Set("")
+							}
+							if state.CustomCLIModelDraft != nil {
+								state.CustomCLIModelDraft.Set("")
+							}
+						} else if state.AppliedCLIModel != nil {
+							modelToSend = strings.TrimSpace(state.AppliedCLIModel.Peek())
 						}
+						state.SelectedCLIID.Set(agent.ID)
+						notifyOnboardingSelectCLI(state, agent.ID, true, modelToSend)
 					}).Children(func() {
 						if agent.Installed || agent.ReadOnlyVerified {
 							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(tokStatusOKFg), s.NoShrink(true))
 						}
 						ui.Text(agent.DisplayName).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+					})
+				}
+			})
+		}
+
+		// Optional CLI model selector expanded whenever an agent is selected.
+		if selectedID != "" {
+			renderGlacierDivider()
+			cliPresets := config.CLIBridgeModelPresets(config.CLIBridgeKind(selectedID))
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.Text(v.OnbCLIModelSectionTitle).Style(
+					s.FontSize(MinBodyFontSize), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary),
+				)
+				ui.Dynamic(func() {
+					curModel := ""
+					if state.SelectedCLIModel != nil {
+						curModel = strings.TrimSpace(state.SelectedCLIModel.Get())
+					}
+					hasCustom := state.CustomCLIModelDraft != nil && strings.TrimSpace(state.CustomCLIModelDraft.Get()) != ""
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+						defSelected := !hasCustom && curModel == ""
+						defBg := tokSurfaceSubtle
+						defFg := tokInkPrimary
+						defBc := tokBorder
+						if defSelected {
+							defBg = tokAccentSoft
+							defFg = tokAccentInk
+							defBc = tokAccent
+						}
+						ui.Row().Style(
+							s.Padding(s.Pad(4, 10)), s.Radius(999),
+							s.Background(defBg), s.BorderWidth(1), s.BorderColor(defBc),
+							s.Cursor(s.CursorPointer), motionState,
+						).Label(v.OnbCLIModelDefault).OnClick(func() {
+							if state.SelectedCLIModel != nil {
+								state.SelectedCLIModel.Set("")
+							}
+							if state.CustomCLIModelDraft != nil {
+								state.CustomCLIModelDraft.Set("")
+							}
+							notifyOnboardingSelectCLI(state, selectedID, tier2, "")
+						}).Children(func() {
+							ui.Text(v.OnbCLIModelDefault).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(defFg), s.NoWrap(true))
+						})
+						for _, preset := range cliPresets {
+							m := preset
+							selected := !hasCustom && curModel == m
+							bg := tokSurfaceSubtle
+							fg := tokInkPrimary
+							bc := tokBorder
+							if selected {
+								bg = tokAccentSoft
+								fg = tokAccentInk
+								bc = tokAccent
+							}
+							ui.Row().Style(
+								s.Padding(s.Pad(4, 10)), s.Radius(999),
+								s.Background(bg), s.BorderWidth(1), s.BorderColor(bc),
+								s.Cursor(s.CursorPointer), motionState,
+							).Label(m).OnClick(func() {
+								if state.SelectedCLIModel != nil {
+									state.SelectedCLIModel.Set(m)
+								}
+								if state.CustomCLIModelDraft != nil {
+									state.CustomCLIModelDraft.Set("")
+								}
+								notifyOnboardingSelectCLI(state, selectedID, tier2, m)
+							}).Children(func() {
+								ui.Text(m).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+							})
+						}
+					})
+				})
+				if state.CustomCLIModelDraft != nil {
+					ui.Dynamic(func() {
+						draft := strings.TrimSpace(state.CustomCLIModelDraft.Get())
+						modelErr := config.ValidateCLIBridgeModelID(draft)
+						unappliedDraft := hasUnappliedCLICustomDraft(state)
+						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+								ui.TextInput(state.CustomCLIModelDraft).
+									Placeholder(v.OnbCLICustomModelPH).
+									Style(ccInputStyle, s.Grow(1), s.Radius(r.Input), s.FontSize(MinBodyFontSize)).
+									Label(v.OnbCLICustomModelLabel)
+								applyLbl := v050Label(lang, "cli_bridge_apply_model")
+								ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(6, 12)), s.Radius(r.Button), s.NoShrink(true)).Label(applyLbl).Disabled(modelErr != nil).OnClick(func() {
+									trimmed := strings.TrimSpace(state.CustomCLIModelDraft.Peek())
+									if err := config.ValidateCLIBridgeModelID(trimmed); err != nil {
+										if state.StatusMessage != nil {
+											state.StatusMessage.Set(v050Label(lang, "cli_bridge_model_invalid"))
+										}
+										return
+									}
+									if state.StatusMessage != nil && state.StatusMessage.Peek() == v050Label(lang, "cli_bridge_model_invalid") {
+										state.StatusMessage.Set("")
+									}
+									notifyOnboardingSelectCLI(state, selectedID, tier2, effectiveModelDraftPeek(state.CustomCLIModelDraft, state.SelectedCLIModel))
+								}).Children(func() {
+									ui.Text(applyLbl).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Semibold), s.TextColor(tokAccent), s.NoWrap(true))
+								})
+							})
+							if modelErr != nil {
+								ui.Text(v050Label(lang, "cli_bridge_model_invalid")).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(tokStatusDangerFg))
+							} else if unappliedDraft {
+								ui.Text(v071Label(lang, "cli_bridge_apply_model_first")).Style(s.FontSize(MinBodyFontSize), s.FontWeight(s.Medium), s.TextColor(tokStatusWarnFg))
+							}
+						})
 					})
 				}
 			})
@@ -1444,10 +2283,11 @@ func renderOnboardingFooter(state *OnboardingUIState, lang Language, step contro
 			return
 		}
 		switch subview {
-		case "apikey":
+		case "multi_platform", "apikey":
 			renderChooseAIAPIKeyFooter(state, lang, "")
 		case "local":
 			dlBusy := state.LocalDownloadBusy != nil && state.LocalDownloadBusy.Get()
+			localReady := state.ProviderReady != nil && state.ProviderReady.Get()
 			contBgLbl := v070For(lang).OnbLocalContinueDlBtn
 			ui.Row().Style(onbFooterRow).Children(func() {
 				renderBackCircleButton(c.OnbBackBtn, func() {
@@ -1471,17 +2311,26 @@ func renderOnboardingFooter(state *OnboardingUIState, lang Language, step contro
 					}).Children(func() {
 						ui.Text(contBgLbl).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
 					})
-				} else {
+				} else if localReady {
 					ui.Row().Style(stylePrimaryPillBtn).Label(c.OnbNextBtn).OnClick(func() {
-						if state.OnContinueLocalBackground != nil {
-							state.OnContinueLocalBackground()
-						} else if state.OnContinueProvider != nil {
+						if state.OnContinueProvider != nil {
 							state.OnContinueProvider()
-						} else if state.OnSkipProvider != nil {
-							state.OnSkipProvider()
 						}
 					}).Children(func() {
 						ui.Text(c.OnbNextBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+					})
+				} else {
+					ui.Row().Style(
+						s.Padding(s.Pad(9, 20)),
+						s.Radius(999),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Background(tokSurfaceSubtle),
+						s.BorderWidth(1),
+						s.BorderColor(tokBorder),
+						s.Opacity(0.55),
+					).Label(c.OnbNextBtn).Children(func() {
+						ui.Text(c.OnbNextBtn).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokInkMuted), s.NoWrap(true))
 					})
 				}
 			})
@@ -1492,8 +2341,15 @@ func renderOnboardingFooter(state *OnboardingUIState, lang Language, step contro
 			if state.SelectedCLIID != nil {
 				selectedID = state.SelectedCLIID.Get()
 			}
+			cliProbing := state.CLIProbing != nil && state.CLIProbing.Get()
+			unappliedDraft := hasUnappliedCLICustomDraft(state)
+			cliModelErr := false
+			if state.CustomCLIModelDraft != nil {
+				cliModelErr = config.ValidateCLIBridgeModelID(strings.TrimSpace(state.CustomCLIModelDraft.Get())) != nil
+			}
+			cliProviderReady := state.ProviderReady != nil && state.ProviderReady.Get()
 			cliReady := false
-			if selectedID != "" {
+			if selectedID != "" && !cliProbing && !unappliedDraft && !cliModelErr && cliProviderReady {
 				for _, ag := range mergeOnboardingCLIAgents(state.CLIAgents.Get()) {
 					if ag.ID == selectedID && ag.ReadOnlyVerified {
 						cliReady = true
@@ -1523,6 +2379,31 @@ func renderOnboardingFooter(state *OnboardingUIState, lang Language, step contro
 				})
 				if cliReady {
 					ui.Row().Style(stylePrimaryPillBtn).Label(c.OnbNextBtn).OnClick(func() {
+						if state.CLIProbing != nil && state.CLIProbing.Peek() {
+							return
+						}
+						if state.ProviderReady == nil || !state.ProviderReady.Peek() {
+							return
+						}
+						if state.CustomCLIModelDraft != nil {
+							draft := strings.TrimSpace(state.CustomCLIModelDraft.Peek())
+							if err := config.ValidateCLIBridgeModelID(draft); err != nil {
+								if state.StatusMessage != nil {
+									state.StatusMessage.Set(v050Label(lang, "cli_bridge_model_invalid"))
+								}
+								return
+							}
+							applied := ""
+							if state.AppliedCLIModel != nil {
+								applied = strings.TrimSpace(state.AppliedCLIModel.Peek())
+							}
+							if draft != "" && draft != applied {
+								if state.StatusMessage != nil {
+									state.StatusMessage.Set(v071Label(lang, "cli_bridge_apply_model_first"))
+								}
+								return
+							}
+						}
 						if state.OnContinueProvider != nil {
 							state.OnContinueProvider()
 						}
@@ -1546,8 +2427,11 @@ func renderOnboardingFooter(state *OnboardingUIState, lang Language, step contro
 			})
 		default:
 			activeCard := state.ChooseAICard.Get()
-			if activeCard == "" {
-				activeCard = "primary"
+			if activeCard == "" || activeCard == "primary" {
+				activeCard = "multi_platform"
+			}
+			if isStore && activeCard == "cli" {
+				activeCard = "store_cloud"
 			}
 			ctaLabel := chooseAICtaLabel(lang, activeCard, isStore)
 			ui.Row().Style(onbFooterRow).Children(func() {
@@ -1563,12 +2447,33 @@ func renderOnboardingFooter(state *OnboardingUIState, lang Language, step contro
 				ui.Row().Style(stylePrimaryPillBtn, s.Padding(s.Pad(10, 22))).Label(ctaLabel).OnClick(func() {
 					switch activeCard {
 					case "local":
+						if state.LocalEndpointDraft != nil && strings.TrimSpace(state.LocalEndpointDraft.Peek()) == "" && state.SelectedLocalBackend != nil {
+							curBackend := strings.ToLower(strings.TrimSpace(state.SelectedLocalBackend.Peek()))
+							if curBackend != "" && curBackend != string(config.LocalRuntimeEmbedded) {
+								state.LocalEndpointDraft.Set(state.effectiveEndpointForLocalBackend(curBackend))
+							}
+						}
 						state.ChooseAISubview.Set("local")
 					case "apikey":
+						if !slices.Contains(config.SingleAPIPlatformIDs(), state.SelectedPlatform.Peek()) {
+							setOnboardingPlatform(state, defaultSingleAPIPlatform(lang))
+						}
+						if state.ShowAllPlatforms != nil {
+							state.ShowAllPlatforms.Set(false)
+						}
+						state.ChooseAISubview.Set("apikey")
+					case "store_cloud":
+						setOnboardingPlatform(state, config.PlatformGemini)
+						if state.ShowAllPlatforms != nil {
+							state.ShowAllPlatforms.Set(false)
+						}
 						state.ChooseAISubview.Set("apikey")
 					case "cli":
 						if isStore {
-							state.SelectedPlatform.Set(config.PlatformCustomGateway)
+							setOnboardingPlatform(state, config.PlatformGemini)
+							if state.ShowAllPlatforms != nil {
+								state.ShowAllPlatforms.Set(false)
+							}
 							state.ChooseAISubview.Set("apikey")
 							return
 						}
@@ -1577,12 +2482,13 @@ func renderOnboardingFooter(state *OnboardingUIState, lang Language, step contro
 							state.OnDiscoverCLI(state.CLITier2OptIn.Get())
 						}
 					default:
-						state.SelectedPlatform.Set(defaultPrimaryPlatform(lang))
-						if state.ProviderReady != nil && state.ProviderReady.Get() && state.OnContinueProvider != nil {
-							state.OnContinueProvider()
-							return
+						if !slices.Contains(config.MultiModelPlatformIDs(), state.SelectedPlatform.Peek()) {
+							setOnboardingPlatform(state, defaultMultiPlatform(lang))
 						}
-						state.ChooseAISubview.Set("apikey")
+						if state.ShowAllPlatforms != nil {
+							state.ShowAllPlatforms.Set(false)
+						}
+						state.ChooseAISubview.Set("multi_platform")
 					}
 				}).Children(func() {
 					ui.Text(ctaLabel).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
@@ -1689,7 +2595,11 @@ func renderChooseAIAPIKeyFooter(state *OnboardingUIState, lang Language, forcedP
 		platform = state.SelectedPlatform.Get()
 	}
 	if _, ok := config.LookupPlatform(platform); !ok {
-		platform = defaultPrimaryPlatform(lang)
+		if state.ChooseAISubview != nil && state.ChooseAISubview.Peek() == "multi_platform" {
+			platform = defaultMultiPlatform(lang)
+		} else {
+			platform = defaultSingleAPIPlatform(lang)
+		}
 	}
 	v := v070For(lang)
 	busy := state.ProbeBusy != nil && state.ProbeBusy.Get()
@@ -1722,14 +2632,25 @@ func renderChooseAIAPIKeyFooter(state *OnboardingUIState, lang Language, forcedP
 			if busy {
 				return
 			}
-			if state.OnVerifyAndApplyPlatform != nil {
+			effModel := effectiveModelDraftPeek(state.CustomModelDraft, state.SelectedModel)
+			if state.OnVerifyAndApplyPlatformWithModel != nil {
+				state.OnVerifyAndApplyPlatformWithModel(
+					platform,
+					state.APIKeyDraft.Peek(),
+					state.SecondaryKeyDraft.Peek(),
+					state.BailianRegion.Peek(),
+					state.BailianWorkspaceDraft.Peek(),
+					state.CustomBaseURLDraft.Peek(),
+					effModel,
+				)
+			} else if state.OnVerifyAndApplyPlatform != nil {
 				state.OnVerifyAndApplyPlatform(
 					platform,
-					state.APIKeyDraft.Get(),
-					state.SecondaryKeyDraft.Get(),
-					state.BailianRegion.Get(),
-					state.BailianWorkspaceDraft.Get(),
-					state.CustomBaseURLDraft.Get(),
+					state.APIKeyDraft.Peek(),
+					state.SecondaryKeyDraft.Peek(),
+					state.BailianRegion.Peek(),
+					state.BailianWorkspaceDraft.Peek(),
+					state.CustomBaseURLDraft.Peek(),
 				)
 			}
 		}).Children(func() {
@@ -1792,7 +2713,7 @@ func RenderOnboarding(state *OnboardingUIState) {
 	}
 	bindReduceMotion(ctx, state.ReduceMotion)
 
-	// Keep default primary platform aligned with language changes until explicitly changed.
+	// Keep default multi-model platform aligned with language changes until explicitly changed.
 	if state.Lang != nil && state.SelectedPlatform != nil {
 		ui.Watch(func() Language { return state.Lang.Get() }, func(next, prev Language) {
 			if next == prev {
@@ -1801,8 +2722,8 @@ func RenderOnboarding(state *OnboardingUIState) {
 			if state.ChooseAISubview != nil && state.ChooseAISubview.Peek() != "" {
 				return
 			}
-			if state.SelectedPlatform.Peek() == defaultPrimaryPlatform(prev) {
-				state.SelectedPlatform.Set(defaultPrimaryPlatform(next))
+			if state.SelectedPlatform.Peek() == defaultMultiPlatform(prev) {
+				setOnboardingPlatform(state, defaultMultiPlatform(next))
 			}
 		})
 	}
@@ -1905,6 +2826,8 @@ func RenderOnboarding(state *OnboardingUIState) {
 									subview = state.ChooseAISubview.Get()
 								}
 								switch subview {
+								case "multi_platform":
+									renderChooseAIAPIKeySubviewFor(state, lang, ctx, "", "multi_platform")
 								case "apikey":
 									renderChooseAIAPIKeySubview(state, lang, ctx)
 								case "local":

@@ -476,7 +476,10 @@ func ResolveLocalTokenForURL(cfg LocalLLMConfig, explicitMode LocalRuntimeMode, 
 	// Embedded managed llama-server token is strictly port-bound by dive-launcher's 0600 runtime.token
 	// (including dynamic fallback ports) and NEVER matches reserved external local backend ports
 	// (including a custom-configured oMLX loopback port; Issue #9).
-	isReservedExternalPort := reqPort == DefaultOllamaPort || reqPort == DefaultLMStudioPort || reqPort == DefaultLemonadePort || reqPort == DefaultOMLXPort || reqPort == cfg.EffectiveOMLXPort()
+	isReservedExternalPort := reqPort == DefaultOllamaPort || reqPort == cfg.EffectiveOllamaPort() ||
+		reqPort == DefaultLMStudioPort || reqPort == cfg.EffectiveLMStudioPort() ||
+		reqPort == DefaultLemonadePort ||
+		reqPort == DefaultOMLXPort || reqPort == cfg.EffectiveOMLXPort()
 	if !isReservedExternalPort && (explicitMode == "" || explicitMode == LocalRuntimeEmbedded) {
 		if tok, tokOK := ResolveManagedLocalTokenForURL(rawURL); tokOK {
 			return tok, nil

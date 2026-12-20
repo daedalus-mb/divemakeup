@@ -234,6 +234,9 @@ func (m *BridgeManager) runTurn(ctx context.Context, req ipc.CLIBridgeRequest) (
 	if strings.TrimSpace(req.Prompt) == "" {
 		return "", errors.New("cli-bridge: prompt must not be empty")
 	}
+	if err := validateModelID(req.ModelID); err != nil {
+		return "", err
+	}
 	if len(req.ImagePNG) > ipc.MaxCLIBridgeImageBytes {
 		return "", fmt.Errorf("cli-bridge: image exceeds %d bytes limit", ipc.MaxCLIBridgeImageBytes)
 	}

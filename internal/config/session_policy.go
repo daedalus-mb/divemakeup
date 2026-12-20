@@ -340,6 +340,8 @@ func (p SessionPolicy) RequiresReauthorization(next SessionPolicy) (bool, []stri
 	}
 	if p.localLLM.EffectiveRuntimeMode() != next.localLLM.EffectiveRuntimeMode() ||
 		p.localLLM.EffectivePort() != next.localLLM.EffectivePort() ||
+		p.localLLM.EffectiveOllamaBaseURL() != next.localLLM.EffectiveOllamaBaseURL() ||
+		p.localLLM.EffectiveLMStudioBaseURL() != next.localLLM.EffectiveLMStudioBaseURL() ||
 		p.localLLM.EffectiveLemonadeBaseURL() != next.localLLM.EffectiveLemonadeBaseURL() ||
 		p.localLLM.EffectiveOMLXBaseURL() != next.localLLM.EffectiveOMLXBaseURL() ||
 		strings.TrimSpace(p.localLLM.LemonadeModel) != strings.TrimSpace(next.localLLM.LemonadeModel) ||
@@ -478,6 +480,8 @@ func computePolicyHash(p SessionPolicy) string {
 	}
 	writeStr("local_runtime_mode", string(p.localLLM.EffectiveRuntimeMode()))
 	writeStr("local_port", fmt.Sprintf("%d", p.localLLM.EffectivePort()))
+	writeStr("local_ollama_url", p.localLLM.EffectiveOllamaBaseURL())
+	writeStr("local_lmstudio_url", p.localLLM.EffectiveLMStudioBaseURL())
 	writeStr("local_lemonade_url", p.localLLM.EffectiveLemonadeBaseURL())
 	writeStr("local_omlx_url", p.localLLM.EffectiveOMLXBaseURL())
 	writeStr("share_mode", fmt.Sprintf("%d", p.shareMode))

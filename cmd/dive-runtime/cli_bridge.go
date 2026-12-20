@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/ipc"
 )
 
@@ -34,6 +35,7 @@ var (
 	ErrCLITier2NotOptedIn          = errors.New("cli-bridge: Tier-2 CLI bridge requires explicit user opt-in")
 	ErrCLIDiscontinued             = errors.New("cli-bridge: CLI agent is discontinued and permanently disabled")
 	ErrCLIVisionUnsupported        = errors.New("cli-bridge: selected CLI bridge does not advertise image/vision support")
+	ErrCLIModelUnsupported         = errors.New("cli-bridge: installed CLI version does not support --model flag; leave model empty to use CLI default")
 	ErrCLITruncatedTurn            = errors.New("cli-bridge: subprocess exited before terminal completion event")
 	ErrCLIBridgeUnsupportedOnStore = errors.New("cli-bridge: CLI subscription bridges are disabled in Store builds")
 )
@@ -157,12 +159,8 @@ func isTier2CLIBridge(id string) bool {
 }
 
 func validateModelID(modelID string) error {
-	m := strings.TrimSpace(modelID)
-	if m == "" {
-		return nil
-	}
-	if len(m) > 128 || strings.HasPrefix(m, "-") || strings.ContainsAny(m, "\r\n\x00") {
-		return errors.New("cli-bridge: invalid model ID")
+	if err := config.ValidateCLIBridgeModelID(modelID); err != nil {
+		return fmt.Errorf("cli-bridge: %w", err)
 	}
 	return nil
 }
@@ -444,7 +442,10 @@ func (b *ClaudeCLIBridge) Turn(ctx context.Context, prompt, modelID string) (str
 		return "", wErr
 	}
 	args = append(args, "--strict-mcp-config", "--mcp-config", emptyMCPPath, "--disable-slash-commands")
-	if m := strings.TrimSpace(modelID); m != "" && caps.HasModel {
+	if m := strings.TrimSpace(modelID); m != "" {
+		if !caps.HasModel {
+			return "", fmt.Errorf("%w: claude", ErrCLIModelUnsupported)
+		}
 		args = append(args, "--model", m)
 	}
 

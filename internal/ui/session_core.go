@@ -2855,35 +2855,11 @@ func (c *SessionCore) BeginPTT(source PTTSource) (uint64, error) {
 	}
 	if !pol.MicAllowed() {
 		if sandbox != "" {
-			c.emitIssue(control.Issue{
-				Code:      control.IssueMicPermissionDenied,
-				Severity:  control.IssueSeverityInfo,
-				TitleZH:   "离线沙盒仅支持文字练习",
-				TitleEN:   "Offline sandbox uses text prompts only",
-				SummaryZH: "当前处于零权限离线练习模式，请使用「输入」发送练习问题，或先在设置配置提供方后点击「开始教学」使用语音。",
-				SummaryEN: "You are in the zero-permission offline sandbox. Use Type to test prompts, or configure a provider and click Start Live for voice.",
-				Actions: []control.IssueAction{
-					{Kind: control.ActionOpenSettings, LabelZH: "打开设置", LabelEN: "Open Settings", Primary: true},
-					{Kind: control.ActionDismiss, LabelZH: "关闭提示", LabelEN: "Dismiss"},
-				},
-				OccurredAt: c.nowFn().UTC(),
-			})
+			c.emitIssue(control.NewLocalizedIssue(control.IssueOfflineSandboxTextOnly, c.nowFn()))
 			return 0, ErrPTTBlockedSafety
 		}
 		if pol.Provider() == config.ProviderCustom && !pol.Speech().CanTranscribeAudio() {
-			c.emitIssue(control.Issue{
-				Code:      control.IssueMicPermissionDenied,
-				Severity:  control.IssueSeverityInfo,
-				TitleZH:   "自定义 HTTP 模型仅支持文字与截图输入",
-				TitleEN:   "Custom HTTP models use text + screenshot input only",
-				SummaryZH: "当前自定义模型不支持原始语音流，请点击「输入」发送文字问题，或在设置中切换通义千问 / Gemini Live / OpenAI Realtime 以启用语音。",
-				SummaryEN: "Custom OpenAI/Anthropic HTTP endpoints do not accept raw PCM audio. Click Type to send text questions, or switch to Qwen / Gemini Live / OpenAI Realtime for voice.",
-				Actions: []control.IssueAction{
-					{Kind: control.ActionOpenSettings, LabelZH: "切换模型", LabelEN: "Switch Model", Primary: true},
-					{Kind: control.ActionDismiss, LabelZH: "关闭提示", LabelEN: "Dismiss"},
-				},
-				OccurredAt: c.nowFn().UTC(),
-			})
+			c.emitIssue(control.NewLocalizedIssue(control.IssueCustomHTTPTextOnly, c.nowFn()))
 			return 0, tutor.ErrAudioInputNotSupported
 		}
 		c.emitIssue(control.NewIssue(control.IssueMicPermissionDenied))

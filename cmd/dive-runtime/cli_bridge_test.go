@@ -10,6 +10,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/web-casa/divemakeup/internal/config"
+	"github.com/web-casa/divemakeup/internal/ipc"
 )
 
 func TestS17MinimalChildEnvStripsAllSecretsAndFrameDeduper(t *testing.T) {
@@ -122,5 +125,130 @@ echo '{"result":"readonly plan ok"}'
 	out, err := safeBridge.PlanOnce(context.Background(), "--dangerous-flag summarize window")
 	if err != nil || out != "readonly plan ok" {
 		t.Fatalf("S18 FAIL: expected clean read-only plan result, got out=%q err=%v", out, err)
+	}
+}
+
+func TestV071CLIBridgeModelValidationAndUnsupportedFlagFailClosed(t *testing.T) {
+	// 1. Unified validateModelID matches config.ValidateCLIBridgeModelID.
+	for _, ok := range []string{"", "   ", "gpt-5-codex", "anthropic/claude-sonnet-4-5", strings.Repeat("m", 128)} {
+		if err := validateModelID(ok); err != nil {
+			t.Errorf("validateModelID(%q) unexpected error: %v", ok, err)
+		}
+	}
+	badModels := []struct {
+		name string
+		val  string
+	}{
+		{"leading_dash", "-flag"},
+		{"double_dash", "--model=x"},
+		{"space", "gpt 5"},
+		{"tab", "gpt\t5"},
+		{"cr", "gpt\r5"},
+		{"lf", "gpt\n5"},
+		{"nbsp", "gpt\u00a05"},
+		{"comma", "gpt-5,opus"},
+		{"nul", "gpt\x005"},
+		{"del", "gpt\x7f5"},
+		{"too_long", strings.Repeat("m", 129)},
+	}
+	mgr := NewBridgeManager()
+	for _, tc := range badModels {
+		err := validateModelID(tc.val)
+		if !errors.Is(err, config.ErrInvalidConfig) {
+			t.Errorf("%s: validateModelID expected wrapped config.ErrInvalidConfig, got %v", tc.name, err)
+		}
+		resp := mgr.Handle(context.Background(), ipc.CLIBridgeRequest{
+			Action:  "turn",
+			AgentID: "claude",
+			ModelID: tc.val,
+			Prompt:  "hello",
+		})
+		if resp.ErrorText == "" || resp.ModelUsed != "" {
+			t.Errorf("%s: BridgeManager.Handle expected rejection with empty ModelUsed, got %+v", tc.name, resp)
+		}
+	}
+	// Tier-2 without opt-in must still fail closed.
+	t2Resp := mgr.Handle(context.Background(), ipc.CLIBridgeRequest{
+		Action:          "turn",
+		AgentID:         "agy",
+		ModelID:         "gemini-2.5-pro",
+		Prompt:          "hello",
+		AllowTier2OptIn: false,
+	})
+	if !strings.Contains(t2Resp.ErrorText, "opt-in") {
+		t.Fatalf("expected tier-2 opt-in error, got %+v", t2Resp)
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell stub test runs on Unix/Linux/macOS")
+	}
+
+	// 2. Claude and Pi stubs WITHOUT --model flag MUST fail closed when ModelID is non-empty,
+	// instead of silently dropping the requested model and returning ModelUsed.
+	dir := t.TempDir()
+	claudeNoModel := filepath.Join(dir, "fake-claude-nomodel")
+	claudeScript := `#!/bin/sh
+if [ "$1" = "--help" ]; then
+  echo "usage: claude --print --tools <list> --permission-mode <mode> --strict-mcp-config --mcp-config <file> --disable-slash-commands --output-format json"
+  exit 0
+fi
+cat >/dev/null
+echo '{"result":"default claude ok"}'
+`
+	if err := os.WriteFile(claudeNoModel, []byte(claudeScript), 0o755); err != nil {
+		t.Fatalf("write claude nomodel stub: %v", err)
+	}
+	piNoModel := filepath.Join(dir, "fake-pi-nomodel")
+	piScript := `#!/bin/sh
+if [ "$1" = "--help" ]; then
+  echo "usage: pi --mode rpc --no-tools --no-extensions --no-mcp --no-session"
+  exit 0
+fi
+read -r _line
+echo '{"type":"response","id":"1","success":true}'
+echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"default pi ok"}}'
+echo '{"type":"agent_end"}'
+`
+	if err := os.WriteFile(piNoModel, []byte(piScript), 0o755); err != nil {
+		t.Fatalf("write pi nomodel stub: %v", err)
+	}
+
+	cb := &ClaudeCLIBridge{BinaryPath: claudeNoModel}
+	if _, err := cb.Turn(context.Background(), "hello", "opus"); !errors.Is(err, ErrCLIModelUnsupported) {
+		t.Fatalf("ClaudeCLIBridge.Turn with unsupported --model expected ErrCLIModelUnsupported, got %v", err)
+	}
+	pb := &PiRPCBridge{BinaryPath: piNoModel}
+	if _, err := pb.Turn(context.Background(), "custom-model", "hello"); !errors.Is(err, ErrCLIModelUnsupported) {
+		t.Fatalf("PiRPCBridge.Turn with unsupported --model expected ErrCLIModelUnsupported, got %v", err)
+	}
+	mgr.BinaryOverrides = map[string]string{
+		"claude": claudeNoModel,
+		"pi":     piNoModel,
+	}
+	for _, tc := range []struct {
+		agent string
+		want  string
+	}{
+		{"claude", "default claude ok"},
+		{"pi", "default pi ok"},
+	} {
+		badResp := mgr.Handle(context.Background(), ipc.CLIBridgeRequest{
+			Action:  "turn",
+			AgentID: tc.agent,
+			ModelID: "custom-model",
+			Prompt:  "hello",
+		})
+		if !strings.Contains(badResp.ErrorText, "--model") || badResp.ModelUsed != "" || badResp.ReplyText != "" {
+			t.Fatalf("%s without --model should fail closed when ModelID is set, got %+v", tc.agent, badResp)
+		}
+		okResp := mgr.Handle(context.Background(), ipc.CLIBridgeRequest{
+			Action:  "turn",
+			AgentID: tc.agent,
+			ModelID: "",
+			Prompt:  "hello",
+		})
+		if okResp.ErrorText != "" || okResp.ReplyText != tc.want {
+			t.Fatalf("%s with empty ModelID should succeed using CLI default, got %+v", tc.agent, okResp)
+		}
 	}
 }

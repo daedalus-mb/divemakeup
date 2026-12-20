@@ -310,3 +310,61 @@ func TestApprovalWindowClickExclusionDoesNotSelfDestructAndOutsideClickTriggersT
 		t.Fatalf("keyboard input during approval must trigger takeover, got fired=%v sig=%+v", fired, sig)
 	}
 }
+
+func TestApprovalWindowBottomRightSyncAndClearResetsRect(t *testing.T) {
+	fr := &fakeRunner{}
+	w := newWithRunner(fr, Options{
+		HeartbeatInterval: 20 * time.Millisecond,
+		HeartbeatTimeout:  500 * time.Millisecond,
+	})
+	// Fail-closed start: zero rect rejects clicks everywhere even while approval is in progress.
+	w.SetApprovalWindowRect(domain.Rect{})
+	w.SetApprovalInProgress(5 * time.Second)
+	if sig, fired := w.processRawEvent(rawInputEvent{
+		kind:     rawMouseClick,
+		hasPoint: true,
+		point:    domain.Point{X: 1600, Y: 900},
+	}); !fired || sig.Reason != domain.RevokeHumanTakeover {
+		t.Fatalf("zero rect must fail closed on click, got fired=%v sig=%+v", fired, sig)
+	}
+
+	// Sync dynamic bottom-right approval bounds (460x280 at 1436,776 on 1920x1080).
+	brRect := domain.Rect{X: 1426, Y: 736, Width: 480, Height: 332}
+	w.SetApprovalWindowRect(brRect)
+
+	// Click inside synced bottom-right Approve button MUST NOT revoke!
+	if _, fired := w.processRawEvent(rawInputEvent{
+		kind:     rawMouseClick,
+		hasPoint: true,
+		point:    domain.Point{X: 1840, Y: 1030},
+	}); fired {
+		t.Fatal("click inside synced bottom-right approval window must not trigger takeover")
+	}
+
+	// Click outside (including old hardcoded top-left 80,80..520,320!) MUST trigger takeover.
+	if sig, fired := w.processRawEvent(rawInputEvent{
+		kind:     rawMouseClick,
+		hasPoint: true,
+		point:    domain.Point{X: 200, Y: 200},
+	}); !fired || sig.Reason != domain.RevokeHumanTakeover {
+		t.Fatalf("click outside synced bottom-right rect (at stale top-left) must trigger takeover, got fired=%v sig=%+v", fired, sig)
+	}
+
+	// ClearApprovalInProgress MUST clear both approvalUntil and approvalWindowRect.
+	w.ClearApprovalInProgress()
+	w.approvalMu.RLock()
+	clearedUntil := w.approvalUntil
+	clearedRect := w.approvalWindowRect
+	w.approvalMu.RUnlock()
+	if !clearedUntil.IsZero() || clearedRect != (domain.Rect{}) {
+		t.Fatalf("ClearApprovalInProgress left stale state: until=%v rect=%+v", clearedUntil, clearedRect)
+	}
+	w.SetApprovalInProgress(5 * time.Second)
+	if sig, fired := w.processRawEvent(rawInputEvent{
+		kind:     rawMouseClick,
+		hasPoint: true,
+		point:    domain.Point{X: 1840, Y: 1030},
+	}); !fired || sig.Reason != domain.RevokeHumanTakeover {
+		t.Fatalf("after ClearApprovalInProgress, old bottom-right rect must no longer exclude clicks, got fired=%v sig=%+v", fired, sig)
+	}
+}

@@ -2,7 +2,10 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +17,7 @@ import (
 
 	mygoui "github.com/egoist/mygo/ui"
 
+	"github.com/web-casa/divemakeup/internal/buildflags"
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/control"
 	"github.com/web-casa/divemakeup/internal/domain"
@@ -944,7 +948,7 @@ func TestVerifyAndApplyPlatformDeletesStaleCustomKeyPreservesConsentAndFencesSeq
 	app.lastLang.Store(LangEN)
 	app.platformVerifySeq.Store(2)
 	// Stale seq=1 must be ignored completely (even on missing key validation error).
-	app.verifyAndApplyOnboardingPlatform(1, config.PlatformOpenAI, "", "", "", "", "", nil, nil)
+	app.verifyAndApplyOnboardingPlatform(1, config.PlatformOpenAI, "", "", "", "", "", "", nil, nil)
 	flushUIDispatcher(disp, WindowRoleOnboarding)
 	if !onb.ProbeBusy.Get() || onb.ProbeStatusText.Get() != "" {
 		t.Fatalf("stale seq=1 mutated Onboarding state: busy=%v status=%q", onb.ProbeBusy.Get(), onb.ProbeStatusText.Get())
@@ -1485,5 +1489,179 @@ func TestResumePausedSessionDoesNotEmitAfterEpochRevoke(t *testing.T) {
 	}
 	if idleCount.Load() != 0 {
 		t.Fatalf("expected no SessionPhaseIdle emitted after stop, got %d", idleCount.Load())
+	}
+}
+
+func TestProviderSelectionSeqLocalApplyClearsCLIAndPersistsLoopbackURLs(t *testing.T) {
+	if buildflags.IsStoreBuild() {
+		t.Skip("CLI bridge & embedded local download are direct-build only")
+	}
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfgStore, err := config.NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	initCfg := config.DefaultConfig()
+	initCfg.Planner.CLIBridge = config.CLIBridgeCodex
+	initCfg.Planner.CLIBridgeModel = "gpt-5.4-codex"
+	initCfg.Planner.CLIBridgeTier2OptIn = true
+	if err := cfgStore.Save(initCfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	core := NewSessionCore(SessionCoreOptions{
+		ConfigStore: cfgStore,
+		Secrets:     newFakeSecretStore(),
+	})
+	defer core.Close()
+	disp := NewUIDispatcher()
+	defer disp.Close()
+	langSig := mygoui.NewSignal(LangEN)
+	onb := NewOnboardingUIState(langSig, control.DefaultOnboardingState(), control.PermissionSnapshot{})
+	st := NewSettingsState(langSig, initCfg, false, nil)
+	app := &DesktopApp{
+		Core:       core,
+		Onboarding: onb,
+		Settings:   st,
+		Dispatcher: disp,
+	}
+	app.lastLang.Store(LangEN)
+
+	// 1. Late CLI probe captured before a Cloud/Local switch MUST NOT overwrite committed config.
+	staleCLISeq := app.cliProbeSeq.Add(1)
+	staleSelSeq := app.providerSelectionSeq.Load()
+	_ = app.nextProviderSelectionSeq()
+	app.commitVerifiedCLIBridgeSelectionWithGen(staleCLISeq, staleSelSeq, OnboardingCLIAgent{
+		ID: "claude", DisplayName: "Claude Code", Tier: 1, Installed: true, ReadOnlyVerified: true,
+	}, false, "claude-opus-4", nil)
+	if got := core.Config().Planner.CLIBridge; got != config.CLIBridgeCodex {
+		t.Fatalf("stale CLI commit overwrote Planner.CLIBridge to %q", got)
+	}
+
+	// 2. Embedded local apply clears Planner.CLIBridge, CLIBridgeModel, CLIBridgeTier2OptIn.
+	st.LocalLLM.OnRefreshStatus = func(context.Context) (LocalLLMSnapshot, error) {
+		return LocalLLMSnapshot{
+			RuntimeInstalled: true,
+			DownloadedModels: []string{config.DefaultLocalModelID},
+		}, nil
+	}
+	app.applyOnboardingLocalBackend(string(config.LocalRuntimeEmbedded), "", "", config.DefaultOllamaVisionModel, nil, nil)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		flushUIDispatcher(disp, WindowRoleOnboarding, WindowRoleSettings)
+		c := core.Config()
+		if c.LocalLLM.Enabled && c.LocalLLM.RuntimeMode == config.LocalRuntimeEmbedded {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	embCfg := core.Config()
+	if embCfg.Planner.Enabled || embCfg.Planner.CLIBridge != config.CLIBridgeNone || embCfg.Planner.CLIBridgeModel != "" || embCfg.Planner.CLIBridgeTier2OptIn {
+		t.Fatalf("embedded local apply did not clear CLI bridge: %+v", embCfg.Planner)
+	}
+
+	// 3. External Ollama & LM Studio custom loopback URLs clear CLI bridge AND persist in cfg.LocalLLM + survive ApplyProfile.
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"models": []map[string]string{{"name": "qwen3-vl:4b"}}})
+	}))
+	defer ollamaSrv.Close()
+	ollamaBase := strings.TrimRight(ollamaSrv.URL, "/") + "/v1"
+
+	if _, err := core.SaveConfigPatch(func(c *config.Config) {
+		c.Planner.CLIBridge = config.CLIBridgeCodex
+		c.Planner.CLIBridgeModel = "gpt-5.4-codex"
+		c.Planner.CLIBridgeTier2OptIn = true
+	}); err != nil {
+		t.Fatalf("seed CLI bridge: %v", err)
+	}
+	app.applyOnboardingLocalBackend(string(config.LocalRuntimeOllama), ollamaBase, "", "qwen3-vl:4b", nil, nil)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		flushUIDispatcher(disp, WindowRoleOnboarding, WindowRoleSettings)
+		c := core.Config()
+		if c.LocalLLM.RuntimeMode == config.LocalRuntimeOllama && c.LocalLLM.OllamaBaseURL == ollamaBase {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	olCfg := core.Config()
+	if olCfg.LocalLLM.OllamaBaseURL != ollamaBase || olCfg.Provider.CustomBaseURL != ollamaBase {
+		t.Fatalf("Ollama custom URL not persisted: local=%q provider=%q want=%q", olCfg.LocalLLM.OllamaBaseURL, olCfg.Provider.CustomBaseURL, ollamaBase)
+	}
+	if olCfg.Planner.Enabled || olCfg.Planner.CLIBridge != config.CLIBridgeNone || olCfg.Planner.CLIBridgeModel != "" || olCfg.Planner.CLIBridgeTier2OptIn {
+		t.Fatalf("external Ollama apply did not clear CLI bridge: %+v", olCfg.Planner)
+	}
+	olProf := config.ApplyProfile(olCfg, config.ProfileLocalPrivacy)
+	if olProf.LocalLLM.OllamaBaseURL != ollamaBase || olProf.Provider.CustomBaseURL != ollamaBase {
+		t.Fatalf("ApplyProfile dropped custom Ollama URL: local=%q provider=%q", olProf.LocalLLM.OllamaBaseURL, olProf.Provider.CustomBaseURL)
+	}
+
+	lmsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"id": "qwen3-vl:4b"}}})
+	}))
+	defer lmsSrv.Close()
+	lmsBase := strings.TrimRight(lmsSrv.URL, "/") + "/v1"
+	app.applyOnboardingLocalBackend(string(config.LocalRuntimeLMStudio), lmsBase, "", "qwen3-vl:4b", nil, nil)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		flushUIDispatcher(disp, WindowRoleOnboarding, WindowRoleSettings)
+		c := core.Config()
+		if c.LocalLLM.RuntimeMode == config.LocalRuntimeLMStudio && c.LocalLLM.LMStudioBaseURL == lmsBase {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	lmsCfg := core.Config()
+	if lmsCfg.LocalLLM.LMStudioBaseURL != lmsBase || lmsCfg.Provider.CustomBaseURL != lmsBase {
+		t.Fatalf("LM Studio custom URL not persisted: local=%q provider=%q want=%q", lmsCfg.LocalLLM.LMStudioBaseURL, lmsCfg.Provider.CustomBaseURL, lmsBase)
+	}
+	lmsProf := config.ApplyProfile(lmsCfg, config.ProfileLocalPrivacy)
+	if lmsProf.LocalLLM.LMStudioBaseURL != lmsBase || lmsProf.Provider.CustomBaseURL != lmsBase {
+		t.Fatalf("ApplyProfile dropped custom LM Studio URL: local=%q provider=%q", lmsProf.LocalLLM.LMStudioBaseURL, lmsProf.Provider.CustomBaseURL)
+	}
+
+	// 4. QuickSettings missing-key jump resets model/draft via setOnboardingPlatform and routes multi-model platforms properly.
+	onb.SelectedModel.Set("stale-model")
+	onb.CustomModelDraft.Set("stale-draft")
+	setOnboardingPlatform(onb, config.PlatformBailian)
+	onb.ChooseAISubview.Set(onboardingSubviewForPlatform(config.PlatformBailian))
+	if onb.ChooseAISubview.Get() != "multi_platform" || onb.CustomModelDraft.Get() != "" || onb.SelectedModel.Get() != firstPlatformPreset(config.PlatformBailian) {
+		t.Fatalf("multi-model jump state mismatch: subview=%q model=%q draft=%q", onb.ChooseAISubview.Get(), onb.SelectedModel.Get(), onb.CustomModelDraft.Get())
+	}
+	setOnboardingPlatform(onb, config.PlatformGemini)
+	onb.ChooseAISubview.Set(onboardingSubviewForPlatform(config.PlatformGemini))
+	if onb.ChooseAISubview.Get() != "apikey" || onb.SelectedModel.Get() != firstPlatformPreset(config.PlatformGemini) {
+		t.Fatalf("single-API jump state mismatch: subview=%q model=%q", onb.ChooseAISubview.Get(), onb.SelectedModel.Get())
+	}
+
+	// 5. Embedded background download completion (busy -> idle with model downloaded) unlocks ProviderReady.
+	onb.SelectedLocalBackend.Set(string(config.LocalRuntimeEmbedded))
+	onb.SelectedLocalModel.Set(config.DefaultOllamaVisionModel)
+	onb.CustomLocalModelDraft.Set("")
+	onb.ProviderReady.Set(false)
+	onb.LocalStatusText.Set("")
+	onb.LocalStatusError.Set(true)
+	dlSel := app.nextProviderSelectionSeq()
+	app.onboardingLocalDLSeq.Store(dlSel)
+	app.syncOnboardingLocalDownload(LocalLLMSnapshot{DownloadingID: config.DefaultLocalModelID, DownloadPercent: 45})
+	flushUIDispatcher(disp, WindowRoleOnboarding)
+	if !onb.LocalDownloadBusy.Get() || onb.ProviderReady.Get() {
+		t.Fatalf("expected busy=true ready=false during download, got busy=%v ready=%v", onb.LocalDownloadBusy.Get(), onb.ProviderReady.Get())
+	}
+	app.syncOnboardingLocalDownload(LocalLLMSnapshot{DownloadingID: "", DownloadPercent: 100, DownloadedModels: []string{config.DefaultLocalModelID}})
+	flushUIDispatcher(disp, WindowRoleOnboarding)
+	if onb.LocalDownloadBusy.Get() || !onb.ProviderReady.Get() || onb.LocalStatusError.Get() || !strings.Contains(onb.LocalStatusText.Get(), config.DefaultOllamaVisionModel) {
+		t.Fatalf("expected download completion to unlock ProviderReady: busy=%v ready=%v err=%v status=%q",
+			onb.LocalDownloadBusy.Get(), onb.ProviderReady.Get(), onb.LocalStatusError.Get(), onb.LocalStatusText.Get())
+	}
+
+	// Switching away from embedded (or bumping providerSelectionSeq) must prevent late completion from unlocking.
+	onb.ProviderReady.Set(false)
+	onb.SelectedLocalBackend.Set(string(config.LocalRuntimeOllama))
+	app.syncOnboardingLocalDownload(LocalLLMSnapshot{DownloadingID: config.DefaultLocalModelID, DownloadPercent: 50})
+	flushUIDispatcher(disp, WindowRoleOnboarding)
+	app.syncOnboardingLocalDownload(LocalLLMSnapshot{DownloadingID: "", DownloadPercent: 100, DownloadedModels: []string{config.DefaultLocalModelID}})
+	flushUIDispatcher(disp, WindowRoleOnboarding)
+	if onb.ProviderReady.Get() {
+		t.Fatal("late embedded download completion must not unlock ProviderReady after switching to Ollama")
 	}
 }

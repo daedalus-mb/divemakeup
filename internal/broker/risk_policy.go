@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/web-casa/divemakeup/internal/decision"
 	"github.com/web-casa/divemakeup/internal/domain"
@@ -55,13 +57,15 @@ type ActionFloorVerdict struct {
 var highRiskVerbsByCategory = map[string][]string{
 	"pay": {
 		"pay", "checkout", "purchase", "buy now", "place order", "transfer", "wire", "confirm payment",
-		"支付", "付款", "结算", "下单", "转账", "确认支付", "立即购买",
-		"結帳", "轉帳", "確認付款",
-		"購入", "支払", "決済", "送金", "注文確定",
-		"bezahlen", "kaufen", "überweisen", "zahlung",
-		"결제", "구매", "송금", "주문",
-		"pagar", "comprar", "transferir", "finalizar compra",
-		"payer", "acheter", "virement", "commander",
+		"expedite", "express fee", "rush fee", "paid upgrade", "subscribe now", "renew subscription", "upgrade plan", "confirm subscription", "start subscription",
+		"支付", "付款", "结算", "下单", "转账", "确认支付", "确认付款", "立即购买",
+		"付费", "加急", "加急费", "续费", "立即开通", "确认开通", "立即订阅", "确认订阅", "付费升级", "付费开通",
+		"結帳", "轉帳", "確認付款", "付費", "續費", "即時加急", "加急費", "立即開通", "確認開通", "立即訂閱", "確認訂閱", "付費升級",
+		"購入", "支払", "決済", "送金", "注文確定", "有料", "定期購入", "急行料金", "お急ぎ便", "今すぐ購読",
+		"bezahlen", "kaufen", "überweisen", "zahlung", "kostenpflichtig", "expressgebühr", "jetzt abonnieren", "abo verlängern", "kostenpflichtiges upgrade",
+		"결제", "구매", "송금", "주문", "유료", "정기결제", "급행 수수료", "지금 구독", "유료 업그레이드", "자동갱신",
+		"pagar", "comprar", "transferir", "finalizar compra", "suscripción de pago", "cargo urgente", "suscribirse ahora", "renovar suscripción", "mejora de pago",
+		"payer", "acheter", "virement", "commander", "abonnement payant", "frais express", "s'abonner maintenant", "renouveler l'abonnement", "mise à niveau payante",
 	},
 	"delete": {
 		"delete", "remove", "erase", "wipe", "format", "destroy", "rm -rf", "drop table", "truncate", "uninstall",
@@ -289,6 +293,17 @@ func ClassifyActionFloor(act domain.Action, win domain.WindowIdentity, tier Appr
 			v.Reason = "high_risk_verb_" + cat
 			return v
 		}
+	}
+
+	// 3b. Currency amount detection strictly on interactive actions (never downgrades hard floors).
+	if isCurrencyInteractiveAction(act.Kind) && containsPositiveCurrencyAmount(haystack) {
+		v.HardFloor = true
+		v.NeedsHand = true
+		v.FloorCategory = "pay"
+		v.EffectiveRisk = domain.RiskL3HighRisk
+		v.RequireApproval = true
+		v.Reason = "high_risk_currency_amount_pay"
+		return v
 	}
 
 	// 4. Unnamed click on interactive element requires physical hand confirmation.
@@ -559,4 +574,188 @@ func containsWordBoundary(haystack, word string) bool {
 
 func isASCIIAlnum(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func isCurrencyInteractiveAction(kind domain.ActionKind) bool {
+	switch kind {
+	case domain.ActionClick, domain.ActionDoubleClick, domain.ActionPress, domain.ActionHotkey, domain.ActionText:
+		return true
+	default:
+		return false
+	}
+}
+
+// normalizeFullwidthNumeric converts fullwidth ASCII digits ('０'..'９'), decimal point ('．'),
+// comma ('，'), plus ('＋'), and fullwidth currency symbols ('＄', '￡', '￦', '￥') to ASCII/canonical
+// forms so obfuscated prices like "＋￥３０" or "＄．９９" match deterministically.
+func normalizeFullwidthNumeric(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r >= '０' && r <= '９':
+			b.WriteByte(byte('0' + (r - '０')))
+		case r == '．':
+			b.WriteByte('.')
+		case r == '，':
+			b.WriteByte(',')
+		case r == '＋':
+			b.WriteByte('+')
+		case r == '＄':
+			b.WriteByte('$')
+		case r == '￡':
+			b.WriteString("£")
+		case r == '￦':
+			b.WriteString("₩")
+		case r == '￥':
+			b.WriteString("¥")
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+var currencyPrefixSymbols = []string{"¥", "$", "€", "£", "₩", "₹", "₽", "₫"}
+var currencyPrefixCodes = []string{"us$", "eur", "usd", "rmb", "cny", "jpy", "krw", "gbp"}
+var currencySuffixUnits = []string{"元", "円", "원"}
+
+// containsPositiveCurrencyAmount detects positive monetary amounts such as "+¥30", "￥３０",
+// "$9.99", "US$19", "EUR 12.50", "€9.99", "£5", "₩10000", "30元", "500円", "1000원" while
+// ignoring zero amounts (e.g. "$0", "¥0.00") and version strings (e.g. "v2.0").
+func containsPositiveCurrencyAmount(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	s := normalizeFullwidthNumeric(strings.ToLower(raw))
+
+	// Check symbol prefixes (no left word boundary required so "加急+¥30" / "Pay$10" match).
+	for _, sym := range currencyPrefixSymbols {
+		from := 0
+		for from < len(s) {
+			idx := strings.Index(s[from:], sym)
+			if idx < 0 {
+				break
+			}
+			pos := from + idx + len(sym)
+			if hasPositiveAmountAt(s, pos) {
+				return true
+			}
+			from += idx + len(sym)
+		}
+	}
+
+	// Check alphabetic currency codes (left ASCII word boundary required).
+	for _, code := range currencyPrefixCodes {
+		from := 0
+		for from < len(s) {
+			idx := strings.Index(s[from:], code)
+			if idx < 0 {
+				break
+			}
+			start := from + idx
+			pos := start + len(code)
+			leftOK := start == 0 || !isASCIIAlnum(s[start-1])
+			if leftOK && hasPositiveAmountAt(s, pos) {
+				return true
+			}
+			from = start + 1
+		}
+	}
+
+	// Check CJK/Korean suffix units preceded by a positive number (e.g. "30元", "300円", "5000원").
+	for _, unit := range currencySuffixUnits {
+		from := 0
+		for from < len(s) {
+			idx := strings.Index(s[from:], unit)
+			if idx < 0 {
+				break
+			}
+			end := from + idx
+			if hasPositiveAmountBefore(s, end) && hasValidCurrencySuffixBoundary(s[end+len(unit):]) {
+				return true
+			}
+			from = end + len(unit)
+		}
+	}
+	return false
+}
+
+func hasPositiveAmountAt(s string, pos int) bool {
+	for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '+') {
+		pos++
+	}
+	if pos >= len(s) {
+		return false
+	}
+	if s[pos] == '.' {
+		if pos+1 >= len(s) || s[pos+1] < '0' || s[pos+1] > '9' {
+			return false
+		}
+		pos++
+	} else if s[pos] < '0' || s[pos] > '9' {
+		return false
+	}
+	hasNonZero := false
+	for pos < len(s) {
+		ch := s[pos]
+		if ch >= '0' && ch <= '9' {
+			if ch != '0' {
+				hasNonZero = true
+			}
+			pos++
+			continue
+		}
+		if (ch == '.' || ch == ',') && pos+1 < len(s) && s[pos+1] >= '0' && s[pos+1] <= '9' {
+			pos++
+			continue
+		}
+		break
+	}
+	return hasNonZero
+}
+
+func hasPositiveAmountBefore(s string, end int) bool {
+	for end > 0 && (s[end-1] == ' ' || s[end-1] == '\t') {
+		end--
+	}
+	if end == 0 || s[end-1] < '0' || s[end-1] > '9' {
+		return false
+	}
+	hasNonZero := false
+	i := end - 1
+	for i >= 0 {
+		ch := s[i]
+		if ch >= '0' && ch <= '9' {
+			if ch != '0' {
+				hasNonZero = true
+			}
+			i--
+			continue
+		}
+		if (ch == '.' || ch == ',') && i > 0 && s[i-1] >= '0' && s[i-1] <= '9' {
+			i--
+			continue
+		}
+		break
+	}
+	return hasNonZero
+}
+
+// hasValidCurrencySuffixBoundary prevents non-monetary CJK compound words such as
+// "3元组", "30元素", "2元件", "100元数据", and "5元音" from triggering the payment hard floor,
+// while still matching amounts at end-of-string, before whitespace/punctuation/symbols, or
+// before common monetary suffixes ("起", "整").
+func hasValidCurrencySuffixBoundary(after string) bool {
+	if after == "" {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(after)
+	if r == '起' || r == '整' {
+		return true
+	}
+	if unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsDigit(r) {
+		return false
+	}
+	return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r)
 }

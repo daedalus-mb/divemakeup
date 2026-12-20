@@ -65,6 +65,8 @@ type RemoteCatalogSnapshot struct {
 // SkillRunStatus displays live progress for an active guided SkillSession.
 type SkillRunStatus struct {
 	SkillName             string
+	Trust                 skills.TrustTier
+	Verified              bool
 	StepIndex             int
 	TotalSteps            int
 	StepTitle             string
@@ -75,6 +77,19 @@ type SkillRunStatus struct {
 	CanGoBack             bool
 	StandardFallback      bool
 	LastAnchorSource      string
+}
+
+func isOfficialSkillTrust(trust skills.TrustTier, verified bool) bool {
+	return trust == skills.TrustBuiltinVerified || (trust == skills.TrustRegistrySigned && verified)
+}
+
+func skillMatchesSearchPlain(slug, rawDesc, appsSummary, query string) bool {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return true
+	}
+	hay := strings.ToLower(strings.Join([]string{slug, rawDesc, appsSummary}, " "))
+	return strings.Contains(hay, q)
 }
 
 // SkillsPanelState holds reactive MyGo 1.0 Signals state for the standalone Desktop Skills,
@@ -215,7 +230,11 @@ func (st *SkillsPanelState) FilteredItems() []SkillListItem {
 	}
 	all := snap.Items
 	mode := st.FilterMode.Get()
-	q := strings.ToLower(strings.TrimSpace(st.Query.Get()))
+	q := strings.TrimSpace(st.Query.Get())
+	lang := LangEN
+	if st.Lang != nil {
+		lang = st.Lang.Get()
+	}
 
 	out := make([]SkillListItem, 0, len(all))
 	for _, item := range all {
@@ -234,8 +253,11 @@ func (st *SkillsPanelState) FilteredItems() []SkillListItem {
 			}
 		}
 		if q != "" {
-			hay := strings.ToLower(item.Name + " " + item.Description + " " + item.AppsSummary)
-			if !strings.Contains(hay, q) {
+			if isOfficialSkillTrust(item.Trust, item.Verified) {
+				if !skillMatchesSearch(lang, item.Name, item.Description, item.AppsSummary, q) {
+					continue
+				}
+			} else if !skillMatchesSearchPlain(item.Name, item.Description, item.AppsSummary, q) {
 				continue
 			}
 		}
@@ -253,12 +275,20 @@ func (st *SkillsPanelState) FilteredRemoteItems() []RemoteSkillItem {
 	if snap == nil {
 		return nil
 	}
-	q := strings.ToLower(strings.TrimSpace(st.Query.Get()))
+	q := strings.TrimSpace(st.Query.Get())
+	lang := LangEN
+	if st.Lang != nil {
+		lang = st.Lang.Get()
+	}
 	out := make([]RemoteSkillItem, 0, len(snap.Items))
 	for _, it := range snap.Items {
 		if q != "" {
-			hay := strings.ToLower(it.Entry.Name + " " + it.Entry.Description + " " + it.Entry.Author + " " + strings.Join(it.Entry.Apps, " "))
-			if !strings.Contains(hay, q) {
+			meta := it.Entry.Author + " " + strings.Join(it.Entry.Apps, " ")
+			if isOfficialRemoteSkillAuthor(it.Entry.Author) {
+				if !skillMatchesSearch(lang, it.Entry.Name, it.Entry.Description, meta, q) {
+					continue
+				}
+			} else if !skillMatchesSearchPlain(it.Entry.Name, it.Entry.Description, meta, q) {
 				continue
 			}
 		}
@@ -533,8 +563,23 @@ func (st *SkillsPanelState) SetActiveSession(snap *skills.StepSnapshot) {
 		st.ActiveSession.Set(nil)
 		return
 	}
+	var trust skills.TrustTier
+	var verified bool
+	if st.Items != nil {
+		if listSnap := st.Items.Peek(); listSnap != nil {
+			for _, it := range listSnap.Items {
+				if it.Name == snap.SkillName {
+					trust = it.Trust
+					verified = it.Verified
+					break
+				}
+			}
+		}
+	}
 	st.ActiveSession.Set(&SkillRunStatus{
 		SkillName:             snap.SkillName,
+		Trust:                 trust,
+		Verified:              verified,
 		StepIndex:             snap.StepIndex,
 		TotalSteps:            snap.TotalSteps,
 		StepTitle:             snap.Title,
@@ -558,6 +603,13 @@ func (st *SkillsPanelState) SetActiveSessionStatus(run *SkillRunStatus) {
 	cp := *run
 	st.ActiveSession.Set(&cp)
 }
+
+var styleSkillsSectionHeading = s.Of(
+	s.FontSize(18),
+	s.FontWeight(s.Semibold),
+	s.TextColor(tokInkPrimary),
+	s.LetterSpacing(-0.3),
+)
 
 // RenderSkillsPanel renders Dive Makeup's standalone Glacier Ceramic Desktop Skills, Record a Skill,
 // and Community Catalog Discover view.
@@ -598,7 +650,7 @@ func RenderSkillsPanel(st *SkillsPanelState) {
 			ui.Column().Style(s.Grow(1), s.Gap(4)).Children(func() {
 				ui.Text(func() string {
 					return skillsLabel(langFn(), "page_title")
-				}).Style(stylePageTitle)
+				}).Style(styleSkillsSectionHeading)
 				ui.Text(func() string {
 					return skillsLabel(langFn(), "page_subtitle")
 				}).Style(styleBodySub)
@@ -687,7 +739,23 @@ func RenderSkillsPanel(st *SkillsPanelState) {
 			}
 			ui.Column().Style(styleCard).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
-					ui.Text(fmt.Sprintf(skillsLabel(lang, "active_session_fmt"), run.SkillName, stepNum, run.TotalSteps)).Style(styleBodyLabel, s.Grow(1))
+					activeTitle := run.SkillName
+					trust, verified := run.Trust, run.Verified
+					if trust == "" && st.Items != nil {
+						if listSnap := st.Items.Peek(); listSnap != nil {
+							for _, it := range listSnap.Items {
+								if it.Name == run.SkillName {
+									trust = it.Trust
+									verified = it.Verified
+									break
+								}
+							}
+						}
+					}
+					if isOfficialSkillTrust(trust, verified) {
+						activeTitle, _, _ = localizedSkillDisplay(lang, run.SkillName, run.SkillName, "")
+					}
+					ui.Text(fmt.Sprintf(skillsLabel(lang, "active_session_fmt"), activeTitle, stepNum, run.TotalSteps)).Style(styleBodyLabel, s.Grow(1))
 					if run.LastAnchorSource != "" {
 						ui.Text(fmt.Sprintf(skillsLabel(lang, "anchor_source_fmt"), run.LastAnchorSource)).Style(styleMutedCaption, s.NoShrink(true))
 					}
@@ -1125,16 +1193,24 @@ func renderDiscoverView(st *SkillsPanelState, langFn func() Language) {
 
 func renderRemoteSkillCard(st *SkillsPanelState, lang Language, cat *skills.VerifiedCatalog, it RemoteSkillItem, isInstalling bool) {
 	e := it.Entry
+	title, desc := e.Name, e.Description
+	localized := false
+	if isOfficialRemoteSkillAuthor(e.Author) {
+		title, desc, localized = localizedSkillDisplay(lang, e.Name, e.Name, e.Description)
+	}
 	ui.Column().Style(styleCard).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Gap(3)).Children(func() {
-				ui.Text(fmt.Sprintf("%s · v%s", e.Name, e.Version)).Style(styleBodyLabel)
-				metaParts := make([]string, 0, 2)
+				ui.Text(fmt.Sprintf("%s · v%s", title, e.Version)).Style(styleBodyLabel)
+				metaParts := make([]string, 0, 3)
 				if len(e.Apps) > 0 {
 					metaParts = append(metaParts, strings.Join(e.Apps, ", "))
 				}
 				if len(e.OS) > 0 {
 					metaParts = append(metaParts, strings.Join(e.OS, "/"))
+				}
+				if localized {
+					metaParts = append(metaParts, e.Name)
 				}
 				if len(metaParts) > 0 {
 					ui.Text(strings.Join(metaParts, " · ")).Style(styleMutedCaption)
@@ -1159,7 +1235,7 @@ func renderRemoteSkillCard(st *SkillsPanelState, lang Language, cat *skills.Veri
 			}
 		})
 
-		ui.Text(e.Description).Style(styleBodySub)
+		ui.Text(desc).Style(styleBodySub)
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 			ui.Text(e.Author).Style(styleMutedCaption, s.Grow(1))
@@ -1201,12 +1277,24 @@ func renderRemoteSkillCard(st *SkillsPanelState, lang Language, cat *skills.Veri
 }
 
 func renderSkillCard(st *SkillsPanelState, lang Language, it SkillListItem) {
+	title, desc := it.Name, it.Description
+	localized := false
+	if isOfficialSkillTrust(it.Trust, it.Verified) {
+		title, desc, localized = localizedSkillDisplay(lang, it.Name, it.Name, it.Description)
+	}
 	ui.Column().Style(styleCard).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Gap(3)).Children(func() {
-				ui.Text(it.Name).Style(styleBodyLabel)
+				ui.Text(title).Style(styleBodyLabel)
+				metaParts := make([]string, 0, 2)
 				if it.AppsSummary != "" {
-					ui.Text(it.AppsSummary).Style(styleMutedCaption)
+					metaParts = append(metaParts, it.AppsSummary)
+				}
+				if localized {
+					metaParts = append(metaParts, it.Name)
+				}
+				if len(metaParts) > 0 {
+					ui.Text(strings.Join(metaParts, " · ")).Style(styleMutedCaption)
 				}
 			})
 
@@ -1231,7 +1319,7 @@ func renderSkillCard(st *SkillsPanelState, lang Language, it SkillListItem) {
 			renderStatusPill(func() string { return skillsLabel(lang, verKey) }, func() statusTone { return verTone })
 		})
 
-		ui.Text(it.Description).Style(styleBodySub)
+		ui.Text(desc).Style(styleBodySub)
 
 		if it.HasScriptsDir {
 			renderStatusPill(func() string { return skillsLabel(lang, "badge_scripts_warn") }, func() statusTone { return toneDanger })

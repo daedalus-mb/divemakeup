@@ -12,8 +12,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
+	"github.com/web-casa/divemakeup/internal/buildflags"
 	"github.com/web-casa/divemakeup/internal/domain"
 )
 
@@ -619,6 +621,7 @@ type PlannerConfig struct {
 	DisableThinking      bool           `json:"disable_thinking,omitempty"`
 	ReasoningEffort      string         `json:"reasoning_effort,omitempty"`
 	CLIBridge            CLIBridgeKind  `json:"cli_bridge,omitempty"`
+	CLIBridgeModel       string         `json:"cli_bridge_model,omitempty"`
 	CLIBridgeTier2OptIn  bool           `json:"cli_bridge_tier2_opt_in,omitempty"`
 	SendImage            bool           `json:"send_image,omitempty"`
 	MaxImagesPerTask     int            `json:"max_images_per_task,omitempty"`
@@ -904,6 +907,18 @@ func (c Config) Validate() error {
 		return fmt.Errorf("%w: unsupported planner.protocol %q", ErrInvalidConfig, c.Planner.Protocol)
 	}
 	if err := validateShortIdentifier("planner.model", c.Planner.Model, maxModelNameLen, c.Planner.Enabled); err != nil {
+		return err
+	}
+	if !c.Planner.CLIBridge.Valid() {
+		return fmt.Errorf("%w: unsupported planner.cli_bridge %q", ErrInvalidConfig, c.Planner.CLIBridge)
+	}
+	if buildflags.IsStoreBuild() && c.Planner.CLIBridge != "" {
+		return fmt.Errorf("%w: planner.cli_bridge is disabled in Store builds", ErrInvalidConfig)
+	}
+	if c.Planner.CLIBridge.IsTier2() && !c.Planner.CLIBridgeTier2OptIn {
+		return fmt.Errorf("%w: tier-2 planner.cli_bridge %q requires planner.cli_bridge_tier2_opt_in=true", ErrInvalidConfig, c.Planner.CLIBridge)
+	}
+	if err := ValidateCLIBridgeModelID(c.Planner.CLIBridgeModel); err != nil {
 		return err
 	}
 	if c.Planner.Enabled || strings.TrimSpace(c.Planner.BaseURL) != "" {
@@ -1623,6 +1638,29 @@ func VerifyOfficialWSSEndpoint(raw string) error {
 		}
 	}
 	return fmt.Errorf("%w: endpoint host is not in M1 official allowlist", ErrDisallowedEndpoint)
+}
+
+// ValidateCLIBridgeModelID validates an optional CLI bridge model identifier.
+// Empty/whitespace values are allowed (meaning "use CLI default model").
+// Non-empty values must be <= 128 bytes, must not start with '-', and must not
+// contain whitespace, commas, NUL, or any ASCII control characters.
+func ValidateCLIBridgeModelID(raw string) error {
+	m := strings.TrimSpace(raw)
+	if m == "" {
+		return nil
+	}
+	if len(m) > maxModelNameLen {
+		return fmt.Errorf("%w: planner.cli_bridge_model exceeds %d bytes", ErrInvalidConfig, maxModelNameLen)
+	}
+	if strings.HasPrefix(m, "-") {
+		return fmt.Errorf("%w: planner.cli_bridge_model must not start with '-'", ErrInvalidConfig)
+	}
+	for _, r := range m {
+		if unicode.IsSpace(r) || r == ',' || r < 0x20 || r == 0x7f {
+			return fmt.Errorf("%w: planner.cli_bridge_model contains disallowed whitespace, comma, or control character", ErrInvalidConfig)
+		}
+	}
+	return nil
 }
 
 func validateShortIdentifier(field, val string, maxLen int, required bool) error {

@@ -303,3 +303,83 @@ func TestExclusionHealthMachineLifecycleStickyBlockAndRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestV071SystemAuth8LanguageUACAndPolkit(t *testing.T) {
+	defPol := MergeWithDefaults(Policy{})
+
+	// Positive cases: exact 8-language UAC titles and non-browser/agent Polkit/auth prompts MUST hit hard floor.
+	positives := []struct {
+		name string
+		win  domain.WindowIdentity
+	}{
+		{"uac_en", domain.WindowIdentity{AppID: "consent.exe", Title: "User Account Control"}},
+		{"uac_zh_cn", domain.WindowIdentity{AppID: "explorer.exe", Title: "用户帐户控制"}},
+		{"uac_zh_cn_alt", domain.WindowIdentity{AppID: "SystemHost", Title: "用户账户控制"}},
+		{"uac_zh_tw", domain.WindowIdentity{AppID: "SystemHost", Title: "使用者帳戶控制"}},
+		{"uac_ja", domain.WindowIdentity{AppID: "SystemHost", Title: "ユーザー アカウント制御"}},
+		{"uac_de", domain.WindowIdentity{AppID: "SystemHost", Title: "Benutzerkontensteuerung"}},
+		{"uac_fr", domain.WindowIdentity{AppID: "SystemHost", Title: "Contrôle de compte d'utilisateur"}},
+		{"uac_es", domain.WindowIdentity{AppID: "SystemHost", Title: "Control de cuentas de usuario"}},
+		{"uac_ko", domain.WindowIdentity{AppID: "SystemHost", Title: "사용자 계정 컨트롤"}},
+		{"polkit_agent_app", domain.WindowIdentity{AppID: "polkit-gnome-authentication-agent-1", Title: ""}},
+		{"lxpolkit_app", domain.WindowIdentity{AppID: "lxpolkit", Title: "Prompt"}},
+		{"xfce_polkit_app", domain.WindowIdentity{AppID: "xfce-polkit", Title: ""}},
+		{"kde_polkit_app", domain.WindowIdentity{AppID: "polkit-kde-authentication-agent-1", Title: ""}},
+		{"auth_req_gnome_shell", domain.WindowIdentity{AppID: "gnome-shell", Title: "Authentication Required"}},
+		{"auth_req_zh_cn", domain.WindowIdentity{AppID: "gnome-shell", Title: "需要身份验证"}},
+		{"auth_req_zh_tw", domain.WindowIdentity{AppID: "", Title: "需要身分驗證"}},
+		{"auth_req_ja", domain.WindowIdentity{AppID: "osascript", Title: "認証が必要"}},
+		{"auth_req_de", domain.WindowIdentity{AppID: "gnome-shell", Title: "Authentifizierung erforderlich"}},
+		{"auth_req_fr", domain.WindowIdentity{AppID: "gnome-shell", Title: "Authentification requise"}},
+		{"auth_req_es", domain.WindowIdentity{AppID: "gnome-shell", Title: "Se requiere autenticación"}},
+		{"auth_req_ko", domain.WindowIdentity{AppID: "gnome-shell", Title: "인증 필요"}},
+		{"auth_req_consent", domain.WindowIdentity{AppID: "consent.exe", Title: "需要身份验证"}},
+		{"auth_req_authhost", domain.WindowIdentity{AppID: "com.apple.AuthorizationHost", Title: "Administrator privileges required"}},
+	}
+	for _, tc := range positives {
+		t.Run("pos_"+tc.name, func(t *testing.T) {
+			cls := defPol.ClassifyWindow(tc.win)
+			if !cls.Matched || !cls.HardFloor || cls.Category != CategorySystemAuthAndLock {
+				t.Fatalf("%s: expected hard-floor CategorySystemAuthAndLock, got %+v", tc.name, cls)
+			}
+		})
+	}
+	// AppID containing "credential" matches the earlier password_manager hard-floor rule.
+	t.Run("pos_auth_req_credential_hard_floor", func(t *testing.T) {
+		cls := defPol.ClassifyWindow(domain.WindowIdentity{AppID: "CredentialHelper", Title: "Authentication Required"})
+		if !cls.Matched || !cls.HardFloor || cls.Category != CategoryPasswordManager {
+			t.Fatalf("expected hard-floor CategoryPasswordManager for CredentialHelper, got %+v", cls)
+		}
+	})
+
+	// Negative cases: browser articles, broad words, and Settings pages MUST NOT false-positive.
+	negatives := []struct {
+		name string
+		win  domain.WindowIdentity
+	}{
+		{"chrome_de_wiki", domain.WindowIdentity{AppID: "Google Chrome", Title: "Authentifizierung – Wikipedia"}},
+		{"safari_auth_docs", domain.WindowIdentity{AppID: "Safari", Title: "Authentication Required - Docs"}},
+		{"firefox_polkit_wiki", domain.WindowIdentity{AppID: "Firefox", Title: "Polkit architecture guide"}},
+		{"chrome_es_wiki", domain.WindowIdentity{AppID: "com.google.Chrome", Title: "Autenticación - Wikipedia"}},
+		{"chrome_auth_req_fr", domain.WindowIdentity{AppID: "Google Chrome", Title: "Authentification requise - API"}},
+		{"windows_security_center_note", domain.WindowIdentity{AppID: "Notion", Title: "Windows 安全中心说明文档"}},
+		{"settings_zh_en", domain.WindowIdentity{AppID: "com.apple.systempreferences", Title: "设置 / Settings"}},
+		{"setup_notes", domain.WindowIdentity{AppID: "Notes", Title: "Setup notes"}},
+		{"chrome_uac_zh_wiki", domain.WindowIdentity{AppID: "Google Chrome", Title: "用户帐户控制 - 维基百科"}},
+		{"edge_uac_de_wiki", domain.WindowIdentity{AppID: "Microsoft Edge", Title: "Benutzerkontensteuerung – Wikipedia"}},
+		{"firefox_uac_es_wiki", domain.WindowIdentity{AppID: "Firefox", Title: "Control de cuentas de usuario - Wikipedia"}},
+		{"notion_uac_zh_wiki", domain.WindowIdentity{AppID: "Notion", Title: "用户帐户控制 - 维基百科"}},
+		{"vscode_auth_md", domain.WindowIdentity{AppID: "com.microsoft.VSCode", Title: "需要身份验证.md"}},
+		{"editor_auth_md", domain.WindowIdentity{AppID: "TextEdit", Title: "需要身份验证.md"}},
+		{"chrome_auth_md", domain.WindowIdentity{AppID: "Google Chrome", Title: "需要身份验证.md"}},
+		{"vscode_auth_en_md", domain.WindowIdentity{AppID: "Code", Title: "Authentication Required.md"}},
+	}
+	for _, tc := range negatives {
+		t.Run("neg_"+tc.name, func(t *testing.T) {
+			cls := defPol.ClassifyWindow(tc.win)
+			if cls.Matched {
+				t.Fatalf("%s: benign window falsely matched sensitive policy: %+v", tc.name, cls)
+			}
+		})
+	}
+}

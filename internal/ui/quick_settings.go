@@ -16,7 +16,7 @@ const (
 	QuickSettingsDrawerWidth = 368
 	// MaxCustomInstructionsRunes caps user-entered guidance instructions safely.
 	MaxCustomInstructionsRunes = 2000
-	defaultQuickSettingsVer    = "v0.7.0"
+	defaultQuickSettingsVer    = "v0.7.1"
 )
 
 // QuickSettingsPage identifies the active page inside the inline Quick Settings drawer.
@@ -195,50 +195,30 @@ func clampRunes(text string, maxRunes int) string {
 
 func defaultQuickSettingsAIModelCards(lang Language) []QuickSettingsAIModelCard {
 	v := v070For(lang)
-	if isChineseLang(lang) {
-		return []QuickSettingsAIModelCard{
-			{
-				ID:          "bailian_qwen38",
-				Title:       v.OnbPlatformBailian + " · Qwen3.8",
-				Provider:    "Alibaba Cloud Bailian",
-				Subtitle:    v.QSCardBailianSub,
-				Recommended: true,
-			},
-			{
-				ID:       "gemini_4_live",
-				Title:    "Google · Gemini 4 Live",
-				Provider: "Google",
-				Subtitle: v.QSCardGeminiSub,
-			},
-			{
-				ID:       "openai_realtime",
-				Title:    "OpenAI · Realtime 2.1",
-				Provider: "OpenAI",
-				Subtitle: v.QSCardOpenAISub,
-			},
-		}
+	bailianCard := QuickSettingsAIModelCard{
+		ID:       "bailian_qwen38",
+		Title:    v.OnbPlatformBailian + " · Qwen3.8",
+		Provider: v071Label(lang, "provider_bailian_name"),
+		Subtitle: v.QSCardBailianSub,
 	}
-	return []QuickSettingsAIModelCard{
-		{
-			ID:          "gemini_4_live",
-			Title:       "Google · Gemini 4 Live",
-			Provider:    "Google",
-			Subtitle:    v.QSCardGeminiSub,
-			Recommended: true,
-		},
-		{
-			ID:       "bailian_qwen38",
-			Title:    "Alibaba Cloud Bailian · Qwen3.8",
-			Provider: "Alibaba Cloud Bailian",
-			Subtitle: v.QSCardBailianSub,
-		},
-		{
-			ID:       "openai_realtime",
-			Title:    "OpenAI · Realtime 2.1",
-			Provider: "OpenAI",
-			Subtitle: v.QSCardOpenAISub,
-		},
+	geminiCard := QuickSettingsAIModelCard{
+		ID:       "gemini_4_live",
+		Title:    "Google · Gemini 4 Live",
+		Provider: "Google",
+		Subtitle: v.QSCardGeminiSub,
 	}
+	openaiCard := QuickSettingsAIModelCard{
+		ID:       "openai_realtime",
+		Title:    "OpenAI · Realtime 2.1",
+		Provider: "OpenAI",
+		Subtitle: v.QSCardOpenAISub,
+	}
+	if defaultMultiPlatform(lang) == config.PlatformBailian {
+		bailianCard.Recommended = true
+		return []QuickSettingsAIModelCard{bailianCard, geminiCard, openaiCard}
+	}
+	geminiCard.Recommended = true
+	return []QuickSettingsAIModelCard{geminiCard, bailianCard, openaiCard}
 }
 
 func (st *QuickSettingsState) effectiveLang() Language {

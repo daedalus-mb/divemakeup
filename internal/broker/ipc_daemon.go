@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -26,7 +27,12 @@ import (
 	"github.com/web-casa/divemakeup/internal/telemetry"
 )
 
-const maxReplayStepsResponseBytes = 256 * 1024 // Strict payload byte budget below 1 MiB IPC frame limit (Codex P2-11).
+const (
+	maxReplayStepsResponseBytes = 256 * 1024 // Strict payload byte budget below 1 MiB IPC frame limit (Codex P2-11).
+	minApprovalWindowDim        = 100.0
+	maxApprovalWindowWidth      = 680.0
+	maxApprovalWindowHeight     = 520.0
+)
 
 // DaemonConfig binds a SafetyBroker to an authenticated local AF_UNIX IPC server.
 type DaemonConfig struct {
@@ -38,6 +44,7 @@ type DaemonConfig struct {
 	MaxSkew              time.Duration
 	PeerInspector        func(conn net.Conn) (ipc.PeerIdentity, error)
 	OnApprovalStart      func(ttl time.Duration)
+	OnApprovalBounds     func(logicalBounds domain.Rect)
 	OnApprovalEnd        func()
 	OnApprovalConnected  func(pid int)
 	OnApprovalDisconnect func(pid int)
@@ -60,6 +67,7 @@ type Daemon struct {
 	supervisorConnected  atomic.Bool
 	launcherConnected    atomic.Bool
 	onApprovalStart      func(time.Duration)
+	onApprovalBounds     func(domain.Rect)
 	onApprovalEnd        func()
 	onApprovalConnected  func(int)
 	onApprovalDisconnect func(int)
@@ -92,6 +100,7 @@ func NewDaemon(cfg DaemonConfig) (*Daemon, error) {
 		allowedBinDir:        allowedDir,
 		ticketDir:            ticketDir,
 		onApprovalStart:      cfg.OnApprovalStart,
+		onApprovalBounds:     cfg.OnApprovalBounds,
 		onApprovalEnd:        cfg.OnApprovalEnd,
 		onApprovalConnected:  cfg.OnApprovalConnected,
 		onApprovalDisconnect: cfg.OnApprovalDisconnect,
@@ -128,6 +137,9 @@ func NewDaemon(cfg DaemonConfig) (*Daemon, error) {
 			TargetWindowID:       prompt.TargetWindowID,
 			TargetAppID:          prompt.TargetAppID,
 			TargetTitle:          prompt.TargetTitle,
+			TargetX:              prompt.TargetX,
+			TargetY:              prompt.TargetY,
+			HasTarget:            prompt.HasTarget,
 			PolicyRevision:       prompt.PolicyRevision,
 			EffectiveRisk:        prompt.EffectiveRisk,
 			NeedsHand:            prompt.NeedsHand,
@@ -716,6 +728,31 @@ func (d *Daemon) handleIPC(ctx context.Context, vp ipc.VerifiedPrincipal, msgTyp
 		}
 		// Actual server shutdown fires in OnPostResponse strictly AFTER resp flushes to the socket (Codex P1-13).
 		return resp, nil
+
+	case ipc.MsgApprovalWindowBounds:
+		if vp.Role != domain.RoleApproval {
+			return nil, ipc.ErrForbiddenRole
+		}
+		var req ipc.ApprovalWindowBoundsPayload
+		if err := decodeStrictPayload(payload, &req); err != nil {
+			return nil, fmt.Errorf("broker: decode approval window bounds: %w", err)
+		}
+		if strings.TrimSpace(req.ChallengeID) == "" || req.Epoch == 0 {
+			return nil, errors.New("broker: challenge_id and positive epoch required")
+		}
+		if !req.Bounds.Valid() ||
+			math.Abs(req.Bounds.X) > maxCoordAbs || math.Abs(req.Bounds.Y) > maxCoordAbs ||
+			req.Bounds.Width < minApprovalWindowDim || req.Bounds.Width > maxApprovalWindowWidth ||
+			req.Bounds.Height < minApprovalWindowDim || req.Bounds.Height > maxApprovalWindowHeight {
+			return nil, errors.New("broker: approval window bounds invalid or exceed size limit")
+		}
+		if !d.broker.HasPendingChallenge(req.ChallengeID, req.Epoch) {
+			return nil, ErrInvalidApproval
+		}
+		if d.onApprovalBounds != nil {
+			d.onApprovalBounds(req.Bounds)
+		}
+		return nil, nil
 
 	case ipc.MsgApprovalDecision:
 		var req ipc.ApprovalDecisionPayload

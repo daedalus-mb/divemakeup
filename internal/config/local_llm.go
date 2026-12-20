@@ -39,6 +39,8 @@ const (
 	DefaultLMStudioPort        = 1234
 	DefaultLemonadePort        = 13305
 	DefaultOMLXPort            = 8000
+	DefaultOllamaBaseURL       = "http://127.0.0.1:11434/v1"
+	DefaultLMStudioBaseURL     = "http://127.0.0.1:1234/v1"
 	DefaultLemonadeBaseURL     = "http://127.0.0.1:13305/v1"
 	DefaultOMLXBaseURL         = "http://127.0.0.1:8000/v1"
 	DefaultLemonadeSTTModel    = "Whisper-Large-v3-Turbo"
@@ -53,7 +55,9 @@ type LocalLLMConfig struct {
 	RuntimeMode      LocalRuntimeMode `json:"runtime_mode,omitempty"`
 	ActiveModelID    string           `json:"active_model_id,omitempty"`
 	OllamaModel      string           `json:"ollama_model,omitempty"`
+	OllamaBaseURL    string           `json:"ollama_base_url,omitempty"`
 	LMStudioModel    string           `json:"lmstudio_model,omitempty"`
+	LMStudioBaseURL  string           `json:"lmstudio_base_url,omitempty"`
 	LemonadeModel    string           `json:"lemonade_model,omitempty"`
 	LemonadeBaseURL  string           `json:"lemonade_base_url,omitempty"`
 	OMLXModel        string           `json:"omlx_model,omitempty"`
@@ -135,10 +139,56 @@ func normalizeLemonadeLoopbackURL(rawURL string) (string, bool) {
 	}
 }
 
+// EffectiveOllamaBaseURL returns the validated loopback base URL for Ollama
+// (defaulting to http://127.0.0.1:11434/v1, or a user-configured strict-loopback custom port).
+func (l LocalLLMConfig) EffectiveOllamaBaseURL() string {
+	if norm, _, ok := normalizeLoopbackV1URL(l.OllamaBaseURL); ok {
+		return norm
+	}
+	return DefaultOllamaBaseURL
+}
+
+// EffectiveOllamaPort returns the validated loopback TCP port configured for Ollama (default 11434).
+func (l LocalLLMConfig) EffectiveOllamaPort() int {
+	if _, port, ok := normalizeLoopbackV1URL(l.OllamaBaseURL); ok {
+		return port
+	}
+	return DefaultOllamaPort
+}
+
+// NormalizeOllamaLoopbackURL validates and canonicalizes an optional custom Ollama loopback base URL.
+func NormalizeOllamaLoopbackURL(rawURL string) (string, bool) {
+	norm, _, ok := normalizeLoopbackV1URL(rawURL)
+	return norm, ok
+}
+
+// EffectiveLMStudioBaseURL returns the validated loopback base URL for LM Studio
+// (defaulting to http://127.0.0.1:1234/v1, or a user-configured strict-loopback custom port).
+func (l LocalLLMConfig) EffectiveLMStudioBaseURL() string {
+	if norm, _, ok := normalizeLoopbackV1URL(l.LMStudioBaseURL); ok {
+		return norm
+	}
+	return DefaultLMStudioBaseURL
+}
+
+// EffectiveLMStudioPort returns the validated loopback TCP port configured for LM Studio (default 1234).
+func (l LocalLLMConfig) EffectiveLMStudioPort() int {
+	if _, port, ok := normalizeLoopbackV1URL(l.LMStudioBaseURL); ok {
+		return port
+	}
+	return DefaultLMStudioPort
+}
+
+// NormalizeLMStudioLoopbackURL validates and canonicalizes an optional custom LM Studio loopback base URL.
+func NormalizeLMStudioLoopbackURL(rawURL string) (string, bool) {
+	norm, _, ok := normalizeLoopbackV1URL(rawURL)
+	return norm, ok
+}
+
 // EffectiveOMLXBaseURL returns the validated loopback base URL for Apple Silicon oMLX
 // (defaulting to http://127.0.0.1:8000/v1, or a user-configured strict-loopback custom port such as :11436/v1; Issue #9).
 func (l LocalLLMConfig) EffectiveOMLXBaseURL() string {
-	if norm, _, ok := normalizeOMLXLoopbackURL(l.OMLXBaseURL); ok {
+	if norm, _, ok := normalizeLoopbackV1URL(l.OMLXBaseURL); ok {
 		return norm
 	}
 	return DefaultOMLXBaseURL
@@ -146,13 +196,13 @@ func (l LocalLLMConfig) EffectiveOMLXBaseURL() string {
 
 // EffectiveOMLXPort returns the validated loopback TCP port configured for Apple oMLX (default 8000).
 func (l LocalLLMConfig) EffectiveOMLXPort() int {
-	if _, port, ok := normalizeOMLXLoopbackURL(l.OMLXBaseURL); ok {
+	if _, port, ok := normalizeLoopbackV1URL(l.OMLXBaseURL); ok {
 		return port
 	}
 	return DefaultOMLXPort
 }
 
-func normalizeOMLXLoopbackURL(rawURL string) (string, int, bool) {
+func normalizeLoopbackV1URL(rawURL string) (string, int, bool) {
 	host, port, path, ok := parseStrictLoopbackBaseURL(rawURL)
 	if !ok {
 		return "", 0, false
@@ -170,7 +220,7 @@ func normalizeOMLXLoopbackURL(rawURL string) (string, int, bool) {
 
 // NormalizeOMLXLoopbackURL validates and canonicalizes an optional custom oMLX loopback base URL.
 func NormalizeOMLXLoopbackURL(rawURL string) (string, bool) {
-	norm, _, ok := normalizeOMLXLoopbackURL(rawURL)
+	norm, _, ok := normalizeLoopbackV1URL(rawURL)
 	return norm, ok
 }
 
@@ -216,9 +266,9 @@ func (l LocalLLMConfig) LoopbackBaseURL() string {
 func (l LocalLLMConfig) LoopbackBaseURLForMode(mode LocalRuntimeMode) string {
 	switch mode {
 	case LocalRuntimeOllama:
-		return "http://127.0.0.1:11434/v1"
+		return l.EffectiveOllamaBaseURL()
 	case LocalRuntimeLMStudio:
-		return "http://127.0.0.1:1234/v1"
+		return l.EffectiveLMStudioBaseURL()
 	case LocalRuntimeLemonade:
 		return l.EffectiveLemonadeBaseURL()
 	case LocalRuntimeOMLX:
@@ -262,12 +312,25 @@ func (l LocalLLMConfig) EffectiveModelForMode(mode LocalRuntimeMode) string {
 }
 
 // HasEmbeddedPortConflict reports whether the configured embedded port collides with a reserved
-// external local backend port (Ollama :11434, LM Studio :1234, Lemonade :13305, oMLX default :8000 or custom oMLX port)
-// or whether a custom oMLX port collides with another managed backend port.
+// external local backend port (Ollama default/custom, LM Studio default/custom, Lemonade :13305,
+// oMLX default :8000 or custom oMLX port) or whether any custom backend port collides with another.
 func (l LocalLLMConfig) HasEmbeddedPortConflict() bool {
 	p := l.EffectivePort()
+	ollamaPort := l.EffectiveOllamaPort()
+	lmstudioPort := l.EffectiveLMStudioPort()
 	omlxPort := l.EffectiveOMLXPort()
-	if p == DefaultOllamaPort || p == DefaultLMStudioPort || p == DefaultLemonadePort || p == DefaultOMLXPort || p == omlxPort {
+	if p == DefaultOllamaPort || p == ollamaPort ||
+		p == DefaultLMStudioPort || p == lmstudioPort ||
+		p == DefaultLemonadePort ||
+		p == DefaultOMLXPort || p == omlxPort {
+		return true
+	}
+	if ollamaPort == lmstudioPort || ollamaPort == omlxPort ||
+		ollamaPort == DefaultLMStudioPort || ollamaPort == DefaultLemonadePort || ollamaPort == DefaultOMLXPort {
+		return true
+	}
+	if lmstudioPort == omlxPort ||
+		lmstudioPort == DefaultOllamaPort || lmstudioPort == DefaultLemonadePort || lmstudioPort == DefaultOMLXPort {
 		return true
 	}
 	if omlxPort == DefaultOllamaPort || omlxPort == DefaultLMStudioPort || omlxPort == DefaultLemonadePort {
@@ -321,9 +384,9 @@ func (l LocalLLMConfig) matchManagedLocalURL(rawURL string, allowLeafPaths bool)
 	switch {
 	case port == l.EffectivePort() && matchesPrefix("/v1"):
 		return LocalRuntimeEmbedded, true
-	case port == DefaultOllamaPort && matchesPrefix("/v1"):
+	case port == l.EffectiveOllamaPort() && matchesPrefix("/v1"):
 		return LocalRuntimeOllama, true
-	case port == DefaultLMStudioPort && matchesPrefix("/v1"):
+	case port == l.EffectiveLMStudioPort() && matchesPrefix("/v1"):
 		return LocalRuntimeLMStudio, true
 	case port == DefaultLemonadePort && (matchesPrefix("/v1") || matchesPrefix("/api/v1")):
 		return LocalRuntimeLemonade, true
@@ -404,17 +467,41 @@ func (l LocalLLMConfig) Validate() error {
 	if err := validateShortIdentifier("local_llm.omlx_model", l.OMLXModel, maxModelNameLen, false); err != nil {
 		return err
 	}
+	if s := strings.TrimSpace(l.OllamaBaseURL); s != "" {
+		_, ollamaPort, ok := normalizeLoopbackV1URL(s)
+		if !ok {
+			return fmt.Errorf("%w: local_llm.ollama_base_url must be a strict http:// loopback endpoint with port in [1024, 65535] and /v1 path", ErrInvalidConfig)
+		}
+		if ollamaPort == DefaultLMStudioPort || ollamaPort == l.EffectiveLMStudioPort() ||
+			ollamaPort == DefaultLemonadePort || ollamaPort == DefaultOMLXPort ||
+			ollamaPort == l.EffectiveOMLXPort() || ollamaPort == l.EffectivePort() {
+			return fmt.Errorf("%w: local_llm.ollama_base_url port %d conflicts with another managed local backend port", ErrInvalidConfig, ollamaPort)
+		}
+	}
+	if s := strings.TrimSpace(l.LMStudioBaseURL); s != "" {
+		_, lmstudioPort, ok := normalizeLoopbackV1URL(s)
+		if !ok {
+			return fmt.Errorf("%w: local_llm.lmstudio_base_url must be a strict http:// loopback endpoint with port in [1024, 65535] and /v1 path", ErrInvalidConfig)
+		}
+		if lmstudioPort == DefaultOllamaPort || lmstudioPort == l.EffectiveOllamaPort() ||
+			lmstudioPort == DefaultLemonadePort || lmstudioPort == DefaultOMLXPort ||
+			lmstudioPort == l.EffectiveOMLXPort() || lmstudioPort == l.EffectivePort() {
+			return fmt.Errorf("%w: local_llm.lmstudio_base_url port %d conflicts with another managed local backend port", ErrInvalidConfig, lmstudioPort)
+		}
+	}
 	if s := strings.TrimSpace(l.LemonadeBaseURL); s != "" {
 		if _, ok := normalizeLemonadeLoopbackURL(s); !ok {
 			return fmt.Errorf("%w: local_llm.lemonade_base_url must be http://127.0.0.1:13305/v1 or /api/v1", ErrInvalidConfig)
 		}
 	}
 	if s := strings.TrimSpace(l.OMLXBaseURL); s != "" {
-		_, omlxPort, ok := normalizeOMLXLoopbackURL(s)
+		_, omlxPort, ok := normalizeLoopbackV1URL(s)
 		if !ok {
 			return fmt.Errorf("%w: local_llm.omlx_base_url must be a strict http:// loopback endpoint with port in [1024, 65535] and /v1 path", ErrInvalidConfig)
 		}
-		if omlxPort == DefaultOllamaPort || omlxPort == DefaultLMStudioPort || omlxPort == DefaultLemonadePort || omlxPort == l.EffectivePort() {
+		if omlxPort == DefaultOllamaPort || omlxPort == l.EffectiveOllamaPort() ||
+			omlxPort == DefaultLMStudioPort || omlxPort == l.EffectiveLMStudioPort() ||
+			omlxPort == DefaultLemonadePort || omlxPort == l.EffectivePort() {
 			return fmt.Errorf("%w: local_llm.omlx_base_url port %d conflicts with another managed local backend port", ErrInvalidConfig, omlxPort)
 		}
 	}

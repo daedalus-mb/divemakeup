@@ -62,6 +62,7 @@ var (
 	procGetTickCount              = modKernel32.NewProc("GetTickCount")
 	procSetForegroundWindow       = modUser32.NewProc("SetForegroundWindow")
 	procGetForegroundWindow       = modUser32.NewProc("GetForegroundWindow")
+	procBringWindowToTop          = modUser32.NewProc("BringWindowToTop")
 	procIsIconic                  = modUser32.NewProc("IsIconic")
 	procShowWindow                = modUser32.NewProc("ShowWindow")
 	winDpiInitOnce                sync.Once
@@ -436,6 +437,8 @@ func parseWindowsHWND(raw string) (uintptr, error) {
 
 // focusWindow verifies live HWND + authoritative TargetPID ownership before activating and
 // requires post-focus GetForegroundWindow() + PID confirmation fail-closed (v0.5.1 Batch 3.2).
+// Never uses ASFW_ANY or AttachThreadInput; falls back only to non-blocking BringWindowToTop
+// with HWND/PID re-validation and read-only TokenElevation UIPI diagnostics on failure.
 func (e *windowsExecutor) focusWindow(ctx context.Context, windowID string, targetPID int) error {
 	if targetPID <= 0 {
 		return fmt.Errorf("windows focus: missing broker-authoritative target_pid")
@@ -444,26 +447,48 @@ func (e *windowsExecutor) focusWindow(ctx context.Context, windowID string, targ
 	if err != nil {
 		return err
 	}
-	if r, _, _ := procIsWindow.Call(hwnd); r == 0 {
-		return fmt.Errorf("windows focus: target hwnd is no longer a valid window")
+	verifyTarget := func() error {
+		if r, _, _ := procIsWindow.Call(hwnd); r == 0 {
+			return fmt.Errorf("windows focus: target hwnd is no longer a valid window")
+		}
+		var actualPID uint32
+		_, _, _ = procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&actualPID)))
+		if actualPID == 0 || actualPID != uint32(targetPID) {
+			return fmt.Errorf("windows focus: hwnd pid mismatch (want=%d got=%d)", targetPID, actualPID)
+		}
+		return nil
 	}
-	var actualPID uint32
-	_, _, _ = procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&actualPID)))
-	if actualPID == 0 || actualPID != uint32(targetPID) {
-		return fmt.Errorf("windows focus: hwnd pid mismatch (want=%d got=%d)", targetPID, actualPID)
+	isTargetForeground := func() bool {
+		fg, _, _ := procGetForegroundWindow.Call()
+		if fg != hwnd {
+			return false
+		}
+		var fgPID uint32
+		_, _, _ = procGetWindowThreadProcessId.Call(fg, uintptr(unsafe.Pointer(&fgPID)))
+		return fgPID == uint32(targetPID)
+	}
+
+	if err := verifyTarget(); err != nil {
+		return err
 	}
 	if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
 		_, _, _ = procShowWindow.Call(hwnd, swRestore)
 	}
 	_, _, _ = procSetForegroundWindow.Call(hwnd)
 
+	bringTopAttempted := false
 	deadline := time.Now().Add(120 * time.Millisecond)
 	for {
-		fg, _, _ := procGetForegroundWindow.Call()
-		if fg == hwnd {
-			var fgPID uint32
-			_, _, _ = procGetWindowThreadProcessId.Call(fg, uintptr(unsafe.Pointer(&fgPID)))
-			if fgPID == uint32(targetPID) {
+		if isTargetForeground() {
+			return nil
+		}
+		if !bringTopAttempted {
+			bringTopAttempted = true
+			if err := verifyTarget(); err != nil {
+				return err
+			}
+			_, _, _ = procBringWindowToTop.Call(hwnd)
+			if isTargetForeground() {
 				return nil
 			}
 		}
@@ -474,7 +499,11 @@ func (e *windowsExecutor) focusWindow(ctx context.Context, windowID string, targ
 			return err
 		}
 	}
-	return fmt.Errorf("windows focus: foreground verification failed for target pid %d", targetPID)
+	if err := verifyTarget(); err != nil {
+		return err
+	}
+	diag := diagnoseWindowsElevation(uint32(targetPID))
+	return ClassifyFocusFailure(targetPID, diag)
 }
 
 func (e *windowsExecutor) ReleaseKey(key string) error {

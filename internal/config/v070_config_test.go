@@ -6,6 +6,8 @@ import (
 	"math"
 	"strings"
 	"testing"
+
+	"github.com/web-casa/divemakeup/internal/buildflags"
 )
 
 func TestV070GLMRealtimeBlockedInValidate(t *testing.T) {
@@ -210,7 +212,12 @@ func TestV070CLIBridgeTier1AndTier2OptIn(t *testing.T) {
 		}
 		cfg := DefaultConfig()
 		cfg.Planner.CLIBridge = k
-		if err := cfg.Validate(); err != nil {
+		err := cfg.Validate()
+		if buildflags.IsStoreBuild() && k != CLIBridgeNone {
+			if !errors.Is(err, ErrInvalidConfig) {
+				t.Errorf("store build must reject non-empty tier-1 kind %q, got %v", k, err)
+			}
+		} else if err != nil {
 			t.Errorf("tier-1 kind %q should validate without opt-in, got %v", k, err)
 		}
 	}
@@ -229,7 +236,12 @@ func TestV070CLIBridgeTier1AndTier2OptIn(t *testing.T) {
 			t.Errorf("tier-2 kind %q must fail closed without opt-in, got %v", k, err)
 		}
 		cfg.Planner.CLIBridgeTier2OptIn = true
-		if err := cfg.Validate(); err != nil {
+		err := cfg.Validate()
+		if buildflags.IsStoreBuild() {
+			if !errors.Is(err, ErrInvalidConfig) {
+				t.Errorf("store build must reject opted-in tier-2 kind %q, got %v", k, err)
+			}
+		} else if err != nil {
 			t.Errorf("tier-2 kind %q with opt-in should validate, got %v", k, err)
 		}
 	}
@@ -243,6 +255,72 @@ func TestV070CLIBridgeTier1AndTier2OptIn(t *testing.T) {
 	badCfg.Planner.CLIBridgeTier2OptIn = true
 	if err := badCfg.Validate(); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("expected ErrInvalidConfig for unknown cli_bridge, got %v", err)
+	}
+}
+
+func TestV071CLIBridgeModelValidationAndJSONRoundTrip(t *testing.T) {
+	validModels := []string{
+		"",
+		"   ",
+		"gpt-5-codex",
+		"anthropic/claude-sonnet-4-5",
+		"qwen3-coder-plus",
+		strings.Repeat("a", 128),
+	}
+	for _, m := range validModels {
+		if err := ValidateCLIBridgeModelID(m); err != nil {
+			t.Errorf("ValidateCLIBridgeModelID(%q) unexpected error: %v", m, err)
+		}
+		cfg := DefaultConfig()
+		cfg.Planner.CLIBridgeModel = m
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("Config.Validate() with CLIBridgeModel=%q unexpected error: %v", m, err)
+		}
+	}
+
+	invalidModels := []struct {
+		name string
+		val  string
+	}{
+		{"leading_dash", "-flag"},
+		{"leading_double_dash", "--model=gpt-5"},
+		{"space", "gpt 5"},
+		{"tab", "gpt\t5"},
+		{"cr", "gpt\r5"},
+		{"lf", "gpt\n5"},
+		{"nbsp", "gpt\u00a05"},
+		{"comma", "gpt-5,claude"},
+		{"nul", "gpt\x005"},
+		{"bell", "gpt\x075"},
+		{"del", "gpt\x7f5"},
+		{"too_long_129", strings.Repeat("m", 129)},
+	}
+	for _, tc := range invalidModels {
+		if err := ValidateCLIBridgeModelID(tc.val); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("%s: ValidateCLIBridgeModelID expected ErrInvalidConfig, got %v", tc.name, err)
+		}
+		cfg := DefaultConfig()
+		cfg.Planner.CLIBridgeModel = tc.val
+		if err := cfg.Validate(); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("%s: Config.Validate() expected ErrInvalidConfig, got %v", tc.name, err)
+		}
+	}
+
+	cfg := DefaultConfig()
+	cfg.Planner.CLIBridgeModel = "gpt-5-codex"
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"cli_bridge_model":"gpt-5-codex"`) {
+		t.Fatalf("expected cli_bridge_model JSON key, got %s", string(raw))
+	}
+	parsed, err := ParseStrictJSON(raw)
+	if err != nil {
+		t.Fatalf("ParseStrictJSON failed: %v", err)
+	}
+	if parsed.Planner.CLIBridgeModel != "gpt-5-codex" {
+		t.Fatalf("CLIBridgeModel round-trip mismatch: got %q", parsed.Planner.CLIBridgeModel)
 	}
 }
 

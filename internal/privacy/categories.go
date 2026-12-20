@@ -61,7 +61,7 @@ var passwordManagerExactApps = map[string]struct{}{
 	"enpass":          {},
 }
 
-// Hard-floor OS authentication, lock-screen, and UAC elevation substrings (non-disableable).
+// Layer (a): Hard-floor OS authentication, lock-screen, and UAC elevation identifiers (non-disableable).
 var systemAuthAndLockKeywords = []string{
 	"securityagent",
 	"localauthentication",
@@ -74,6 +74,157 @@ var systemAuthAndLockKeywords = []string{
 	"screensaverengine",
 	"credentialui",
 	"com.apple.security",
+}
+
+// Layer (a-app): Dedicated Polkit authentication agent binaries matched strictly against AppID
+// (never against window titles, so browser tabs discussing "polkit" never false-positive).
+var polkitAgentAppTokens = []string{
+	"polkit-gnome-authentication-agent",
+	"polkit-kde-authentication-agent",
+	"polkit-mate-authentication-agent",
+	"lxpolkit",
+	"xfce-polkit",
+	"kde-polkit",
+	"hyprpolkitagent",
+	"polkit-agent-helper",
+}
+
+// Layer (b): Exact localized 8-language UAC / OS privilege elevation dialog titles.
+// Deliberately avoids broad generic words like "polkit", "autenticación", "authentifizierung",
+// or "Windows 安全中心" as unconditional global substrings.
+var systemElevationTitlePhrases = []string{
+	"用户帐户控制",
+	"用户账户控制",
+	"使用者帳戶控制",
+	"ユーザー アカウント制御",
+	"ユーザーアカウント制御",
+	"benutzerkontensteuerung",
+	"contrôle de compte d'utilisateur",
+	"contrôle de compte d’utilisateur",
+	"control de cuentas de usuario",
+	"사용자 계정 컨트롤",
+}
+
+// Layer (c): Generic localized Polkit / macOS authentication dialog titles.
+// Matched ONLY when the owning AppID is a known system auth/Polkit process or empty/unknown.
+var genericAuthDialogTitlePhrases = []string{
+	"authentication required",
+	"administrator privileges required",
+	"enter your password to allow",
+	"需要身份验证",
+	"需要验证身份",
+	"需要管理员权限",
+	"请输入密码以允许",
+	"需要身分驗證",
+	"需要身份驗證",
+	"需要系統管理員權限",
+	"請輸入密碼以允許",
+	"認証が必要",
+	"管理者権限が必要",
+	"許可するにはパスワードを入力",
+	"authentifizierung erforderlich",
+	"administratorrechte erforderlich",
+	"authentification requise",
+	"droits d'administrateur requis",
+	"droits d’administrateur requis",
+	"se requiere autenticación",
+	"se requieren privilegios de administrador",
+	"인증 필요",
+	"관리자 권한 필요",
+	"암호를 입력",
+}
+
+// Major browser AppID tokens used to prevent Layer (c) false positives on web articles
+// (e.g. Chrome/Safari/Firefox reading "Authentifizierung – Wikipedia" or "Authentication Required - Docs").
+var majorBrowserAppTokens = []string{
+	"chrome",
+	"chromium",
+	"safari",
+	"firefox",
+	"msedge",
+	"microsoft edge",
+	"com.microsoft.edgemac",
+	"edge",
+	"company.thebrowser.browser",
+	"brave",
+	"opera",
+	"vivaldi",
+	"zen browser",
+}
+
+var systemAuthDialogAppTokens = []string{
+	"polkit",
+	"lxpolkit",
+	"xfce-polkit",
+	"kde-polkit",
+	"gnome-shell",
+	"securityagent",
+	"osascript",
+	"consent",
+	"credential",
+	"authorizationhost",
+}
+
+func isSystemAuthDialogApp(appLower string) bool {
+	if appLower == "" {
+		return true
+	}
+	if isMajorBrowserApp(appLower) {
+		return false
+	}
+	return containsAnyKeyword(appLower, systemAuthDialogAppTokens)
+}
+
+func normalizeElevationTitle(title string) string {
+	s := strings.ToLower(strings.ReplaceAll(title, "’", "'"))
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func matchesSystemElevationTitle(appLower, title string) bool {
+	if isMajorBrowserApp(appLower) {
+		return false
+	}
+	titleNorm := normalizeElevationTitle(title)
+	if titleNorm == "" {
+		return false
+	}
+	for _, phrase := range systemElevationTitlePhrases {
+		p := strings.ReplaceAll(phrase, "’", "'")
+		if titleNorm == p ||
+			strings.HasPrefix(titleNorm, p+":") ||
+			strings.HasPrefix(titleNorm, p+"：") {
+			return true
+		}
+	}
+	return false
+}
+
+func isPolkitAgentApp(appLower string) bool {
+	if appLower == "" {
+		return false
+	}
+	return containsAnyKeyword(appLower, polkitAgentAppTokens)
+}
+
+func isMajorBrowserApp(appLower string) bool {
+	if appLower == "" {
+		return false
+	}
+	if appLower == "arc" || appLower == "zen" {
+		return true
+	}
+	for _, tok := range majorBrowserAppTokens {
+		if tok == "edge" || tok == "opera" || tok == "brave" || tok == "safari" || tok == "chrome" || tok == "firefox" || tok == "vivaldi" || tok == "chromium" {
+			if containsWord(appLower, tok) {
+				return true
+			}
+			continue
+		}
+		if strings.Contains(appLower, tok) {
+			return true
+		}
+	}
+	return false
 }
 
 // Default-protected terminal emulators & shells (user may explicitly opt out via AllowTerminals).
@@ -144,6 +295,7 @@ func (p Policy) ClassifyWindow(win domain.WindowIdentity) SensitiveClassificatio
 	}
 
 	appLower := normalizeAppName(win.AppID)
+	titleLower := strings.ToLower(win.Title)
 	haystack := strings.ToLower(win.AppID + " " + win.Title)
 
 	if _, ok := passwordManagerExactApps[appLower]; ok || containsAnyKeyword(haystack, passwordManagerKeywords) {
@@ -154,7 +306,11 @@ func (p Policy) ClassifyWindow(win domain.WindowIdentity) SensitiveClassificatio
 			ReasonCode: "password_manager_matched",
 		}
 	}
-	if containsAnyKeyword(haystack, systemAuthAndLockKeywords) || containsWord(haystack, "uac") {
+	if containsAnyKeyword(haystack, systemAuthAndLockKeywords) ||
+		containsWord(haystack, "uac") ||
+		isPolkitAgentApp(appLower) ||
+		matchesSystemElevationTitle(appLower, win.Title) ||
+		(isSystemAuthDialogApp(appLower) && containsAnyKeyword(titleLower, genericAuthDialogTitlePhrases)) {
 		return SensitiveClassification{
 			Matched:    true,
 			Category:   CategorySystemAuthAndLock,

@@ -1,18 +1,24 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"log/slog"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -24,9 +30,241 @@ import (
 	"github.com/web-casa/divemakeup/internal/platform/observe"
 	"github.com/web-casa/divemakeup/internal/platform/takeover"
 	"github.com/web-casa/divemakeup/internal/ports"
+	"github.com/web-casa/divemakeup/internal/privacy"
 	"github.com/web-casa/divemakeup/internal/store"
 	"github.com/web-casa/divemakeup/internal/telemetry"
 )
+
+const (
+	defaultTargetDigestHalfSizePx = 48
+
+	approvalMinAllowedDim    = 100.0
+	approvalMaxAllowedWidth  = 680.0
+	approvalMaxAllowedHeight = 520.0
+	approvalPadX             = 10.0
+	approvalPadUniform       = 10.0
+	approvalPadTopClientOnly = 40.0
+	approvalPadBottomClient  = 12.0
+	approvalClientOnlyMaxH   = 290.0
+	approvalMaxCoordAbs      = 1_000_000.0
+)
+
+func displayTransformsFromInfo(displays []domain.DisplayInfo) []domain.DisplayTransform {
+	if len(displays) == 0 {
+		return nil
+	}
+	out := make([]domain.DisplayTransform, 0, len(displays))
+	for _, d := range displays {
+		out = append(out, domain.DisplayTransform{
+			DisplayID:       d.ID,
+			IsPrimaryActive: d.IsPrimary,
+			PhysicalBounds:  d.PhysicalBounds,
+			LogicalBounds:   d.LogicalBounds,
+			ScaleFactor:     d.ScaleFactor,
+			RotationDegrees: d.RotationDegrees,
+		})
+	}
+	return out
+}
+
+func padApprovalLogicalRect(r domain.Rect) domain.Rect {
+	padTop := approvalPadUniform
+	padBottom := approvalPadUniform
+	if r.Height <= approvalClientOnlyMaxH {
+		padTop = approvalPadTopClientOnly
+		padBottom = approvalPadBottomClient
+	}
+	return domain.Rect{
+		X:      r.X - approvalPadX,
+		Y:      r.Y - padTop,
+		Width:  r.Width + 2*approvalPadX,
+		Height: r.Height + padTop + padBottom,
+	}
+}
+
+func rectsIntersectOpen(a, b domain.Rect) bool {
+	return a.X < b.X+b.Width &&
+		b.X < a.X+a.Width &&
+		a.Y < b.Y+b.Height &&
+		b.Y < a.Y+a.Height
+}
+
+// mapLogicalApprovalRectToWatcherSpace converts outer approval window bounds reported in screen
+// DIPs (from MyGo Window.Bounds) into the host OS takeover watcher's raw mouse-click coordinate
+// space (logical DIPs on macOS/Linux; physical desktop pixels on Windows).
+// Invalid or oversized rects fail closed by returning a zero domain.Rect{}.
+func mapLogicalApprovalRectToWatcherSpace(logicalRect domain.Rect, tiles []domain.DisplayTransform, goos string) domain.Rect {
+	if !logicalRect.Valid() ||
+		math.Abs(logicalRect.X) > approvalMaxCoordAbs || math.Abs(logicalRect.Y) > approvalMaxCoordAbs ||
+		logicalRect.Width < approvalMinAllowedDim || logicalRect.Width > approvalMaxAllowedWidth ||
+		logicalRect.Height < approvalMinAllowedDim || logicalRect.Height > approvalMaxAllowedHeight {
+		return domain.Rect{}
+	}
+	padded := padApprovalLogicalRect(logicalRect)
+	if !padded.Valid() {
+		return domain.Rect{}
+	}
+	if !domain.DesktopUsesPhysicalCoords(goos) {
+		return padded
+	}
+	center := domain.Point{
+		X: padded.X + padded.Width/2,
+		Y: padded.Y + padded.Height/2,
+	}
+	var matched *domain.DisplayTransform
+	for i := range tiles {
+		if tiles[i].LogicalBounds.Valid() && tiles[i].LogicalBounds.Contains(center) {
+			matched = &tiles[i]
+			break
+		}
+	}
+	if matched == nil {
+		for i := range tiles {
+			if tiles[i].LogicalBounds.Valid() && rectsIntersectOpen(padded, tiles[i].LogicalBounds) {
+				matched = &tiles[i]
+				break
+			}
+		}
+	}
+	if matched == nil {
+		for i := range tiles {
+			if tiles[i].IsPrimaryActive && (tiles[i].LogicalBounds.Valid() || (tiles[i].ScaleFactor > 0 && !math.IsNaN(tiles[i].ScaleFactor) && !math.IsInf(tiles[i].ScaleFactor, 0))) {
+				matched = &tiles[i]
+				break
+			}
+		}
+	}
+	if matched == nil {
+		for i := range tiles {
+			if tiles[i].LogicalBounds.Valid() || (tiles[i].ScaleFactor > 0 && !math.IsNaN(tiles[i].ScaleFactor) && !math.IsInf(tiles[i].ScaleFactor, 0)) {
+				matched = &tiles[i]
+				break
+			}
+		}
+	}
+	if matched == nil {
+		return padded
+	}
+	scaleX := matched.ScaleFactor
+	if math.IsNaN(scaleX) || math.IsInf(scaleX, 0) || scaleX <= 0 {
+		scaleX = 1.0
+	}
+	scaleY := scaleX
+	if matched.LogicalBounds.Valid() && matched.PhysicalBounds.Valid() {
+		sx := matched.PhysicalBounds.Width / matched.LogicalBounds.Width
+		sy := matched.PhysicalBounds.Height / matched.LogicalBounds.Height
+		if !math.IsNaN(sx) && !math.IsInf(sx, 0) && sx > 0 && !math.IsNaN(sy) && !math.IsInf(sy, 0) && sy > 0 {
+			scaleX = sx
+			scaleY = sy
+		}
+		out := domain.Rect{
+			X:      matched.PhysicalBounds.X + (padded.X-matched.LogicalBounds.X)*scaleX,
+			Y:      matched.PhysicalBounds.Y + (padded.Y-matched.LogicalBounds.Y)*scaleY,
+			Width:  padded.Width * scaleX,
+			Height: padded.Height * scaleY,
+		}
+		if !out.Valid() {
+			return domain.Rect{}
+		}
+		return out
+	}
+	out := domain.Rect{
+		X:      padded.X * scaleX,
+		Y:      padded.Y * scaleY,
+		Width:  padded.Width * scaleX,
+		Height: padded.Height * scaleY,
+	}
+	if !out.Valid() {
+		return domain.Rect{}
+	}
+	return out
+}
+
+func actionHasTargetPoint(act domain.Action) bool {
+	switch act.Kind {
+	case domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick,
+		domain.ActionDrag, domain.ActionMove:
+		return act.TargetPoint.Valid()
+	default:
+		// ActionScroll always uses the full-frame digest so coordinate-less scrolls resolved
+		// once inside SafetyBroker.Propose never switch digest modes between Propose and Dispatch.
+		return false
+	}
+}
+
+func pointInImageBounds(pt domain.Point, b image.Rectangle) bool {
+	return pt.X >= float64(b.Min.X) && pt.X < float64(b.Max.X) &&
+		pt.Y >= float64(b.Min.Y) && pt.Y < float64(b.Max.Y)
+}
+
+func resolveImageTargetPoint(p domain.ActionProposal, snap domain.ObservationSnapshot, bounds image.Rectangle) (domain.Point, string, bool) {
+	return resolveImageTargetPointForSpace(p, snap, bounds, domain.DesktopUsesPhysicalCoords(runtime.GOOS))
+}
+
+func resolveImageTargetPointForSpace(p domain.ActionProposal, snap domain.ObservationSnapshot, bounds image.Rectangle, physicalSpace bool) (domain.Point, string, bool) {
+	pt := p.Action.TargetPoint
+	if !pt.Valid() {
+		return domain.Point{}, "", false
+	}
+	if len(snap.Layout.Tiles) > 0 {
+		if snap.Layout.Validate() != nil {
+			return domain.Point{}, "", false
+		}
+		if d := strings.TrimSpace(p.Action.DisplayID); d != "" {
+			for _, tile := range snap.Layout.Tiles {
+				if tile.DisplayID != d {
+					continue
+				}
+				if !tile.ContainsDesktopPoint(pt, physicalSpace) {
+					return domain.Point{}, "", false
+				}
+				mapped, err := snap.Layout.MapDesktopPointToModel(d, pt, physicalSpace)
+				if err == nil && pointInImageBounds(mapped, bounds) {
+					return mapped, d, true
+				}
+				return domain.Point{}, "", false
+			}
+			return domain.Point{}, "", false
+		}
+		for _, tile := range snap.Layout.Tiles {
+			if !tile.ContainsDesktopPoint(pt, physicalSpace) {
+				continue
+			}
+			mapped, err := snap.Layout.MapDesktopPointToModel(tile.DisplayID, pt, physicalSpace)
+			if err == nil && pointInImageBounds(mapped, bounds) {
+				return mapped, tile.DisplayID, true
+			}
+		}
+		return domain.Point{}, "", false
+	}
+	if pointInImageBounds(pt, bounds) {
+		return pt, strings.TrimSpace(p.Action.DisplayID), true
+	}
+	return domain.Point{}, "", false
+}
+
+// computeSnapshotTargetDigest hashes a local ±48px patch around the action target inside the
+// decoded JPEG when valid target coordinates are available, falling back to full-frame digest
+// only when the action has no target coordinate, mapping fails, or JPEG decoding fails.
+func computeSnapshotTargetDigest(p domain.ActionProposal, snap domain.ObservationSnapshot) string {
+	return computeSnapshotTargetDigestForSpace(p, snap, domain.DesktopUsesPhysicalCoords(runtime.GOOS))
+}
+
+func computeSnapshotTargetDigestForSpace(p domain.ActionProposal, snap domain.ObservationSnapshot, physicalSpace bool) string {
+	if len(snap.EncodedJPEG) == 0 {
+		return ""
+	}
+	if actionHasTargetPoint(p.Action) {
+		if img, err := jpeg.Decode(bytes.NewReader(snap.EncodedJPEG)); err == nil && img != nil {
+			if targetPx, displayID, ok := resolveImageTargetPointForSpace(p, snap, img.Bounds(), physicalSpace); ok {
+				if dig := privacy.ComputeScopedTargetDigest(img, displayID, snap.ActiveWindow, snap.TargetRevision, targetPx, defaultTargetDigestHalfSizePx); dig != "" {
+					return dig
+				}
+			}
+		}
+	}
+	return broker.ComputeFrameDigest(snap.EncodedJPEG)
+}
 
 // smokeNoopExecutor is strictly for M0 structural smoke checks — it performs NO OS input injection.
 type smokeNoopExecutor struct{}
@@ -276,6 +514,8 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 	defer obs.Close()
 
 	var watcher *takeover.Watcher
+	var layoutMu sync.RWMutex
+	var lastTiles []domain.DisplayTransform
 	exec := executor.New(executor.Options{
 		SourceTag: sourceTag,
 		OnAutomationState: func(active bool) {
@@ -307,7 +547,13 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 				snap.FocusTargetWindow = &targetWin
 			}
 		}
-		snap.TargetRegionDigest = broker.ComputeFrameDigest(snap.EncodedJPEG)
+		if len(snap.Layout.Tiles) > 0 {
+			tilesCopy := slices.Clone(snap.Layout.Tiles)
+			layoutMu.Lock()
+			lastTiles = tilesCopy
+			layoutMu.Unlock()
+		}
+		snap.TargetRegionDigest = computeSnapshotTargetDigest(p, snap)
 		return snap, nil
 	}
 
@@ -332,10 +578,33 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 		},
 		OnApprovalStart: func(ttl time.Duration) {
 			if watcher != nil {
-				// Matches cmd/dive-approval's fixed top-left security dialog geometry so deliberate
-				// Approve/Reject clicks inside the dialog do not self-destruct the challenge.
-				watcher.SetApprovalWindowRect(domain.Rect{X: 80, Y: 80, Width: 440, Height: 240})
+				// Fail closed until cmd/dive-approval reports its real outer window bounds
+				// right before showing the dialog.
+				watcher.SetApprovalWindowRect(domain.Rect{})
 				watcher.SetApprovalInProgress(ttl)
+			}
+		},
+		OnApprovalBounds: func(logicalBounds domain.Rect) {
+			if watcher == nil {
+				return
+			}
+			var tiles []domain.DisplayTransform
+			if domain.DesktopUsesPhysicalCoords(runtime.GOOS) {
+				// Prefer live display enumeration on Windows so DPI/monitor changes take effect immediately;
+				// fall back to last captured layout tiles if Displays fails.
+				dCtx, dCancel := context.WithTimeout(ctx, 200*time.Millisecond)
+				if displays, dErr := obs.Displays(dCtx); dErr == nil && len(displays) > 0 {
+					tiles = displayTransformsFromInfo(displays)
+				}
+				dCancel()
+				if len(tiles) == 0 {
+					layoutMu.RLock()
+					tiles = slices.Clone(lastTiles)
+					layoutMu.RUnlock()
+				}
+			}
+			if watcherRect := mapLogicalApprovalRectToWatcherSpace(logicalBounds, tiles, runtime.GOOS); watcherRect.Valid() {
+				watcher.SetApprovalWindowRect(watcherRect)
 			}
 		},
 		OnApprovalEnd: func() {

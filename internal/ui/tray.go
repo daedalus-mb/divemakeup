@@ -605,9 +605,66 @@ func BuildDockMenu(lang Language, cb TrayCallbacks) *mygo.Menu {
 }
 
 // BuildAppMenu constructs the native OS application menu bar (App, Edit with standard Copy/Paste roles,
-// and Window with Show LiveBar accelerator CmdOrCtrl+Shift+L) so users always have native recovery and editing.
+// and Window with Show/Hide LiveBar accelerator CmdOrCtrl+Shift+L) so users always have native recovery and editing.
 func BuildAppMenu(lang Language, cb TrayCallbacks) *mygo.Menu {
+	return BuildAppMenuWithVisibility(lang, nil, cb)
+}
+
+// BuildAppMenuWithVisibility builds the native OS application menu bar where the Window submenu
+// displays a single state-accurate Show or Hide LiveBar toggle when liveBarVisible is non-nil
+// (preserving legacy dual items when liveBarVisible is nil).
+func BuildAppMenuWithVisibility(lang Language, liveBarVisible *bool, cb TrayCallbacks) *mygo.Menu {
 	c := copyFor(lang)
+	winShowItem := &mygo.MenuItem{
+		ID:          "win_show_livebar",
+		Label:       c.TrayShowLiveBar,
+		Accelerator: "CmdOrCtrl+Shift+L",
+		Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+			if cb.OnShowLiveBar != nil {
+				cb.OnShowLiveBar()
+			}
+		},
+	}
+	winHideItem := &mygo.MenuItem{
+		ID:          "win_hide_livebar",
+		Label:       c.TrayHideLiveBar,
+		Accelerator: "CmdOrCtrl+Shift+L",
+		Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+			if cb.OnHideLiveBar != nil {
+				cb.OnHideLiveBar()
+			}
+		},
+	}
+	winItems := make([]*mygo.MenuItem, 0, 5)
+	if liveBarVisible == nil {
+		winHideItem.Accelerator = ""
+		winItems = append(winItems, winShowItem, winHideItem)
+	} else if *liveBarVisible {
+		winItems = append(winItems, winHideItem)
+	} else {
+		winItems = append(winItems, winShowItem)
+	}
+	winItems = append(winItems,
+		&mygo.MenuItem{Type: mygo.MenuItemSeparator},
+		&mygo.MenuItem{
+			ID:    "win_open_onboarding",
+			Label: c.TrayOpenOnboarding,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				if cb.OnOpenOnboarding != nil {
+					cb.OnOpenOnboarding()
+				}
+			},
+		},
+		&mygo.MenuItem{
+			ID:    "win_open_replay",
+			Label: c.TrayOpenReplay,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				if cb.OnOpenReplay != nil {
+					cb.OnOpenReplay()
+				}
+			},
+		},
+	)
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{
 			ID:    "menu_app",
@@ -664,50 +721,53 @@ func BuildAppMenu(lang Language, cb TrayCallbacks) *mygo.Menu {
 			},
 		},
 		{
-			ID:    "menu_window",
-			Label: c.MenuWindow,
-			Submenu: []*mygo.MenuItem{
-				{
-					ID:          "win_show_livebar",
-					Label:       c.TrayShowLiveBar,
-					Accelerator: "CmdOrCtrl+Shift+L",
-					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-						if cb.OnShowLiveBar != nil {
-							cb.OnShowLiveBar()
-						}
-					},
-				},
-				{
-					ID:    "win_hide_livebar",
-					Label: c.TrayHideLiveBar,
-					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-						if cb.OnHideLiveBar != nil {
-							cb.OnHideLiveBar()
-						}
-					},
-				},
-				{Type: mygo.MenuItemSeparator},
-				{
-					ID:    "win_open_onboarding",
-					Label: c.TrayOpenOnboarding,
-					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-						if cb.OnOpenOnboarding != nil {
-							cb.OnOpenOnboarding()
-						}
-					},
-				},
-				{
-					ID:    "win_open_replay",
-					Label: c.TrayOpenReplay,
-					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-						if cb.OnOpenReplay != nil {
-							cb.OnOpenReplay()
-						}
-					},
-				},
-			},
+			ID:      "menu_window",
+			Label:   c.MenuWindow,
+			Submenu: winItems,
 		},
 	})
+}
+
+func trayToolTipForState(st TrayState) string {
+	c := copyFor(st.Lang)
+	v := v070For(st.Lang)
+	switch {
+	case !st.AIConfigured:
+		return v.TrayTooltipAINotSetUp
+	case st.Busy:
+		return v.TrayTooltipWorking
+	case st.NeedsPermissionAction:
+		return v.TrayTooltipPermsNeeded
+	default:
+		return c.TrayTooltip
+	}
+}
+
+func buildTrayOptionsWithState(st TrayState, iconPNG []byte, cb TrayCallbacks) mygo.TrayOptions {
+	return mygo.TrayOptions{
+		ID:             "com.webcasa.divemakeup.tray",
+		Icon:           iconPNG,
+		IconIsTemplate: true,
+		ToolTip:        trayToolTipForState(st),
+		Menu:           BuildTrayMenuWithState(st, cb),
+	}
+}
+
+// SetupTrayWithState initializes the Dive Makeup system tray icon directly with the honest,
+// state-aware initial menu and tooltip (eliminating any first-frame legacy dual Show/Hide flicker).
+func SetupTrayWithState(st TrayState, cb TrayCallbacks) (*mygo.Tray, error) {
+	iconPNG, err := GenerateTrayIconPNG()
+	if err != nil {
+		return nil, err
+	}
+	tray, err := mygo.NewTray(buildTrayOptionsWithState(st, iconPNG, cb))
+	if err != nil {
+		return nil, err
+	}
+	tray.OnAppearanceChange(func() {
+		_ = tray.SetIcon(iconPNG, true)
+	})
+	return tray, nil
 }
 
 // SetupTray initializes the Dive Makeup system tray icon using a Retina 32x32 template PNG and

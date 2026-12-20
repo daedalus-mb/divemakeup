@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	mygoui "github.com/egoist/mygo/ui"
 
 	"github.com/web-casa/divemakeup/internal/config"
@@ -418,7 +419,7 @@ func TestQuickSettingsEightRowsAndAllSevenSubpages(t *testing.T) {
 	tt.Frame()
 
 	// Root 8 rows check (ZH) + honest amber unconfigured & missing-permission labels + zero Save button.
-	for _, want := range []string{"你的 AI", "尚未配置", "桌面技能", "语音与音效", "操作安全", "权限", "有项目未打开", "快捷键", "显示在", "登录时打开", "更多", "v0.7.0"} {
+	for _, want := range []string{"你的 AI", "尚未配置", "桌面技能", "语音与音效", "操作安全", "权限", "有项目未打开", "快捷键", "显示在", "登录时打开", "更多", "v0.7.1"} {
 		if !tt.HasText(want) {
 			t.Fatalf("root ZH missing %q; texts=%v", want, tt.Texts())
 		}
@@ -984,5 +985,270 @@ func TestFinalPiReviewShardC_QuickInputAndQuickSettingsRegressions(t *testing.T)
 	}
 	if ttQS.HasText(v070For(LangEN).QSAccessNotEnabled) {
 		t.Fatalf("P2-7: text-only Mic row must not show Not enabled warning; texts=%v", ttQS.Texts())
+	}
+}
+
+func TestLiveBarNativeDragHandleThresholdPointerDragAndWayland(t *testing.T) {
+	// 1. Native .DragWindow() 6-dot grab handle on 260x44 LiveBar MUST trigger WindowDrags() >= 1.
+	lb := NewCompactLiveBarState(LangZH, 1)
+	lb.ReduceMotion.Set(true)
+	cursor := mygo.Point{X: 100, Y: 100}
+	winX, winY := 200, 120
+	var moves [][2]int
+	var commits [][2]int
+	var opened []IslandSheetMode
+	lb.OnGetCursorScreenPoint = func() mygo.Point { return cursor }
+	lb.OnGetWindowPos = func() (int, int) { return winX, winY }
+	lb.OnMoveWindow = func(x, y int) {
+		moves = append(moves, [2]int{x, y})
+		winX, winY = x, y
+	}
+	lb.OnCommitWindowDrag = func(x, y int) {
+		commits = append(commits, [2]int{x, y})
+	}
+	lb.OnOpenIslandSheet = func(m IslandSheetMode) {
+		opened = append(opened, m)
+	}
+
+	tt := mygoui.NewTester(func() { RenderLiveBar(lb) }, 260, 44)
+	defer tt.Close()
+	tt.Frame()
+
+	dragRect, ok := tt.Find("拖动悬浮条")
+	if !ok {
+		t.Fatalf("expected 6-dot native drag handle on compact LiveBar; texts=%v", tt.Texts())
+	}
+	tt.Press(dragRect.Center(), 0)
+	tt.Release(dragRect.Center())
+	tt.Frame()
+	if tt.WindowDrags() < 1 {
+		t.Fatalf("expected tt.WindowDrags() >= 1 when pressing 6-dot grab handle, got %d", tt.WindowDrags())
+	}
+	if len(opened) != 0 || len(moves) != 0 || len(commits) != 0 {
+		t.Fatalf("pure drag handle must not trigger click or manual drag callbacks: opened=%v moves=%v commits=%v", opened, moves, commits)
+	}
+
+	// 2. Center prompt area: short tap (< 4 DIPs) opens IslandSheet without moving or committing.
+	promptRect, ok := tt.Find("问我...")
+	if !ok {
+		t.Fatalf("expected prompt trigger on compact LiveBar; texts=%v", tt.Texts())
+	}
+	cursor = mygo.Point{X: 100, Y: 100}
+	tt.Press(promptRect.Center(), 0)
+	cursor = mygo.Point{X: 102, Y: 102} // sqrt(8) < 4 DIP
+	tt.MoveTo(mygoui.Point{X: promptRect.Center().X + 2, Y: promptRect.Center().Y + 2})
+	tt.Release(promptRect.Center())
+	tt.Frame()
+	if len(opened) != 1 || opened[0] != IslandModePrompt || len(moves) != 0 || len(commits) != 0 {
+		t.Fatalf("short tap <4px must open prompt without dragging: opened=%v moves=%v commits=%v", opened, moves, commits)
+	}
+
+	// 3. Center prompt area: drag >= 4 DIPs calls OnMoveWindow continuously, commits once on release, never clicks.
+	cursor = mygo.Point{X: 100, Y: 100}
+	winX, winY = 200, 120
+	tt.Press(promptRect.Center(), 0)
+	cursor = mygo.Point{X: 120, Y: 135}
+	tt.MoveTo(mygoui.Point{X: promptRect.Center().X + 20, Y: promptRect.Center().Y + 35})
+	if !lb.IsManualDragging() {
+		t.Fatal("expected IsManualDragging()==true while dragging >=4px")
+	}
+	cursor = mygo.Point{X: 145, Y: 160} // Simulate final position read on release (coalesced move).
+	tt.Release(promptRect.Center())
+	tt.Frame()
+	if lb.IsManualDragging() {
+		t.Fatal("expected IsManualDragging()==false after release")
+	}
+	if len(opened) != 1 {
+		t.Fatalf("dragging >=4px must NOT fire click: opened=%v", opened)
+	}
+	if len(moves) < 1 || moves[0] != [2]int{220, 155} || moves[len(moves)-1] != [2]int{245, 180} {
+		t.Fatalf("expected OnMoveWindow to start at (220,155) and end at (245,180), got %v", moves)
+	}
+	if len(commits) != 1 || commits[0] != [2]int{245, 180} {
+		t.Fatalf("expected release to recompute coalesced final pos OnCommitWindowDrag(245,180), got %v", commits)
+	}
+
+	// 3b. Direct coalesced release (no intermediate PointerMove) still detects >=4px and commits final pos without click.
+	moves = nil
+	commits = nil
+	cursor = mygo.Point{X: 100, Y: 100}
+	winX, winY = 245, 180
+	lb.ensureDragSession().HandlePointer(mygoui.PointerEvent{Kind: mygoui.PointerPress, Button: 0}, func() {
+		opened = append(opened, IslandModePrompt)
+	})
+	cursor = mygo.Point{X: 105, Y: 100} // dx=5 >= 4 DIP with zero PointerMove
+	lb.ensureDragSession().HandlePointer(mygoui.PointerEvent{Kind: mygoui.PointerRelease, Button: 0}, func() {
+		opened = append(opened, IslandModePrompt)
+	})
+	if len(opened) != 1 || len(moves) != 0 || len(commits) != 1 || commits[0] != [2]int{250, 180} {
+		t.Fatalf("coalesced release >=4px must commit without clicking: opened=%v moves=%v commits=%v", opened, moves, commits)
+	}
+
+	// 4. PointerCancel while dragging commits last target and NEVER clicks.
+	moves = nil
+	commits = nil
+	cursor = mygo.Point{X: 100, Y: 100}
+	winX, winY = 245, 180
+	tt.Press(promptRect.Center(), 0)
+	cursor = mygo.Point{X: 130, Y: 190}
+	tt.MoveTo(mygoui.Point{X: promptRect.Center().X + 30, Y: promptRect.Center().Y + 90})
+	tt.CancelPress()
+	tt.Frame()
+	if len(opened) != 1 || len(commits) != 1 || commits[0] != [2]int{275, 270} || lb.IsManualDragging() {
+		t.Fatalf("PointerCancel must commit last pos without clicking: opened=%v commits=%v dragging=%v", opened, commits, lb.IsManualDragging())
+	}
+
+	// 5. CancelActiveDrag() (OnHide/OnBlur/BeginOpen) aborts drag cleanly and prevents click/commit on release.
+	moves = nil
+	commits = nil
+	cursor = mygo.Point{X: 100, Y: 100}
+	winX, winY = 275, 190
+	tt.Press(promptRect.Center(), 0)
+	cursor = mygo.Point{X: 150, Y: 250}
+	tt.MoveTo(mygoui.Point{X: promptRect.Center().X + 50, Y: promptRect.Center().Y + 60})
+	lb.CancelActiveDrag()
+	tt.Release(promptRect.Center())
+	tt.Frame()
+	if len(opened) != 1 || len(commits) != 0 || lb.IsManualDragging() {
+		t.Fatalf("CancelActiveDrag must drop stale commit and click: opened=%v commits=%v dragging=%v", opened, commits, lb.IsManualDragging())
+	}
+
+	// 6. MiniOrb 44x44: drag >=4px moves without expanding; short tap <4px expands.
+	lb.CollapsedMini.Set(true)
+	tt.Resize(44, 44)
+	tt.Frame()
+	miniRect, ok := tt.Find("展开 Dive Makeup")
+	if !ok {
+		t.Fatalf("expected mini-orb expand target; texts=%v", tt.Texts())
+	}
+	moves = nil
+	commits = nil
+	cursor = mygo.Point{X: 300, Y: 300}
+	winX, winY = 50, 60
+	tt.Press(miniRect.Center(), 0)
+	cursor = mygo.Point{X: 330, Y: 340}
+	tt.MoveTo(mygoui.Point{X: miniRect.Center().X + 30, Y: miniRect.Center().Y + 40})
+	tt.Release(miniRect.Center())
+	tt.Frame()
+	if !lb.CollapsedMini.Get() || len(moves) < 1 || moves[len(moves)-1] != [2]int{80, 100} || len(commits) != 1 || commits[0] != [2]int{80, 100} {
+		t.Fatalf("mini-orb drag >=4px must move without expanding: collapsed=%v moves=%v commits=%v", lb.CollapsedMini.Get(), moves, commits)
+	}
+	cursor = mygo.Point{X: 330, Y: 340}
+	tt.Press(miniRect.Center(), 0)
+	tt.Release(miniRect.Center())
+	tt.Frame()
+	if lb.CollapsedMini.Get() {
+		t.Fatal("mini-orb short tap must expand LiveBar")
+	}
+
+	// 7. Wayland mode (DisableManualPointerDrag=true): short tap works, movement never calls OnMoveWindow/OnCommitWindowDrag.
+	lb.DisableManualPointerDrag = true
+	tt.Resize(260, 44)
+	tt.Frame()
+	moves = nil
+	commits = nil
+	promptRect, ok = tt.Find("问我...")
+	if !ok {
+		t.Fatalf("expected prompt trigger in Wayland mode")
+	}
+	cursor = mygo.Point{X: 100, Y: 100}
+	tt.Press(promptRect.Center(), 0)
+	cursor = mygo.Point{X: 200, Y: 200}
+	tt.MoveTo(mygoui.Point{X: promptRect.Center().X + 100, Y: promptRect.Center().Y + 100})
+	tt.Release(promptRect.Center())
+	tt.Frame()
+	if len(moves) != 0 || len(commits) != 0 || len(opened) != 2 || opened[1] != IslandModePrompt {
+		t.Fatalf("Wayland mode must skip manual drag and keep click: moves=%v commits=%v opened=%v", moves, commits, opened)
+	}
+
+	// 8. Wayland mini-orb 44x44 (Codex #3): outer ring triggers native WindowDrags() >= 1, center orb clicks to expand.
+	dragsBefore := tt.WindowDrags()
+	lb.CollapsedMini.Set(true)
+	tt.Resize(44, 44)
+	tt.Frame()
+	dragRingRect, ok := tt.Find("拖动悬浮条")
+	if !ok {
+		t.Fatalf("expected Wayland mini-orb outer native drag ring; texts=%v", tt.Texts())
+	}
+	expandOrbRect, ok := tt.Find("展开 Dive Makeup")
+	if !ok {
+		t.Fatalf("expected Wayland mini-orb inner expand target; texts=%v", tt.Texts())
+	}
+	ringEdge := mygoui.Point{X: dragRingRect.X + 2, Y: dragRingRect.Center().Y}
+	tt.Press(ringEdge, 0)
+	tt.Release(ringEdge)
+	tt.Frame()
+	if tt.WindowDrags() < dragsBefore+1 {
+		t.Fatalf("expected Wayland mini-orb outer ring to trigger WindowDrags() >= %d, got %d", dragsBefore+1, tt.WindowDrags())
+	}
+	if !lb.CollapsedMini.Get() || len(moves) != 0 || len(commits) != 0 {
+		t.Fatalf("Wayland mini-orb drag ring must not expand or call manual drag: collapsed=%v moves=%v commits=%v", lb.CollapsedMini.Get(), moves, commits)
+	}
+	tt.ClickAt(expandOrbRect.Center())
+	tt.Frame()
+	if lb.CollapsedMini.Get() {
+		t.Fatal("Wayland mini-orb inner orb click must expand LiveBar")
+	}
+}
+
+func TestShouldShowTrayForShowInModeCrossPlatform(t *testing.T) {
+	cases := []struct {
+		goos string
+		mode QuickSettingsShowIn
+		want bool
+	}{
+		{"darwin", ShowInMenuBar, true},
+		{"darwin", ShowInDock, false},
+		{"darwin", ShowInBoth, true},
+		{"windows", ShowInMenuBar, true},
+		{"windows", ShowInDock, true},
+		{"windows", ShowInBoth, true},
+		{"linux", ShowInMenuBar, true},
+		{"linux", ShowInDock, true},
+		{"linux", ShowInBoth, true},
+	}
+	for _, tc := range cases {
+		if got := shouldShowTrayForShowInMode(tc.goos, tc.mode); got != tc.want {
+			t.Errorf("shouldShowTrayForShowInMode(%q, %q) = %v, want %v", tc.goos, tc.mode, got, tc.want)
+		}
+	}
+}
+
+func TestSetupTrayWithStateAndAppMenuSingleVisibilityItem(t *testing.T) {
+	visTrue, visFalse := true, false
+	optsShown := buildTrayOptionsWithState(TrayState{
+		Lang:           LangZH,
+		AIConfigured:   true,
+		LiveBarVisible: &visTrue,
+		ShortcutLabel:  formatShortcutDisplayLabel(config.DefaultTogglePTTHotkey),
+	}, []byte("png"), TrayCallbacks{})
+	if optsShown.Menu.ItemByID("show_livebar") != nil || optsShown.Menu.ItemByID("hide_livebar") == nil {
+		t.Fatal("buildTrayOptionsWithState(visible=true) must expose only hide_livebar on first frame")
+	}
+
+	optsHidden := buildTrayOptionsWithState(TrayState{
+		Lang:           LangEN,
+		AIConfigured:   false,
+		LiveBarVisible: &visFalse,
+		ShortcutLabel:  formatShortcutDisplayLabel(config.DefaultTogglePTTHotkey),
+	}, []byte("png"), TrayCallbacks{})
+	if optsHidden.Menu.ItemByID("hide_livebar") != nil || optsHidden.Menu.ItemByID("show_livebar") == nil {
+		t.Fatal("buildTrayOptionsWithState(visible=false) must expose only show_livebar on first frame")
+	}
+	if optsHidden.ToolTip != v070For(LangEN).TrayTooltipAINotSetUp {
+		t.Fatalf("expected honest unconfigured tooltip, got %q", optsHidden.ToolTip)
+	}
+
+	// BuildAppMenuWithVisibility mirrors single Show/Hide toggle cleanly while legacy BuildAppMenu keeps both.
+	appShown := BuildAppMenuWithVisibility(LangEN, &visTrue, TrayCallbacks{})
+	if appShown.ItemByID("win_show_livebar") != nil || appShown.ItemByID("win_hide_livebar") == nil {
+		t.Fatal("BuildAppMenuWithVisibility(visible=true) must expose only win_hide_livebar")
+	}
+	if hi := appShown.ItemByID("win_hide_livebar"); hi.Accelerator != "CmdOrCtrl+Shift+L" {
+		t.Fatalf("expected accelerator CmdOrCtrl+Shift+L on win_hide_livebar, got %q", hi.Accelerator)
+	}
+	appHidden := BuildAppMenuWithVisibility(LangEN, &visFalse, TrayCallbacks{})
+	if appHidden.ItemByID("win_hide_livebar") != nil || appHidden.ItemByID("win_show_livebar") == nil {
+		t.Fatal("BuildAppMenuWithVisibility(visible=false) must expose only win_show_livebar")
 	}
 }

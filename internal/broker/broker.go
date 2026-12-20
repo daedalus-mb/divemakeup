@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -98,6 +99,9 @@ type ApprovalPrompt struct {
 	TargetWindowID       string
 	TargetAppID          string
 	TargetTitle          string
+	TargetX              float64
+	TargetY              float64
+	HasTarget            bool
 	PolicyRevision       uint64
 	EffectiveRisk        domain.ActionRisk
 	NeedsHand            bool
@@ -140,6 +144,35 @@ const (
 	actionFinished
 	actionUnknown
 )
+
+const (
+	repeatClickGuardRadiusPx  = 12.0
+	repeatClickHistoryCap     = 16
+	repeatClickHistoryTTL     = 15 * time.Second
+	repeatClickEscalateReason = "repeat_click_target_changed_or_stale"
+)
+
+type repeatClickEscalationError struct {
+	obs domain.ObservationSnapshot
+}
+
+func (e *repeatClickEscalationError) Error() string {
+	return repeatClickEscalateReason
+}
+
+// lastClickRecord tracks the most recently committed or indeterminate ActionClick inside
+// SafetyBroker (guarded by b.mu; cleared on HandleTakeover, epoch change, or session reset).
+type lastClickRecord struct {
+	SessionID      string
+	Epoch          uint64
+	DisplayID      string
+	TargetWindowID string
+	X              float64
+	Y              float64
+	RegionDigest   string
+	DispatchedAt   time.Time
+	Outcome        domain.Outcome
+}
 
 type actionRecord struct {
 	state        actionState
@@ -203,6 +236,7 @@ type SafetyBroker struct {
 	maxPendingChallenges   int
 	maxTrackedActions      int
 	nowFn                  func() time.Time
+	physicalCoords         bool
 
 	policyRevision   atomic.Uint64
 	monitorHealthy   atomic.Bool
@@ -230,6 +264,7 @@ type SafetyBroker struct {
 	approvalPolicy          *ApprovalPolicyController
 	webTaint                *WebTaintTracker
 	retryGuard              *DispatchedNoRetryGuard
+	recentClicks            []lastClickRecord
 }
 
 // Config configures the sole trusted SafetyBroker instance.
@@ -336,6 +371,7 @@ func NewSafetyBroker(cfg Config) (*SafetyBroker, error) {
 		maxPendingChallenges:   cfg.MaxPendingChallenges,
 		maxTrackedActions:      cfg.MaxTrackedActions,
 		nowFn:                  nowFn,
+		physicalCoords:         domain.DesktopUsesPhysicalCoords(runtime.GOOS),
 		challenges:             make(map[string]*pendingChallenge),
 		actions:                make(map[string]actionRecord),
 		approvalPolicy:         NewApprovalPolicyController(),
@@ -434,11 +470,14 @@ func (b *SafetyBroker) ResetApprovalPolicyOnModelSwitch() {
 	b.BumpPolicyRevision()
 }
 
-// ResetWebTaint clears session web taint on explicit fresh user session reset.
+// ResetWebTaint clears session web taint and repeat-click history on explicit fresh user session reset.
 func (b *SafetyBroker) ResetWebTaint() {
 	if b.webTaint != nil {
 		b.webTaint.Reset()
 	}
+	b.mu.Lock()
+	b.recentClicks = nil
+	b.mu.Unlock()
 }
 
 // AcquireWriteLease grants exclusive write control to one authenticated principal in this login session.
@@ -666,8 +705,9 @@ func (b *SafetyBroker) HandleTakeover(reason domain.RevocationReason, detail str
 		b.quiet.RecordKeyboard()
 	}
 
-	// Invalidate all pending challenges under state lock.
+	// Invalidate all pending challenges and repeat-click history under state lock.
 	b.mu.Lock()
+	b.recentClicks = nil
 	clearedChallenges := len(b.challenges) > 0
 	for id, ch := range b.challenges {
 		b.finishPendingActionLocked(ch.actionID, domain.OutcomeRejected)
@@ -927,7 +967,7 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 			RegionDigest:    obs.TargetRegionDigest,
 			BeforeFrame:     beforeFrame,
 		}
-		prompt, err := b.mintChallenge(proposal, target, policyRev, leaseGen, riskEval.EffectiveRisk, floorVerdict.NeedsHand, irreversible)
+		prompt, err := b.mintChallenge(proposal, target, obs.Layout, policyRev, leaseGen, riskEval.EffectiveRisk, floorVerdict.NeedsHand, irreversible)
 		if err != nil {
 			return failReserved(err.Error(), err)
 		}
@@ -952,7 +992,65 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 		RegionDigest:    obs.TargetRegionDigest,
 		BeforeFrame:     beforeFrame,
 	}
-	return b.dispatch(ctx, proposal, &directTarget, policyRev, leaseGen, irreversible, false, time.Time{})
+	res, err := b.dispatch(ctx, proposal, &directTarget, policyRev, leaseGen, irreversible, false, false, time.Time{})
+	var esc *repeatClickEscalationError
+	if errors.As(err, &esc) {
+		return b.escalateRepeatClickChallenge(ctx, proposal, esc.obs, beforeFrame, policyRev, leaseGen, irreversible, failReserved)
+	}
+	return res, err
+}
+
+func (b *SafetyBroker) escalateRepeatClickChallenge(
+	ctx context.Context,
+	proposal domain.ActionProposal,
+	escObs domain.ObservationSnapshot,
+	beforeFrame *image.RGBA,
+	policyRev, leaseGen uint64,
+	irreversible bool,
+	failReserved func(string, error) (domain.ActionResult, error),
+) (domain.ActionResult, error) {
+	if b.approvalSink == nil {
+		return failReserved(ErrApprovalSinkMissing.Error(), ErrApprovalSinkMissing)
+	}
+	if err := b.checkGlobalGates(proposal); err != nil {
+		return failReserved(err.Error(), err)
+	}
+	escWin := resolvedTargetWindow(proposal, escObs)
+	escFrame := beforeFrame
+	if isPointerPatchAction(proposal.Action.Kind) {
+		if b.patchSampler != nil {
+			frame, pErr := b.patchSampler(ctx, proposal)
+			if pErr != nil || frame == nil {
+				if pErr == nil {
+					pErr = fmt.Errorf("%w: escalation baseline patch frame unavailable", ErrTargetVerification)
+				}
+				return failReserved(pErr.Error(), fmt.Errorf("%w: %v", ErrTargetVerification, pErr))
+			}
+			escFrame = cloneRGBA(frame)
+		} else if len(escObs.EncodedJPEG) > 0 {
+			escFrame = decodePatchJPEG(escObs.EncodedJPEG)
+		}
+	}
+	escTarget := approvalTarget{
+		Window:          escWin,
+		DisplayRevision: escObs.DisplayRevision,
+		TargetRevision:  escObs.TargetRevision,
+		RegionDigest:    escObs.TargetRegionDigest,
+		BeforeFrame:     escFrame,
+	}
+	prompt, err := b.mintChallenge(proposal, escTarget, escObs.Layout, policyRev, leaseGen, domain.RiskL3HighRisk, true, irreversible)
+	if err != nil {
+		return failReserved(err.Error(), err)
+	}
+	b.approvalSink(prompt)
+	return domain.ActionResult{
+		ActionID:         proposal.ActionID,
+		Epoch:            proposal.Epoch,
+		Outcome:          domain.OutcomeNotStarted,
+		ApprovalRequired: true,
+		ChallengeID:      prompt.ChallengeID,
+		Reason:           repeatClickEscalateReason,
+	}, nil
 }
 
 // SubmitApproval processes an approval response strictly from an IPC-verified RoleApproval process,
@@ -1045,7 +1143,13 @@ func (b *SafetyBroker) SubmitApproval(ctx context.Context, approver ipc.Verified
 
 	// Pre-dispatch re-verification happens INSIDE dispatchMu right before OS Execute (Pi P0-1)
 	// with strict post-approval observation freshness bound to approvedAt from b.nowFn() (Codex P1-4).
-	return b.dispatch(ctx, ch.proposal, &ch.target, ch.policyRevision, ch.leaseGen, ch.irreversible, true, now)
+	l3HumanApproved := ch.effectiveRisk >= domain.RiskL3HighRisk && origin == OriginPhysicalPointer
+	res, err := b.dispatch(ctx, ch.proposal, &ch.target, ch.policyRevision, ch.leaseGen, ch.irreversible, true, l3HumanApproved, now)
+	var esc *repeatClickEscalationError
+	if errors.As(err, &esc) {
+		return b.escalateRepeatClickChallenge(ctx, ch.proposal, esc.obs, ch.target.BeforeFrame, ch.policyRevision, ch.leaseGen, ch.irreversible, failApproved)
+	}
+	return res, err
 }
 
 func (b *SafetyBroker) checkGlobalGates(proposal domain.ActionProposal) error {
@@ -1148,22 +1252,25 @@ func (b *SafetyBroker) verifyTarget(ctx context.Context, proposal domain.ActionP
 	if proposal.TargetRevision != 0 && obs.TargetRevision != proposal.TargetRevision {
 		return domain.ObservationSnapshot{}, fmt.Errorf("%w: target window revision changed", ErrTargetVerification)
 	}
-	if proposal.Action.DisplayID != "" && len(obs.Layout.Tiles) > 0 {
+	if d := strings.TrimSpace(proposal.Action.DisplayID); d != "" && len(obs.Layout.Tiles) > 0 {
 		if err := obs.Layout.Validate(); err != nil {
 			return domain.ObservationSnapshot{}, fmt.Errorf("%w: invalid composition layout: %v", ErrTargetVerification, err)
 		}
 		foundDisplay := false
 		for _, tile := range obs.Layout.Tiles {
-			if tile.DisplayID == proposal.Action.DisplayID {
+			if tile.DisplayID == d {
 				foundDisplay = true
 				if proposal.Action.TileRect.Valid() && tile.TileRect != proposal.Action.TileRect {
 					return domain.ObservationSnapshot{}, fmt.Errorf("%w: action tile rect does not match layout", ErrTargetVerification)
+				}
+				if isDisplayBoundPointerAction(proposal.Action) && !tile.ContainsDesktopPoint(proposal.Action.TargetPoint, b.physicalCoords) {
+					return domain.ObservationSnapshot{}, fmt.Errorf("%w: target point outside declared display %q bounds", ErrTargetVerification, d)
 				}
 				break
 			}
 		}
 		if !foundDisplay {
-			return domain.ObservationSnapshot{}, fmt.Errorf("%w: display %q not in authorized layout", ErrTargetVerification, proposal.Action.DisplayID)
+			return domain.ObservationSnapshot{}, fmt.Errorf("%w: display %q not in authorized layout", ErrTargetVerification, d)
 		}
 	}
 	// Bind pointer target coordinates strictly inside verified ActiveWindow bounds (when populated)
@@ -1196,6 +1303,22 @@ func (b *SafetyBroker) verifyTarget(ctx context.Context, proposal domain.ActionP
 	return obs, nil
 }
 
+// HasPendingChallenge reports whether an unconsumed, non-expired pending challenge exists
+// matching challengeID and epoch.
+func (b *SafetyBroker) HasPendingChallenge(challengeID string, epoch uint64) bool {
+	if strings.TrimSpace(challengeID) == "" || epoch == 0 {
+		return false
+	}
+	now := b.nowFn()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ch, ok := b.challenges[challengeID]
+	if !ok || ch.consumed || ch.epoch != epoch || now.After(ch.expiresAt) {
+		return false
+	}
+	return true
+}
+
 // FailPendingChallenges immediately rejects all pending approval challenges (e.g., when the isolated
 // RoleApproval IPC channel drops) so pending actions fail closed without waiting for TTL expiry.
 func (b *SafetyBroker) FailPendingChallenges(reason string) int {
@@ -1218,7 +1341,7 @@ func (b *SafetyBroker) FailPendingChallenges(reason string) int {
 	return count
 }
 
-func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionProposal, expected *approvalTarget, policyRev, leaseGen uint64, irreversible bool, fromApproval bool, approvedAt time.Time) (domain.ActionResult, error) {
+func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionProposal, expected *approvalTarget, policyRev, leaseGen uint64, irreversible bool, fromApproval bool, l3HumanApproved bool, approvedAt time.Time) (domain.ActionResult, error) {
 	b.dispatchMu.Lock()
 	defer b.dispatchMu.Unlock()
 
@@ -1262,6 +1385,8 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 
 	// Authoritative pre-dispatch target verification INSIDE dispatchMu right before OS submission
 	// (closes Decision-latency & approval-to-dispatch TOCTOU windows — Pi P0-1, Codex P0-2, Codex P1-4).
+	var verifiedObs domain.ObservationSnapshot
+	var hasVerifiedObs bool
 	if proposal.Action.Kind != domain.ActionRelease {
 		// Check strict post-approval observation freshness: when fromApproval is true, obs MUST be
 		// captured strictly at or after approvedAt (zero pre-approval cache reuse; Codex P1-4).
@@ -1273,6 +1398,13 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 			if fromApproval && !approvedAt.IsZero() && obs.CapturedAt.Before(approvedAt) {
 				return domain.ObservationSnapshot{}, fmt.Errorf("%w: post-approval observation predates approval acceptance", ErrTargetVerification)
 			}
+			// Authoritative repeatClickGuard inside dispatchMu right after obs validation.
+			// Never wait for approval while holding dispatchMu; return escalation error to unlock first.
+			if b.shouldEscalateRepeatClick(proposal, obs, l3HumanApproved) {
+				return domain.ObservationSnapshot{}, &repeatClickEscalationError{obs: obs}
+			}
+			verifiedObs = obs
+			hasVerifiedObs = true
 			return obs, nil
 		}
 
@@ -1323,6 +1455,11 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 				b.preDispatchSettleDelay,
 			)
 
+			var esc *repeatClickEscalationError
+			if errors.As(verifyErr, &esc) {
+				releaseVerifyCancel()
+				return domain.ActionResult{}, esc
+			}
 			if ctxErr := verifyCtx.Err(); ctxErr != nil {
 				return failDispatch(fmt.Sprintf("pre-dispatch patch verify cancelled/expired: %v", ctxErr), fmt.Errorf("%w: %v", ErrTargetVerification, ctxErr))
 			}
@@ -1338,6 +1475,11 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 			}
 		} else {
 			_, err := verifyFresh(verifyCtx)
+			var esc *repeatClickEscalationError
+			if errors.As(err, &esc) {
+				releaseVerifyCancel()
+				return domain.ActionResult{}, esc
+			}
 			// Fail closed even if a slow verifier ignored verifyCtx cancellation and returned late (Codex A P1-3).
 			if ctxErr := verifyCtx.Err(); ctxErr != nil {
 				return failDispatch(fmt.Sprintf("pre-dispatch target verification cancelled/expired: %v", ctxErr), fmt.Errorf("%w: %v", ErrTargetVerification, ctxErr))
@@ -1496,7 +1638,8 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 		activeVerifyCancel = nil
 	}
 
-	submittedAt := b.nowFn().UTC()
+	submittedAtMono := b.nowFn()
+	submittedAt := submittedAtMono.UTC()
 	outcome, err := b.executor.Execute(execCtx, proposal.Action)
 	completedAt := b.nowFn().UTC()
 	b.clearInflightCancel()
@@ -1504,6 +1647,10 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 
 	if err != nil && outcome == domain.OutcomeNotStarted {
 		outcome = domain.OutcomeFailed
+	}
+
+	if hasVerifiedObs {
+		b.recordClickOutcome(proposal, verifiedObs, submittedAtMono, outcome)
 	}
 
 	// Reconcile pending hold states based strictly on actual executor outcome.
@@ -1562,6 +1709,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 func (b *SafetyBroker) mintChallenge(
 	proposal domain.ActionProposal,
 	target approvalTarget,
+	layout domain.CompositionLayout,
 	policyRev, leaseGen uint64,
 	risk domain.ActionRisk,
 	needsHand bool,
@@ -1647,6 +1795,7 @@ func (b *SafetyBroker) mintChallenge(
 		typedEcho = "<redacted>"
 	}
 	reqScroll := len(typedEcho) > 240
+	targetX, targetY, hasTarget := approvalPromptTargetPoint(ch.proposal.Action, layout, b.physicalCoords)
 
 	return ApprovalPrompt{
 		ChallengeID:          ch.challengeID,
@@ -1659,6 +1808,9 @@ func (b *SafetyBroker) mintChallenge(
 		TargetWindowID:       target.Window.WindowID,
 		TargetAppID:          target.Window.AppID,
 		TargetTitle:          target.Window.Title,
+		TargetX:              targetX,
+		TargetY:              targetY,
+		HasTarget:            hasTarget,
 		PolicyRevision:       ch.policyRevision,
 		EffectiveRisk:        ch.effectiveRisk,
 		NeedsHand:            ch.needsHand,
@@ -1886,6 +2038,219 @@ func (b *SafetyBroker) rejected(proposal domain.ActionProposal, reason string) d
 		Outcome:  domain.OutcomeRejected,
 		Reason:   reason,
 	}
+}
+
+func isDisplayBoundPointerAction(act domain.Action) bool {
+	switch act.Kind {
+	case domain.ActionMove, domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick, domain.ActionDrag:
+		return act.TargetPoint.Valid()
+	case domain.ActionScroll:
+		return !act.CoordinateLess && act.TargetPoint.Valid()
+	default:
+		return false
+	}
+}
+
+func normalizedClickDisplayID(proposal domain.ActionProposal, obs domain.ObservationSnapshot, physicalCoords bool) string {
+	pt := proposal.Action.TargetPoint
+	declared := strings.TrimSpace(proposal.Action.DisplayID)
+	if len(obs.Layout.Tiles) > 0 {
+		// Resolve ownership strictly against the tile containing TargetPoint in the platform's
+		// authoritative coordinate space (physical on Windows, logical on macOS/Linux) so empty
+		// vs explicit DisplayID calls on mixed-DPI displays cannot bypass repeatClickGuard.
+		if declared != "" {
+			for _, tile := range obs.Layout.Tiles {
+				if strings.TrimSpace(tile.DisplayID) == declared && tile.ContainsDesktopPoint(pt, physicalCoords) {
+					return declared
+				}
+			}
+		}
+		for _, tile := range obs.Layout.Tiles {
+			if tile.ContainsDesktopPoint(pt, physicalCoords) {
+				return strings.TrimSpace(tile.DisplayID)
+			}
+		}
+		if declared != "" {
+			return declared
+		}
+		if len(obs.Layout.Tiles) == 1 {
+			return strings.TrimSpace(obs.Layout.Tiles[0].DisplayID)
+		}
+		return ""
+	}
+	return declared
+}
+
+func approvalPromptTargetPoint(act domain.Action, layout domain.CompositionLayout, physicalCoords bool) (float64, float64, bool) {
+	switch act.Kind {
+	case domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick,
+		domain.ActionDrag, domain.ActionScroll, domain.ActionMove:
+		if !act.TargetPoint.Valid() {
+			return 0, 0, false
+		}
+		pt := act.TargetPoint
+		if physicalCoords && len(layout.Tiles) > 0 {
+			declared := strings.TrimSpace(act.DisplayID)
+			var matched *domain.DisplayTransform
+			if declared != "" {
+				for i := range layout.Tiles {
+					if strings.TrimSpace(layout.Tiles[i].DisplayID) == declared && layout.Tiles[i].ContainsDesktopPoint(pt, true) {
+						matched = &layout.Tiles[i]
+						break
+					}
+				}
+			}
+			if matched == nil {
+				for i := range layout.Tiles {
+					if layout.Tiles[i].ContainsDesktopPoint(pt, true) {
+						matched = &layout.Tiles[i]
+						break
+					}
+				}
+			}
+			if matched != nil {
+				if matched.LogicalBounds.Valid() && matched.PhysicalBounds.Valid() {
+					lx := matched.LogicalBounds.X + (pt.X-matched.PhysicalBounds.X)*(matched.LogicalBounds.Width/matched.PhysicalBounds.Width)
+					ly := matched.LogicalBounds.Y + (pt.Y-matched.PhysicalBounds.Y)*(matched.LogicalBounds.Height/matched.PhysicalBounds.Height)
+					lp := domain.Point{X: lx, Y: ly}
+					if lp.Valid() {
+						return lp.X, lp.Y, true
+					}
+				} else if matched.ScaleFactor > 0 && !math.IsNaN(matched.ScaleFactor) && !math.IsInf(matched.ScaleFactor, 0) {
+					lp := domain.Point{X: pt.X / matched.ScaleFactor, Y: pt.Y / matched.ScaleFactor}
+					if lp.Valid() {
+						return lp.X, lp.Y, true
+					}
+				}
+			}
+		}
+		return pt.X, pt.Y, true
+	}
+	return 0, 0, false
+}
+
+func isRepeatClickGuardAction(kind domain.ActionKind) bool {
+	switch kind {
+	case domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick:
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *SafetyBroker) pruneExpiredClicksLocked(now time.Time) {
+	if len(b.recentClicks) == 0 {
+		return
+	}
+	dst := b.recentClicks[:0]
+	for _, rec := range b.recentClicks {
+		if rec.DispatchedAt.IsZero() {
+			continue
+		}
+		if now.Sub(rec.DispatchedAt) > repeatClickHistoryTTL {
+			continue
+		}
+		dst = append(dst, rec)
+	}
+	clear(b.recentClicks[len(dst):])
+	b.recentClicks = dst
+}
+
+// shouldEscalateRepeatClick checks whether a click action (ActionClick, ActionDoubleClick, or
+// ActionRightClick) repeats within 12px of any recent committed/unknown click within TTL in the
+// same (SessionID, Epoch, DisplayID, TargetWindowID) while either the broker-authoritative visual
+// digest changed OR the observation is not strictly newer than the previous dispatch.
+// L3 physically-pointer-approved actions are exempt.
+// Caller must hold dispatchMu (lock order: dispatchMu -> mu).
+func (b *SafetyBroker) shouldEscalateRepeatClick(proposal domain.ActionProposal, obs domain.ObservationSnapshot, l3HumanApproved bool) bool {
+	if !isRepeatClickGuardAction(proposal.Action.Kind) || l3HumanApproved {
+		return false
+	}
+	winID := resolvedTargetWindow(proposal, obs).WindowID
+	displayID := normalizedClickDisplayID(proposal, obs, b.physicalCoords)
+	now := b.nowFn()
+
+	b.mu.Lock()
+	b.pruneExpiredClicksLocked(now)
+	var matched *lastClickRecord
+	for i := len(b.recentClicks) - 1; i >= 0; i-- {
+		rec := &b.recentClicks[i]
+		if rec.SessionID != proposal.SessionID || rec.Epoch != proposal.Epoch {
+			continue
+		}
+		if rec.TargetWindowID != winID || rec.DisplayID != displayID {
+			continue
+		}
+		if rec.Outcome != domain.OutcomeSubmitted && rec.Outcome != domain.OutcomeVerified && rec.Outcome != domain.OutcomeUnknown {
+			continue
+		}
+		if math.Hypot(proposal.Action.TargetPoint.X-rec.X, proposal.Action.TargetPoint.Y-rec.Y) > repeatClickGuardRadiusPx {
+			continue
+		}
+		cp := *rec
+		matched = &cp
+		break
+	}
+	b.mu.Unlock()
+	if matched == nil {
+		return false
+	}
+	if obs.TargetRegionDigest != matched.RegionDigest {
+		return true
+	}
+	if !obs.CapturedAt.After(matched.DispatchedAt) {
+		return true
+	}
+	return false
+}
+
+// recordClickOutcome conservatively updates the bounded recentClicks ring only for submitted,
+// verified, or unknown click/double-click/right-click outcomes. Failed/rejected/cancelled attempts
+// never overwrite prior records. Caller must hold dispatchMu (lock order: dispatchMu -> mu).
+func (b *SafetyBroker) recordClickOutcome(proposal domain.ActionProposal, obs domain.ObservationSnapshot, dispatchedAt time.Time, outcome domain.Outcome) {
+	if !isRepeatClickGuardAction(proposal.Action.Kind) {
+		return
+	}
+	if outcome != domain.OutcomeSubmitted && outcome != domain.OutcomeVerified && outcome != domain.OutcomeUnknown {
+		return
+	}
+	rec := lastClickRecord{
+		SessionID:      proposal.SessionID,
+		Epoch:          proposal.Epoch,
+		DisplayID:      normalizedClickDisplayID(proposal, obs, b.physicalCoords),
+		TargetWindowID: resolvedTargetWindow(proposal, obs).WindowID,
+		X:              proposal.Action.TargetPoint.X,
+		Y:              proposal.Action.TargetPoint.Y,
+		RegionDigest:   obs.TargetRegionDigest,
+		DispatchedAt:   dispatchedAt,
+		Outcome:        outcome,
+	}
+	b.mu.Lock()
+	b.pruneExpiredClicksLocked(b.nowFn())
+	// Replace an existing entry at the exact same scope and coordinate so repeated taps on one
+	// unchanged control do not evict records of other controls.
+	dst := b.recentClicks[:0]
+	for _, existing := range b.recentClicks {
+		if existing.SessionID == rec.SessionID &&
+			existing.Epoch == rec.Epoch &&
+			existing.DisplayID == rec.DisplayID &&
+			existing.TargetWindowID == rec.TargetWindowID &&
+			existing.X == rec.X &&
+			existing.Y == rec.Y {
+			continue
+		}
+		dst = append(dst, existing)
+	}
+	clear(b.recentClicks[len(dst):])
+	b.recentClicks = dst
+	if len(b.recentClicks) >= repeatClickHistoryCap {
+		drop := len(b.recentClicks) - repeatClickHistoryCap + 1
+		copy(b.recentClicks, b.recentClicks[drop:])
+		clear(b.recentClicks[len(b.recentClicks)-drop:])
+		b.recentClicks = b.recentClicks[:len(b.recentClicks)-drop]
+	}
+	b.recentClicks = append(b.recentClicks, rec)
+	b.mu.Unlock()
 }
 
 func isPointerPatchAction(kind domain.ActionKind) bool {

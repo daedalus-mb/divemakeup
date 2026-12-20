@@ -29,6 +29,44 @@ const (
 	PlatformCustomGateway PlatformID = "custom_gateway"
 )
 
+// PlatformModelRole classifies a platform's primary model selector by capability contract
+// so non-realtime HTTP models are never mixed into Realtime WebSocket configuration fields.
+type PlatformModelRole string
+
+const (
+	PlatformModelRoleRealtime      PlatformModelRole = "realtime"
+	PlatformModelRoleVisionPlanner PlatformModelRole = "vision_planner"
+)
+
+// PrefixAdvisoryCode identifies a structured, locale-agnostic advisory for a public API key prefix.
+// UI layers render localized guidance from this code without parsing English strings.
+type PrefixAdvisoryCode string
+
+const (
+	PrefixAdvisoryNone              PrefixAdvisoryCode = ""
+	PrefixAdvisoryBailianCodingPlan PrefixAdvisoryCode = "bailian_coding_plan"
+	PrefixAdvisoryGemini            PrefixAdvisoryCode = "gemini"
+	PrefixAdvisoryOpenRouter        PrefixAdvisoryCode = "openrouter"
+	PrefixAdvisoryOpenAIProj        PrefixAdvisoryCode = "openai_proj"
+	PrefixAdvisoryAnthropic         PrefixAdvisoryCode = "anthropic"
+	PrefixAdvisoryGroq              PrefixAdvisoryCode = "groq"
+	PrefixAdvisorySharedSK          PrefixAdvisoryCode = "shared_sk"
+)
+
+// ActivatedRoleCode identifies a structured, locale-agnostic role activated by a platform patch.
+type ActivatedRoleCode string
+
+const (
+	RoleCodeRealtimeVoiceScreen ActivatedRoleCode = "realtime_voice_screen"
+	RoleCodePrimaryVision       ActivatedRoleCode = "primary_vision"
+	RoleCodeVisionGrounding     ActivatedRoleCode = "vision_grounding"
+	RoleCodeDecision            ActivatedRoleCode = "decision"
+	RoleCodePlanner             ActivatedRoleCode = "planner"
+	RoleCodeSpeechSTTTTS        ActivatedRoleCode = "speech_stt_tts"
+	RoleCodeDoubaoVoiceOnly     ActivatedRoleCode = "doubao_voice_only"
+	RoleCodeDoubaoArkOptional   ActivatedRoleCode = "doubao_ark_optional"
+)
+
 // PlatformSpec is the single-source-of-truth descriptor for an API Key platform,
 // its isolated secret slot(s), verified official hosts, supported roles, and honest caveats.
 type PlatformSpec struct {
@@ -150,7 +188,7 @@ var platformRegistry = []PlatformSpec{
 		DecisionBackend:          DecisionBackendStructured,
 		DecisionBaseURL:          "https://api.siliconflow.cn/v1",
 		VisionModel:              "Qwen/Qwen3-VL-8B-Instruct",
-		VisionModels:             []string{"Qwen/Qwen3-VL-8B-Instruct"},
+		VisionModels:             []string{"Qwen/Qwen3-VL-8B-Instruct", "Qwen/Qwen3-VL-32B-Instruct"},
 		PlannerModel:             "Qwen/Qwen3-VL-8B-Instruct",
 		PlannerProtocol:          CustomProtocolOpenAI,
 		SupportsRealtimeWS:       false,
@@ -183,7 +221,7 @@ var platformRegistry = []PlatformSpec{
 		DecisionBackend:          DecisionBackendStructured,
 		DecisionBaseURL:          "https://openrouter.ai/api/v1",
 		VisionModel:              "openrouter/free",
-		VisionModels:             []string{"openrouter/free"},
+		VisionModels:             []string{"openrouter/free", "google/gemini-3.5-flash", "anthropic/claude-sonnet-5-5", "openai/gpt-6.2-sol"},
 		PlannerModel:             "openrouter/free",
 		PlannerProtocol:          CustomProtocolOpenAI,
 		SupportsRealtimeWS:       false,
@@ -214,6 +252,12 @@ var platformRegistry = []PlatformSpec{
 		PrimaryKey:               SecretKeyModelScopeAPIKey,
 		OfficialHosts:            []string{"api-inference.modelscope.cn"},
 		DefaultBaseURL:           "https://api-inference.modelscope.cn/v1",
+		DecisionModel:            "Qwen/Qwen3-VL-8B-Instruct",
+		DecisionBackend:          DecisionBackendStructured,
+		DecisionBaseURL:          "https://api-inference.modelscope.cn/v1",
+		VisionModel:              "Qwen/Qwen3-VL-8B-Instruct",
+		VisionModels:             []string{"Qwen/Qwen3-VL-8B-Instruct", "Qwen/Qwen3-VL-32B-Instruct"},
+		PlannerModel:             "Qwen/Qwen3-VL-8B-Instruct",
 		PlannerProtocol:          CustomProtocolOpenAI,
 		SupportsRealtimeWS:       false,
 		SupportsSpeechStandalone: false,
@@ -228,6 +272,9 @@ var platformRegistry = []PlatformSpec{
 		KeyOptional:              true,
 		OfficialHosts:            []string{"ai-gateway.vercel.sh"},
 		DefaultBaseURL:           "https://ai-gateway.vercel.sh/v1",
+		VisionModel:              DefaultCustomModel,
+		VisionModels:             []string{"gpt-6.2-sol", "claude-sonnet-5-5", "gpt-4o-mini"},
+		PlannerModel:             DefaultCustomModel,
 		PlannerProtocol:          CustomProtocolOpenAI,
 		SupportsRealtimeWS:       false,
 		SupportsSpeechStandalone: false,
@@ -266,28 +313,130 @@ func LookupPlatform(id PlatformID) (PlatformSpec, bool) {
 	return PlatformSpec{}, false
 }
 
-// HintPlatformForKeyPrefix provides a purely advisory, non-probing soft hint from a public key
-// prefix. It NEVER echoes any portion of rawKey beyond known public prefix tokens.
-func HintPlatformForKeyPrefix(rawKey string) (PlatformID, string) {
+// MultiModelPlatformIDs returns the ordered multi-model aggregator/hub platform IDs
+// shown on the primary Onboarding multi-platform card.
+func MultiModelPlatformIDs() []PlatformID {
+	return []PlatformID{
+		PlatformBailian,
+		PlatformOpenRouter,
+		PlatformSiliconFlow,
+		PlatformModelScope,
+	}
+}
+
+// SingleAPIPlatformIDs returns the ordered single-vendor / custom-gateway platform IDs
+// shown on the secondary Onboarding API key card.
+func SingleAPIPlatformIDs() []PlatformID {
+	return []PlatformID{
+		PlatformGemini,
+		PlatformOpenAI,
+		PlatformDoubao,
+		PlatformDeepSeek,
+		PlatformBigModel,
+		PlatformCustomGateway,
+	}
+}
+
+// PlatformPrimaryModelPresets returns the strict role-typed primary model presets for id.
+// Realtime platforms return ONLY realtime WebSocket-compatible models; HTTP platforms return
+// ONLY vision/planner-compatible models. Always returns a fresh slice.
+func PlatformPrimaryModelPresets(id PlatformID) (PlatformModelRole, []string) {
+	norm := PlatformID(strings.ToLower(strings.TrimSpace(string(id))))
+	switch norm {
+	case PlatformBailian:
+		return PlatformModelRoleRealtime, []string{"qwen3.8-omni-flash-realtime", "qwen3.5-omni-flash-realtime"}
+	case PlatformGemini:
+		return PlatformModelRoleRealtime, []string{"gemini-4-live", "gemini-3.8-live"}
+	case PlatformOpenAI:
+		return PlatformModelRoleRealtime, []string{"gpt-realtime-2.1", "gpt-realtime-2.1-mini"}
+	case PlatformDoubao:
+		return PlatformModelRoleRealtime, []string{"1.3.0.0", "Doubao-Seed-Realtime-1.0"}
+	case PlatformOpenRouter:
+		return PlatformModelRoleVisionPlanner, []string{"openrouter/free", "google/gemini-3.5-flash", "anthropic/claude-sonnet-5-5", "openai/gpt-6.2-sol"}
+	case PlatformSiliconFlow:
+		return PlatformModelRoleVisionPlanner, []string{"Qwen/Qwen3-VL-8B-Instruct", "Qwen/Qwen3-VL-32B-Instruct"}
+	case PlatformDeepSeek:
+		return PlatformModelRoleVisionPlanner, []string{"deepseek-flash", "deepseek-v4-pro"}
+	case PlatformBigModel:
+		return PlatformModelRoleVisionPlanner, []string{"GLM-5V-Turbo", "GLM-4.6V", "GLM-5.4"}
+	case PlatformModelScope:
+		return PlatformModelRoleVisionPlanner, []string{"Qwen/Qwen3-VL-8B-Instruct", "Qwen/Qwen3-VL-32B-Instruct"}
+	case PlatformCustomGateway:
+		return PlatformModelRoleVisionPlanner, []string{"gpt-6.2-sol", "claude-sonnet-5-5", "gpt-4o-mini"}
+	default:
+		return "", nil
+	}
+}
+
+// PlatformPlannerModelPresets returns optional L3 Planner/Vision presets compatible with the
+// platform's primary credential. Doubao Voice returns nil because Volcengine Ark requires a
+// strictly isolated second key. Always returns a fresh slice.
+func PlatformPlannerModelPresets(id PlatformID) []string {
+	norm := PlatformID(strings.ToLower(strings.TrimSpace(string(id))))
+	switch norm {
+	case PlatformBailian:
+		return []string{"qwen3.5-plus", "qwen3-vl", "qwen3.8-flash"}
+	case PlatformGemini:
+		return []string{"gemini-3.5-flash-lite", "gemini-3.5-flash"}
+	case PlatformOpenAI:
+		return []string{"gpt-6.2-sol", "gpt-6-luna"}
+	case PlatformDoubao:
+		return nil
+	default:
+		role, presets := PlatformPrimaryModelPresets(norm)
+		if role == PlatformModelRoleVisionPlanner {
+			return presets
+		}
+		return nil
+	}
+}
+
+// HintPlatformForKeyPrefixCode provides a purely advisory, locale-agnostic hint code from a
+// public key prefix. It NEVER echoes any portion of rawKey beyond known public prefix tokens.
+func HintPlatformForKeyPrefixCode(rawKey string) (PlatformID, PrefixAdvisoryCode) {
 	k := strings.TrimSpace(rawKey)
 	if k == "" {
-		return "", ""
+		return "", PrefixAdvisoryNone
 	}
 	switch {
 	case strings.HasPrefix(k, "sk-sp-"):
-		return PlatformBailian, "Alibaba Cloud Coding Plan key prefix (sk-sp-): note endpoint and model limitations; standard Bailian API keys are required for Realtime/Omni."
+		return PlatformBailian, PrefixAdvisoryBailianCodingPlan
 	case strings.HasPrefix(k, "AIza"):
-		return PlatformGemini, "Google AI Studio (Gemini) API key prefix (AIza)."
+		return PlatformGemini, PrefixAdvisoryGemini
 	case strings.HasPrefix(k, "sk-or-"):
-		return PlatformOpenRouter, "OpenRouter API key prefix (sk-or-)."
+		return PlatformOpenRouter, PrefixAdvisoryOpenRouter
 	case strings.HasPrefix(k, "sk-proj-"):
-		return PlatformOpenAI, "OpenAI project API key prefix (sk-proj-)."
+		return PlatformOpenAI, PrefixAdvisoryOpenAIProj
 	case strings.HasPrefix(k, "sk-ant-"):
-		return "", "Anthropic API key prefix (sk-ant-): configure via Planner or Custom Gateway (anthropic_compat)."
+		return "", PrefixAdvisoryAnthropic
 	case strings.HasPrefix(k, "gsk_"):
-		return "", "Groq API key prefix (gsk_): configure via Custom Gateway or standalone Speech STT."
+		return "", PrefixAdvisoryGroq
 	case strings.HasPrefix(k, "sk-"):
-		return "", "Shared sk- prefix used by multiple providers (OpenAI, Bailian, DeepSeek, etc.); select the target platform explicitly."
+		return "", PrefixAdvisorySharedSK
+	default:
+		return "", PrefixAdvisoryNone
+	}
+}
+
+// HintPlatformForKeyPrefix provides a purely advisory, non-probing soft hint from a public key
+// prefix. It NEVER echoes any portion of rawKey beyond known public prefix tokens.
+func HintPlatformForKeyPrefix(rawKey string) (PlatformID, string) {
+	pid, code := HintPlatformForKeyPrefixCode(rawKey)
+	switch code {
+	case PrefixAdvisoryBailianCodingPlan:
+		return pid, "Alibaba Cloud Coding Plan key prefix (sk-sp-): note endpoint and model limitations; standard Bailian API keys are required for Realtime/Omni."
+	case PrefixAdvisoryGemini:
+		return pid, "Google AI Studio (Gemini) API key prefix (AIza)."
+	case PrefixAdvisoryOpenRouter:
+		return pid, "OpenRouter API key prefix (sk-or-)."
+	case PrefixAdvisoryOpenAIProj:
+		return pid, "OpenAI project API key prefix (sk-proj-)."
+	case PrefixAdvisoryAnthropic:
+		return pid, "Anthropic API key prefix (sk-ant-): configure via Planner or Custom Gateway (anthropic_compat)."
+	case PrefixAdvisoryGroq:
+		return pid, "Groq API key prefix (gsk_): configure via Custom Gateway or standalone Speech STT."
+	case PrefixAdvisorySharedSK:
+		return pid, "Shared sk- prefix used by multiple providers (OpenAI, Bailian, DeepSeek, etc.); select the target platform explicitly."
 	default:
 		return "", ""
 	}
@@ -476,10 +625,39 @@ func detectPublicKeyVendor(trimmed []byte) string {
 // BuildPlatformConfigPatch derives a validated Config updated to activate the requested platform
 // along with an honest list of activated role descriptions (only roles backed by real adapters).
 func BuildPlatformConfigPatch(base Config, platform PlatformID, region string, customBaseURL string, workspaceID string) (Config, []string, error) {
+	return BuildPlatformConfigPatchWithModel(base, platform, region, customBaseURL, workspaceID, "")
+}
+
+// BuildPlatformConfigPatchWithModel derives a validated Config updated to activate the requested
+// platform with an optional role-scoped primary model override and English role descriptions.
+func BuildPlatformConfigPatchWithModel(base Config, platform PlatformID, region string, customBaseURL string, workspaceID string, selectedModel string) (Config, []string, error) {
+	cfg, _, roles, err := buildPlatformConfigPatch(base, platform, region, customBaseURL, workspaceID, selectedModel)
+	if err != nil {
+		return base, nil, err
+	}
+	return cfg, roles, nil
+}
+
+// BuildPlatformConfigPatchDetailed derives a validated Config updated to activate the requested
+// platform with an optional role-scoped primary model override and locale-agnostic ActivatedRoleCode entries.
+func BuildPlatformConfigPatchDetailed(base Config, platform PlatformID, region string, customBaseURL string, workspaceID string, selectedModel string) (Config, []ActivatedRoleCode, error) {
+	cfg, codes, _, err := buildPlatformConfigPatch(base, platform, region, customBaseURL, workspaceID, selectedModel)
+	if err != nil {
+		return base, nil, err
+	}
+	return cfg, codes, nil
+}
+
+func buildPlatformConfigPatch(base Config, platform PlatformID, region string, customBaseURL string, workspaceID string, selectedModel string) (Config, []ActivatedRoleCode, []string, error) {
 	spec, ok := LookupPlatform(platform)
 	if !ok {
-		return base, nil, fmt.Errorf("%w: unknown platform %q", ErrInvalidConfig, platform)
+		return base, nil, nil, fmt.Errorf("%w: unknown platform %q", ErrInvalidConfig, platform)
 	}
+	if err := validateShortIdentifier("selected_model", selectedModel, maxModelNameLen, false); err != nil {
+		return base, nil, nil, err
+	}
+	selected := strings.TrimSpace(selectedModel)
+
 	cfg := base.Clone()
 	cfg.Profile = ProfileCustom
 	cfg.Provider.OpenRouterRealtime = false
@@ -490,8 +668,12 @@ func BuildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 	cfg.Speech.TTSEnabled = false
 	cfg.Speech.TTSProvider = SpeechTTSNone
 	cfg.Planner.Enabled = false
+	cfg.Planner.CLIBridge = ""
+	cfg.Planner.CLIBridgeModel = ""
+	cfg.Planner.CLIBridgeTier2OptIn = false
 	cfg.Fallback.Enabled = false
 
+	var roleCodes []ActivatedRoleCode
 	var roles []string
 	trimWS := strings.TrimSpace(workspaceID)
 	trimRegion := strings.ToLower(strings.TrimSpace(region))
@@ -508,11 +690,15 @@ func BuildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 			qwenRegion = QwenRegionIntl
 			baseURL = spec.DefaultBaseURLIntl
 		default:
-			return base, nil, fmt.Errorf("%w: unsupported bailian region %q (supported: cn, intl)", ErrInvalidConfig, region)
+			return base, nil, nil, fmt.Errorf("%w: unsupported bailian region %q (supported: cn, intl)", ErrInvalidConfig, region)
+		}
+		qwenModel := DefaultQwenModel
+		if selected != "" {
+			qwenModel = selected
 		}
 		cfg.Provider.Active = ProviderQwen
 		cfg.Provider.QwenRegion = qwenRegion
-		cfg.Provider.QwenModel = DefaultQwenModel
+		cfg.Provider.QwenModel = qwenModel
 		cfg.Provider.WorkspaceID = trimWS
 		cfg.Decision.Strategy = DecisionStrategyLocalFirst
 		cfg.Decision.Backend = DecisionBackendStructured
@@ -522,15 +708,24 @@ func BuildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 		cfg.Planner.Protocol = spec.PlannerProtocol
 		cfg.Planner.BaseURL = baseURL
 		cfg.Planner.Model = spec.PlannerModel
+		roleCodes = []ActivatedRoleCode{
+			RoleCodeRealtimeVoiceScreen,
+			RoleCodeDecision,
+			RoleCodePlanner,
+		}
 		roles = []string{
-			fmt.Sprintf("Realtime Tutor (WebSocket): %s (%s)", DefaultQwenModel, qwenRegion),
+			fmt.Sprintf("Realtime Tutor (WebSocket): %s (%s)", qwenModel, qwenRegion),
 			fmt.Sprintf("L1 Fast Decision (Structured HTTP): %s", spec.DecisionModel),
 			fmt.Sprintf("L3 Planner (OpenAI-compat HTTP): %s", spec.PlannerModel),
 		}
 
 	case PlatformGemini:
+		geminiModel := DefaultGeminiModel
+		if selected != "" {
+			geminiModel = selected
+		}
 		cfg.Provider.Active = ProviderGemini
-		cfg.Provider.GeminiModel = DefaultGeminiModel
+		cfg.Provider.GeminiModel = geminiModel
 		cfg.Decision.Strategy = DecisionStrategyLocalFirst
 		cfg.Decision.Backend = spec.DecisionBackend
 		cfg.Decision.GeminiModel = spec.DecisionModel
@@ -538,15 +733,24 @@ func BuildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 		cfg.Planner.Protocol = spec.PlannerProtocol
 		cfg.Planner.BaseURL = spec.DefaultBaseURL
 		cfg.Planner.Model = spec.PlannerModel
+		roleCodes = []ActivatedRoleCode{
+			RoleCodeRealtimeVoiceScreen,
+			RoleCodeDecision,
+			RoleCodePlanner,
+		}
 		roles = []string{
-			fmt.Sprintf("Realtime Tutor (WebSocket): %s", DefaultGeminiModel),
+			fmt.Sprintf("Realtime Tutor (WebSocket): %s", geminiModel),
 			fmt.Sprintf("L1 Fast Decision (Gemini native): %s", spec.DecisionModel),
 			fmt.Sprintf("L3 Planner (OpenAI-compat HTTP): %s", spec.PlannerModel),
 		}
 
 	case PlatformOpenAI:
+		openaiModel := DefaultOpenAIModel
+		if selected != "" {
+			openaiModel = selected
+		}
 		cfg.Provider.Active = ProviderOpenAI
-		cfg.Provider.OpenAIModel = DefaultOpenAIModel
+		cfg.Provider.OpenAIModel = openaiModel
 		cfg.Decision.Strategy = DecisionStrategyLocalFirst
 		cfg.Decision.Backend = spec.DecisionBackend
 		cfg.Decision.OpenAIURL = spec.DecisionBaseURL
@@ -564,8 +768,14 @@ func BuildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 		cfg.Speech.TTSBaseURL = spec.DefaultBaseURL
 		cfg.Speech.TTSModel = spec.TTSModel
 		cfg.Speech.TTSVoice = DefaultTTSVoice
+		roleCodes = []ActivatedRoleCode{
+			RoleCodeRealtimeVoiceScreen,
+			RoleCodeDecision,
+			RoleCodePlanner,
+			RoleCodeSpeechSTTTTS,
+		}
 		roles = []string{
-			fmt.Sprintf("Realtime Tutor (WebSocket): %s", DefaultOpenAIModel),
+			fmt.Sprintf("Realtime Tutor (WebSocket): %s", openaiModel),
 			fmt.Sprintf("L1 Fast Decision (OpenAI /v1/decisions): %s", spec.DecisionModel),
 			fmt.Sprintf("L3 Planner (OpenAI Responses HTTP): %s", spec.PlannerModel),
 			fmt.Sprintf("Standalone STT (OpenAI-compat HTTP): %s", spec.STTModel),
@@ -573,20 +783,34 @@ func BuildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 		}
 
 	case PlatformDoubao:
+		doubaoModel := DefaultDoubaoModel
+		if selected != "" {
+			doubaoModel = selected
+		}
 		cfg.Provider.Active = ProviderDoubao
-		cfg.Provider.DoubaoModel = DefaultDoubaoModel
+		cfg.Provider.DoubaoModel = doubaoModel
 		cfg.Provider.DoubaoVoice = DefaultDoubaoVoice
 		cfg.Decision.Strategy = DecisionStrategyLocalFirst
 		cfg.Decision.Backend = DecisionBackendLocal
+		roleCodes = []ActivatedRoleCode{
+			RoleCodeDoubaoVoiceOnly,
+			RoleCodeDoubaoArkOptional,
+		}
 		roles = []string{
-			fmt.Sprintf("Realtime Tutor (WebSocket): %s (Doubao-Seed-Realtime-1.0)", DefaultDoubaoModel),
+			fmt.Sprintf("Realtime Tutor (WebSocket): %s (Doubao-Seed-Realtime-1.0)", doubaoModel),
 		}
 
 	case PlatformSiliconFlow:
+		visionModel := spec.VisionModel
+		plannerModel := spec.PlannerModel
+		if selected != "" {
+			visionModel = selected
+			plannerModel = selected
+		}
 		cfg.Provider.Active = ProviderCustom
 		cfg.Provider.CustomProtocol = CustomProtocolOpenAI
 		cfg.Provider.CustomBaseURL = spec.DefaultBaseURL
-		cfg.Provider.CustomModel = spec.VisionModel
+		cfg.Provider.CustomModel = visionModel
 		cfg.Decision.Strategy = DecisionStrategyLocalFirst
 		cfg.Decision.Backend = spec.DecisionBackend
 		cfg.Decision.StructuredURL = spec.DecisionBaseURL
@@ -595,23 +819,34 @@ func BuildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 		cfg.Grounding.Mode = GroundingModeVLMOnly
 		cfg.Grounding.Protocol = CustomProtocolOpenAI
 		cfg.Grounding.BaseURL = spec.DefaultBaseURL
-		cfg.Grounding.Model = spec.VisionModel
+		cfg.Grounding.Model = visionModel
 		cfg.Planner.Enabled = true
 		cfg.Planner.Protocol = spec.PlannerProtocol
 		cfg.Planner.BaseURL = spec.DefaultBaseURL
-		cfg.Planner.Model = spec.PlannerModel
+		cfg.Planner.Model = plannerModel
+		roleCodes = []ActivatedRoleCode{
+			RoleCodeVisionGrounding,
+			RoleCodeDecision,
+			RoleCodePlanner,
+		}
 		roles = []string{
-			fmt.Sprintf("Primary Vision/Chat (OpenAI-compat HTTP): %s", spec.VisionModel),
+			fmt.Sprintf("Primary Vision/Chat (OpenAI-compat HTTP): %s", visionModel),
 			fmt.Sprintf("L1 Fast Decision (Structured HTTP): %s", spec.DecisionModel),
-			fmt.Sprintf("L2 Visual Grounding (OpenAI-compat HTTP): %s", spec.VisionModel),
-			fmt.Sprintf("L3 Planner (OpenAI-compat HTTP): %s", spec.PlannerModel),
+			fmt.Sprintf("L2 Visual Grounding (OpenAI-compat HTTP): %s", visionModel),
+			fmt.Sprintf("L3 Planner (OpenAI-compat HTTP): %s", plannerModel),
 		}
 
 	case PlatformDeepSeek:
+		primaryModel := spec.VisionModel
+		plannerModel := spec.PlannerModel
+		if selected != "" {
+			primaryModel = selected
+			plannerModel = selected
+		}
 		cfg.Provider.Active = ProviderCustom
 		cfg.Provider.CustomProtocol = CustomProtocolOpenAI
 		cfg.Provider.CustomBaseURL = spec.DefaultBaseURL
-		cfg.Provider.CustomModel = spec.VisionModel
+		cfg.Provider.CustomModel = primaryModel
 		cfg.Decision.Strategy = DecisionStrategyLocalFirst
 		cfg.Decision.Backend = spec.DecisionBackend
 		cfg.Decision.StructuredURL = spec.DecisionBaseURL
@@ -619,18 +854,28 @@ func BuildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 		cfg.Planner.Enabled = true
 		cfg.Planner.Protocol = spec.PlannerProtocol
 		cfg.Planner.BaseURL = spec.DefaultBaseURL
-		cfg.Planner.Model = spec.PlannerModel
+		cfg.Planner.Model = plannerModel
+		roleCodes = []ActivatedRoleCode{
+			RoleCodeDecision,
+			RoleCodePlanner,
+		}
 		roles = []string{
-			fmt.Sprintf("Primary Vision/Chat (OpenAI-compat HTTP): %s", spec.VisionModel),
+			fmt.Sprintf("Primary Vision/Chat (OpenAI-compat HTTP): %s", primaryModel),
 			fmt.Sprintf("L1 Fast Decision (Structured HTTP): %s", spec.DecisionModel),
-			fmt.Sprintf("L3 Planner (OpenAI-compat HTTP): %s", spec.PlannerModel),
+			fmt.Sprintf("L3 Planner (OpenAI-compat HTTP): %s", plannerModel),
 		}
 
 	case PlatformOpenRouter:
+		primaryModel := spec.VisionModel
+		plannerModel := spec.PlannerModel
+		if selected != "" {
+			primaryModel = selected
+			plannerModel = selected
+		}
 		cfg.Provider.Active = ProviderCustom
 		cfg.Provider.CustomProtocol = CustomProtocolOpenAI
 		cfg.Provider.CustomBaseURL = spec.DefaultBaseURL
-		cfg.Provider.CustomModel = spec.VisionModel
+		cfg.Provider.CustomModel = primaryModel
 		cfg.Decision.Strategy = DecisionStrategyLocalFirst
 		cfg.Decision.Backend = spec.DecisionBackend
 		cfg.Decision.StructuredURL = spec.DecisionBaseURL
@@ -638,18 +883,28 @@ func BuildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 		cfg.Planner.Enabled = true
 		cfg.Planner.Protocol = spec.PlannerProtocol
 		cfg.Planner.BaseURL = spec.DefaultBaseURL
-		cfg.Planner.Model = spec.PlannerModel
+		cfg.Planner.Model = plannerModel
+		roleCodes = []ActivatedRoleCode{
+			RoleCodeDecision,
+			RoleCodePlanner,
+		}
 		roles = []string{
-			fmt.Sprintf("Primary Vision/Chat (OpenAI-compat HTTP): %s", spec.VisionModel),
+			fmt.Sprintf("Primary Vision/Chat (OpenAI-compat HTTP): %s", primaryModel),
 			fmt.Sprintf("L1 Fast Decision (Structured HTTP): %s", spec.DecisionModel),
-			fmt.Sprintf("L3 Planner (OpenAI-compat HTTP): %s", spec.PlannerModel),
+			fmt.Sprintf("L3 Planner (OpenAI-compat HTTP): %s", plannerModel),
 		}
 
 	case PlatformBigModel:
+		primaryModel := spec.VisionModel
+		plannerModel := spec.PlannerModel
+		if selected != "" {
+			primaryModel = selected
+			plannerModel = selected
+		}
 		cfg.Provider.Active = ProviderCustom
 		cfg.Provider.CustomProtocol = CustomProtocolOpenAI
 		cfg.Provider.CustomBaseURL = spec.DefaultBaseURL
-		cfg.Provider.CustomModel = spec.VisionModel
+		cfg.Provider.CustomModel = primaryModel
 		cfg.Decision.Strategy = DecisionStrategyLocalFirst
 		cfg.Decision.Backend = spec.DecisionBackend
 		cfg.Decision.StructuredURL = spec.DecisionBaseURL
@@ -657,20 +912,32 @@ func BuildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 		cfg.Planner.Enabled = true
 		cfg.Planner.Protocol = spec.PlannerProtocol
 		cfg.Planner.BaseURL = spec.DefaultBaseURL
-		cfg.Planner.Model = spec.PlannerModel
+		cfg.Planner.Model = plannerModel
+		roleCodes = []ActivatedRoleCode{
+			RoleCodeDecision,
+			RoleCodePlanner,
+		}
 		roles = []string{
-			fmt.Sprintf("Primary Vision/Chat (OpenAI-compat HTTP): %s", spec.VisionModel),
+			fmt.Sprintf("Primary Vision/Chat (OpenAI-compat HTTP): %s", primaryModel),
 			fmt.Sprintf("L1 Fast Decision (Structured HTTP): %s", spec.DecisionModel),
-			fmt.Sprintf("L3 Planner (OpenAI-compat HTTP): %s", spec.PlannerModel),
+			fmt.Sprintf("L3 Planner (OpenAI-compat HTTP): %s", plannerModel),
 		}
 
 	case PlatformModelScope:
+		primaryModel := spec.VisionModel
+		if selected != "" {
+			primaryModel = selected
+			cfg.Planner.Model = selected
+		}
 		cfg.Provider.Active = ProviderCustom
 		cfg.Provider.CustomProtocol = CustomProtocolOpenAI
 		cfg.Provider.CustomBaseURL = spec.DefaultBaseURL
-		cfg.Provider.CustomModel = "Qwen/Qwen3-VL-8B-Instruct"
+		cfg.Provider.CustomModel = primaryModel
 		cfg.Decision.Strategy = DecisionStrategyLocalFirst
 		cfg.Decision.Backend = DecisionBackendLocal
+		roleCodes = []ActivatedRoleCode{
+			RoleCodePrimaryVision,
+		}
 		roles = []string{
 			fmt.Sprintf("Primary Vision/Chat Endpoint (OpenAI-compat HTTP): %s", spec.DefaultBaseURL),
 		}
@@ -682,25 +949,31 @@ func BuildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 		}
 		cleanURL, err := VerifyCustomHTTPEndpointWithPolicy(targetURL, cfg.Privacy.AllowLANPlaintextHTTP)
 		if err != nil {
-			return base, nil, err
+			return base, nil, nil, err
 		}
 		cfg.Provider.Active = ProviderCustom
 		cfg.Provider.CustomProtocol = CustomProtocolOpenAI
 		cfg.Provider.CustomBaseURL = cleanURL
-		if strings.TrimSpace(cfg.Provider.CustomModel) == "" || isPresetModelFromOtherPlatform(cfg.Provider.CustomModel, PlatformCustomGateway) {
-			cfg.Provider.CustomModel = "gpt-4o-mini"
+		if selected != "" {
+			cfg.Provider.CustomModel = selected
+			cfg.Planner.Model = selected
+		} else if strings.TrimSpace(cfg.Provider.CustomModel) == "" || isPresetModelFromOtherPlatform(cfg.Provider.CustomModel, PlatformCustomGateway) {
+			cfg.Provider.CustomModel = DefaultCustomModel
 		}
 		cfg.Decision.Strategy = DecisionStrategyLocalFirst
 		cfg.Decision.Backend = DecisionBackendLocal
+		roleCodes = []ActivatedRoleCode{
+			RoleCodePrimaryVision,
+		}
 		roles = []string{
 			fmt.Sprintf("Primary Vision/Chat Endpoint (OpenAI-compat HTTP): %s", cleanURL),
 		}
 	}
 
 	if err := cfg.Validate(); err != nil {
-		return base, nil, err
+		return base, nil, nil, err
 	}
-	return cfg, roles, nil
+	return cfg, roleCodes, roles, nil
 }
 
 func isPresetModelFromOtherPlatform(model string, exclude PlatformID) bool {
