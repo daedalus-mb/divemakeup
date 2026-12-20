@@ -77,6 +77,7 @@ func TestDefaultPortalRestoreTokenPath(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", "")
 	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
 	got, err = DefaultPortalRestoreTokenPath()
 	if err != nil {
 		t.Fatalf("DefaultPortalRestoreTokenPath(HOME): %v", err)
