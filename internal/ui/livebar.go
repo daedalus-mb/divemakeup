@@ -638,7 +638,7 @@ func LiveBarWindowOptions(state *LiveBarState) mygo.WindowOptions {
 		DisableFocus:   true,
 		Panel:          true,
 		Vibrancy:       PlatformVibrancyForOS(runtime.GOOS, true),
-		CornerRadius:   int(PlatformBarRadius()),
+		CornerRadius:   PlatformFloatingCornerRadius(runtime.GOOS),
 		Content:        ui.View(func() { RenderLiveBar(state) }),
 	}
 }

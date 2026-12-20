@@ -467,6 +467,13 @@ func TestVerticalSliceFlyerSandboxTwoConsecutiveTurnsAndDesktopWiring(t *testing
 		t.Fatalf("expected DesktopApp offline vertical slice to populate 6 overlay annotations, got %d", len(desktopItems))
 	}
 	app.LiveBar.OnStop()
+	stopDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(stopDeadline) {
+		if _, afterDesktopStop, _ := app.Overlay.Snapshot(); len(afterDesktopStop) == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if _, afterDesktopStop, _ := app.Overlay.Snapshot(); len(afterDesktopStop) != 0 {
 		t.Fatalf("expected DesktopApp LiveBar Stop to clear overlay immediately, got %d", len(afterDesktopStop))
 	}

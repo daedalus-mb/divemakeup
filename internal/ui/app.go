@@ -605,43 +605,54 @@ type DesktopApp struct {
 	skillsDir          string
 
 	// Ordered latest-wins persistence for rapid UI preference switches (Codex P2-2).
-	prefSaveMu                    sync.Mutex
-	langSeq                       atomic.Uint64
-	themeSeq                      atomic.Uint64
-	liveBarAnchorSeq              atomic.Uint64
-	routingPresetSeq              atomic.Uint64
-	voiceEnabledSeq               atomic.Uint64
-	autoListenSeq                 atomic.Uint64
-	earconsSeq                    atomic.Uint64
-	showInSeq                     atomic.Uint64
-	cliDiscoverSeq                atomic.Uint64
-	cliProbeSeq                   atomic.Uint64
-	localProbeSeq                 atomic.Uint64
-	providerSelectionSeq          atomic.Uint64
-	providerCommitMu              sync.Mutex
-	onboardingLocalDLSeq          atomic.Uint64
-	customInstrSeq                atomic.Uint64
-	customInstrTimerMu            sync.Mutex
-	customInstrTimer              *time.Timer
-	platformVerifySeq             atomic.Uint64
-	orbDoneSeq                    atomic.Uint64
-	orbDoneTimerMu                sync.Mutex
-	orbDoneTimer                  *time.Timer
-	liveBarGlide                  WindowGlideController
-	liveBarGlideMu                sync.Mutex
-	liveBarGlideStop              chan struct{}
-	liveBarGlideSeq               atomic.Uint64
-	startSkillWithCB              func(skillName string, onStarted func(err error))
-	lastProgrammaticMoveNs        atomic.Int64
-	lastPerms                     atomic.Value // control.PermissionSnapshot for lock-free Tray/QuickSettings sync
-	lastLang                      atomic.Value // Language snapshot for lock-free Tray/QuickSettings sync
-	turnBusy                      atomic.Bool
-	onProtectionChangeFunc        atomic.Value // func(bool) invoked on main thread when HideWindowsFromScreenShare changes
-	onLiveBarDockChangeFunc       atomic.Value // func(config.LiveBarDock) invoked on main thread when UI.LiveBarDock changes
-	onShowQuickInputWithDraftFunc atomic.Value // func(string) invoked on main thread for opt-in short-utterance confirmation (v0.5.3)
-	onVisualDodgeActionFunc       atomic.Value // func(string, domain.Point, []dsl.AnnotationCommand) invoked on main thread for LiveBar visual anti-occlusion (v0.5.3)
-	onRefreshTrayFunc             atomic.Value // func() invoked when AI/busy/permission/shortcut state changes
-	onSyncQuickSettingsFunc       atomic.Value // func() invoked when config/keys/permissions/skills change
+	prefSaveMu                         sync.Mutex
+	langSeq                            atomic.Uint64
+	themeSeq                           atomic.Uint64
+	liveBarAnchorSeq                   atomic.Uint64
+	routingPresetSeq                   atomic.Uint64
+	voiceEnabledSeq                    atomic.Uint64
+	autoListenSeq                      atomic.Uint64
+	earconsSeq                         atomic.Uint64
+	showInSeq                          atomic.Uint64
+	cliDiscoverSeq                     atomic.Uint64
+	cliProbeSeq                        atomic.Uint64
+	localProbeSeq                      atomic.Uint64
+	providerSelectionSeq               atomic.Uint64
+	providerCommitMu                   sync.Mutex
+	onboardingLocalDLSeq               atomic.Uint64
+	customInstrSeq                     atomic.Uint64
+	customInstrTimerMu                 sync.Mutex
+	customInstrTimer                   *time.Timer
+	platformVerifySeq                  atomic.Uint64
+	orbDoneSeq                         atomic.Uint64
+	orbDoneTimerMu                     sync.Mutex
+	orbDoneTimer                       *time.Timer
+	liveBarGlide                       WindowGlideController
+	liveBarGlideMu                     sync.Mutex
+	liveBarGlideStop                   chan struct{}
+	liveBarGlideSeq                    atomic.Uint64
+	startSkillWithCB                   func(skillName string, onStarted func(err error))
+	lastProgrammaticMoveNs             atomic.Int64
+	lastPerms                          atomic.Value // control.PermissionSnapshot for lock-free Tray/QuickSettings sync
+	lastLang                           atomic.Value // Language snapshot for lock-free Tray/QuickSettings sync
+	turnBusy                           atomic.Bool
+	hideFromScreenShare                atomic.Bool
+	liveSharingActive                  atomic.Bool
+	livePreProbeActive                 atomic.Bool
+	phaseProtEpoch                     atomic.Uint64
+	onProtectionChangeFunc             atomic.Value // func(hide, liveAct bool) scheduled async on main thread
+	onPrepareLiveCaptureProtectionFunc atomic.Value // func(active bool) bool synced before StartLiveSession capture probe
+	onLiveBarDockChangeFunc            atomic.Value // func(config.LiveBarDock) invoked on main thread when UI.LiveBarDock changes
+	onShowQuickInputWithDraftFunc      atomic.Value // func(string) invoked on main thread for opt-in short-utterance confirmation (v0.5.3)
+	onVisualDodgeActionFunc            atomic.Value // func(string, domain.Point, []dsl.AnnotationCommand) invoked on main thread for LiveBar visual anti-occlusion (v0.5.3)
+	onRefreshTrayFunc                  atomic.Value // func() invoked when AI/busy/permission/shortcut state changes
+	onSyncQuickSettingsFunc            atomic.Value // func() invoked when config/keys/permissions/skills change
+
+	sessionActionOnce sync.Once
+	sessionActionMu   sync.Mutex
+	sessionActionCh   chan func()
+	sessionActionDone chan struct{}
+	sessionActionStop bool
 
 	stopOnce  sync.Once
 	unsub     func()
@@ -839,10 +850,36 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 					app.LiveBar.SetIssue(nil)
 				})
 			},
+			OnPrepareLiveCaptureProtection: func(active bool) bool {
+				if fn, ok := app.onPrepareLiveCaptureProtectionFunc.Load().(func(bool) bool); ok && fn != nil {
+					return fn(active)
+				}
+				return true
+			},
 			OnPhaseChanged: func(phase control.SessionPhase, ep uint64) {
 				stopped := phase == control.SessionPhaseStopped || phase == control.SessionPhaseStoppedForSafety
+				shouldUpdateProt := ep == 0
+				if ep > 0 {
+					for {
+						cur := app.phaseProtEpoch.Load()
+						if ep < cur {
+							break
+						}
+						if cur == ep || app.phaseProtEpoch.CompareAndSwap(cur, ep) {
+							shouldUpdateProt = true
+							break
+						}
+					}
+				}
 				if stopped {
 					app.turnBusy.Store(false)
+					if shouldUpdateProt {
+						if app.Core != nil {
+							app.liveSharingActive.Store(app.Core.IsLiveSharingSessionActive())
+						} else {
+							app.liveSharingActive.Store(false)
+						}
+					}
 					app.cancelOrbDoneTimer()
 					app.transcriptMu.Lock()
 					app.transcriptTurnID = ""
@@ -852,10 +889,19 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 				} else if phase == control.SessionPhasePaused {
 					app.turnBusy.Store(false)
 					app.cancelOrbDoneTimer()
+					if shouldUpdateProt && app.Core != nil {
+						app.liveSharingActive.Store(app.Core.IsLiveSharingSessionActive())
+					}
+				} else if phase == control.SessionPhaseActive && shouldUpdateProt && app.Core != nil {
+					actualLive := app.Core.IsLiveSharingSessionActive()
+					app.liveSharingActive.Store(actualLive)
+					if actualLive {
+						app.livePreProbeActive.Store(false)
+					}
 				}
-				if app.Core != nil {
-					if fn, ok := app.onProtectionChangeFunc.Load().(func(bool)); ok && fn != nil {
-						fn(app.Core.Config().Privacy.HideWindowsFromScreenShare)
+				if shouldUpdateProt {
+					if fn, ok := app.onProtectionChangeFunc.Load().(func(bool, bool)); ok && fn != nil {
+						fn(app.hideFromScreenShare.Load(), app.effectiveLiveCaptureActive())
 					}
 				}
 				app.Dispatcher.Post(WindowRoleLiveBar, func() {
@@ -1112,6 +1158,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 
 	// Apply ephemeral CLI overrides in memory ONLY (never overwriting user's config.json; Pi P1-4).
 	initCfg := core.Config()
+	app.hideFromScreenShare.Store(initCfg.Privacy.HideWindowsFromScreenShare)
 	// Honor persisted UI.Language from config.json unless CLI explicitly passed -lang (Audit P1-10).
 	if !opts.LangExplicit && !opts.SmokeExit {
 		savedPref := NormalizeLanguagePref(initCfg.UI.Language)
@@ -1280,14 +1327,15 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 	}()
 
 	lb.OnStartLive = func() {
-		go func() {
+		app.enqueueSessionAction(func() {
 			if err := app.Core.StartLiveSession(context.Background()); err != nil {
 				app.Logger.Warn("start live session failed", "err", err)
 			}
-		}()
+		})
 	}
 	lb.OnAgreeAIConsent = func(providerIDs []string) {
-		go func(ids []string) {
+		ids := append([]string(nil), providerIDs...)
+		app.enqueueSessionAction(func() {
 			if err := app.Core.GrantThirdPartyAIConsents(ids); err != nil {
 				app.Logger.Warn("persist third-party AI consent failed", "err", err)
 				return
@@ -1304,7 +1352,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 			if err := app.Core.StartLiveSession(context.Background()); err != nil {
 				app.Logger.Warn("start live session after AI consent failed", "err", err)
 			}
-		}(append([]string(nil), providerIDs...))
+		})
 	}
 	lb.OnCancelAIConsent = func() {
 		app.Logger.Info("user declined third-party AI data sharing consent; no remote data transmitted")
@@ -1315,10 +1363,12 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 	}
 	lb.OnStop = func() {
 		app.playEarcon(EarconStop)
-		rep := app.Core.StopSession(control.StopSourceLiveBarButton, "user clicked Stop in LiveBar")
-		app.Logger.Info("tutor session stopped", "epoch", rep.NewEpoch, "phase", rep.ResultPhase)
-		app.propagateEmergencyStop("LiveBar Stop button")
-		app.triggerTrayRefresh()
+		app.enqueueSessionAction(func() {
+			rep := app.Core.StopSession(control.StopSourceLiveBarButton, "user clicked Stop in LiveBar")
+			app.Logger.Info("tutor session stopped", "epoch", rep.NewEpoch, "phase", rep.ResultPhase)
+			app.propagateEmergencyStop("LiveBar Stop button")
+			app.triggerTrayRefresh()
+		})
 	}
 	lb.OnTogglePTT = func(listening bool) {
 		if listening {
@@ -1498,8 +1548,9 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 			}
 			app.broadcastTheme(NormalizeThemeMode(cfg.UI.Theme))
 			app.broadcastReduceMotion(cfg.UI.ReduceMotion)
-			if fn, ok := app.onProtectionChangeFunc.Load().(func(bool)); ok && fn != nil {
-				fn(cfg.Privacy.HideWindowsFromScreenShare)
+			app.hideFromScreenShare.Store(cfg.Privacy.HideWindowsFromScreenShare)
+			if fn, ok := app.onProtectionChangeFunc.Load().(func(bool, bool)); ok && fn != nil {
+				fn(cfg.Privacy.HideWindowsFromScreenShare, app.effectiveLiveCaptureActive())
 			}
 			if fn, ok := app.onLiveBarDockChangeFunc.Load().(func(config.LiveBarDock)); ok && fn != nil {
 				fn(cfg.UI.EffectiveLiveBarDock())
@@ -2766,6 +2817,81 @@ func (a *DesktopApp) SubmitActivePrompt(ctx context.Context, text string) (strin
 	return a.SubmitSandboxPrompt(ctx, text)
 }
 
+func (a *DesktopApp) effectiveLiveCaptureActive() bool {
+	return a.liveSharingActive.Load() || a.livePreProbeActive.Load()
+}
+
+func (a *DesktopApp) ensureSessionActionWorker() chan func() {
+	a.sessionActionOnce.Do(func() {
+		a.sessionActionMu.Lock()
+		if a.sessionActionStop {
+			a.sessionActionMu.Unlock()
+			return
+		}
+		ch := make(chan func(), 64)
+		done := make(chan struct{})
+		a.sessionActionCh = ch
+		a.sessionActionDone = done
+		a.sessionActionMu.Unlock()
+		go func() {
+			defer close(done)
+			for fn := range ch {
+				if fn != nil {
+					fn()
+				}
+			}
+		}()
+	})
+	a.sessionActionMu.Lock()
+	ch := a.sessionActionCh
+	stopped := a.sessionActionStop
+	a.sessionActionMu.Unlock()
+	if stopped {
+		return nil
+	}
+	return ch
+}
+
+// enqueueSessionAction runs UI-triggered Start/Stop actions strictly FIFO on a single
+// background worker so rapid Stop -> Start clicks execute in user order without blocking
+// the UI main thread. Emergency stop paths bypass this queue so Esc cuts inputs immediately.
+func (a *DesktopApp) enqueueSessionAction(fn func()) {
+	if fn == nil {
+		return
+	}
+	ch := a.ensureSessionActionWorker()
+	if ch == nil {
+		return
+	}
+	a.sessionActionMu.Lock()
+	defer a.sessionActionMu.Unlock()
+	if a.sessionActionStop || a.sessionActionCh == nil {
+		return
+	}
+	select {
+	case a.sessionActionCh <- fn:
+	default:
+		a.Logger.Warn("dropping UI session action: queue full")
+	}
+}
+
+func (a *DesktopApp) stopSessionActionWorker() {
+	a.sessionActionMu.Lock()
+	if a.sessionActionStop {
+		a.sessionActionMu.Unlock()
+		return
+	}
+	a.sessionActionStop = true
+	ch := a.sessionActionCh
+	done := a.sessionActionDone
+	a.sessionActionCh = nil
+	a.sessionActionMu.Unlock()
+	if ch != nil {
+		close(ch)
+		<-done
+	}
+}
+
 // Close shuts down SessionCore, Dispatcher, read-only IPC clients, and epoch listeners cleanly.
 func (a *DesktopApp) Close() {
 	a.stopOnce.Do(func() {
@@ -2796,6 +2922,7 @@ func (a *DesktopApp) Close() {
 		if a.Core != nil {
 			a.Core.SetExtraExcludePIDs(nil)
 		}
+		a.stopSessionActionWorker()
 		a.Dispatcher.Close()
 		if a.Core != nil {
 			a.Core.Close()
@@ -5222,6 +5349,7 @@ func (a *DesktopApp) Run() error {
 			_ = mygo.App.Dock.SetIcon(rawIcon)
 		}
 		hideFromShare := a.Core.Config().Privacy.HideWindowsFromScreenShare
+		a.hideFromScreenShare.Store(hideFromShare)
 
 		activeWorkAreaForPoint := func(x, y int) domain.Rect {
 			displays := mygo.Screen.Displays()
@@ -5998,7 +6126,7 @@ func (a *DesktopApp) Run() error {
 		}
 		bindOverlayWindow := func(did string, bounds mygo.Rectangle, st *OverlayStore) *mygo.Window {
 			w := mygo.NewWindow(OverlayWindowOptions(did, bounds, st))
-			applyOverlayWindowProtection(w, a.Core.Config().Privacy.HideWindowsFromScreenShare)
+			applyOverlayWindowProtection(w, a.hideFromScreenShare.Load())
 			w.SetVisibleOnAllWorkspaces(true)
 			w.SetIgnoreMouseEvents(true)
 			overlayWins[did] = w
@@ -6006,80 +6134,109 @@ func (a *DesktopApp) Run() error {
 			var shown atomic.Bool
 			shown.Store(st.ShouldShow())
 			var syncQueued atomic.Bool
-			unsub := st.Subscribe(func() {
+			var scheduleSync func()
+			scheduleSync = func() {
 				if quitting.Load() {
-					return
-				}
-				want := st.ShouldShow()
-				if want == shown.Load() {
 					return
 				}
 				if !syncQueued.CompareAndSwap(false, true) {
 					return
 				}
-				mygo.RunOnMain(func() {
-					syncQueued.Store(false)
-					if quitting.Load() || overlayWins[did] != w {
-						return
-					}
-					curWant := st.ShouldShow()
-					if curWant == shown.Load() {
-						return
-					}
-					if curWant {
-						applyOverlayWindowProtection(w, a.Core.Config().Privacy.HideWindowsFromScreenShare)
-						w.SetVisibleOnAllWorkspaces(true)
-						w.SetIgnoreMouseEvents(true)
-						w.Show()
-						shown.Store(true)
-					} else {
-						w.Hide()
-						shown.Store(false)
-					}
-				})
-			})
+				go func() {
+					mygo.RunOnMain(func() {
+						if quitting.Load() || overlayWins[did] != w {
+							syncQueued.Store(false)
+							return
+						}
+						curWant := st.ShouldShow()
+						if curWant != shown.Load() {
+							if curWant {
+								applyOverlayWindowProtection(w, a.hideFromScreenShare.Load())
+								w.SetVisibleOnAllWorkspaces(true)
+								w.SetIgnoreMouseEvents(true)
+								w.Show()
+								shown.Store(true)
+							} else {
+								w.Hide()
+								shown.Store(false)
+							}
+						}
+						syncQueued.Store(false)
+						if !quitting.Load() && overlayWins[did] == w && st.ShouldShow() != shown.Load() {
+							scheduleSync()
+						}
+					})
+				}()
+			}
+			unsub := st.Subscribe(scheduleSync)
 			overlayUnsubs = append(overlayUnsubs, unsub)
 			return w
 		}
 
 		// Broadcast Privacy.HideWindowsFromScreenShare / live-sharing protection changes live,
 		// deduplicated on (hide, liveAct) and skipped once quitting starts (ZCode P2-1 / Pi S2 P2-9).
+		// Read lock-free atomics inside RunOnMain so the UI thread never acquires SessionCore.opMu.
 		var protMu sync.Mutex
 		lastProtInit := false
 		lastProtHide := hideFromShare
 		lastProtLive := false
-		a.onProtectionChangeFunc.Store(func(hide bool) {
+		applyProtectionOnMain := func(hide, liveAct bool) {
 			if quitting.Load() {
 				return
 			}
-			liveAct := a.Core.IsLiveSharingActive()
+			for _, nw := range []*mygo.Window{liveWin, inputWin, settingsWin, onbWin, replayWin, sandboxWin} {
+				applyNormalWindowProtection(nw, hide, liveAct)
+			}
+			for _, ow := range overlayWins {
+				applyOverlayWindowProtection(ow, hide)
+			}
+		}
+		updateProtectionState := func(hide, liveAct bool) bool {
 			protMu.Lock()
 			if lastProtInit && lastProtHide == hide && lastProtLive == liveAct {
 				protMu.Unlock()
-				return
+				return false
 			}
 			lastProtInit = true
 			lastProtHide = hide
 			lastProtLive = liveAct
 			protMu.Unlock()
-			done := make(chan struct{})
+			return true
+		}
+		a.onProtectionChangeFunc.Store(func(hide, liveAct bool) {
+			if quitting.Load() {
+				return
+			}
+			if !updateProtectionState(hide, liveAct) {
+				return
+			}
 			go func() {
 				mygo.RunOnMain(func() {
-					defer close(done)
-					if quitting.Load() {
-						return
-					}
-					for _, nw := range []*mygo.Window{liveWin, inputWin, settingsWin, onbWin, replayWin, sandboxWin} {
-						applyNormalWindowProtection(nw, hide, liveAct)
-					}
-					for _, ow := range overlayWins {
-						applyOverlayWindowProtection(ow, hide)
-					}
+					applyProtectionOnMain(a.hideFromScreenShare.Load(), a.effectiveLiveCaptureActive())
+				})
+			}()
+		})
+		a.onPrepareLiveCaptureProtectionFunc.Store(func(active bool) bool {
+			if quitting.Load() {
+				return false
+			}
+			a.livePreProbeActive.Store(active)
+			hide := a.hideFromScreenShare.Load()
+			updateProtectionState(hide, a.effectiveLiveCaptureActive())
+			done := make(chan struct{})
+			var once sync.Once
+			go func() {
+				mygo.RunOnMain(func() {
+					defer once.Do(func() { close(done) })
+					applyProtectionOnMain(a.hideFromScreenShare.Load(), a.effectiveLiveCaptureActive())
 				})
 			}()
 			select {
 			case <-done:
-			case <-time.After(1 * time.Second):
+				return !quitting.Load()
+			case <-time.After(2 * time.Second):
+				a.Logger.Warn("timed out applying window capture protection before live capture", "active", active)
+				return false
 			}
 		})
 
@@ -6504,10 +6661,12 @@ func (a *DesktopApp) Run() error {
 			case control.ActionTryOfflineSandbox:
 				go func() { _ = a.StartSandbox(context.Background(), tutor.SandboxFlyerAnnotateID) }()
 			case control.ActionRetrySession, control.ActionResumeWhenSafe:
-				go func() { _ = a.Core.StartLiveSession(context.Background()) }()
+				a.enqueueSessionAction(func() { _ = a.Core.StartLiveSession(context.Background()) })
 			case control.ActionEndSession:
-				a.Core.StopSession(control.StopSourceLiveBarButton, "user clicked issue End Session")
-				a.propagateEmergencyStop("Issue Banner End Session")
+				a.enqueueSessionAction(func() {
+					a.Core.StopSession(control.StopSourceLiveBarButton, "user clicked issue End Session")
+					a.propagateEmergencyStop("Issue Banner End Session")
+				})
 			case control.ActionContinueTextOnly, control.ActionDismiss:
 				a.LiveBar.SetIssue(nil)
 			}
@@ -6530,16 +6689,18 @@ func (a *DesktopApp) Run() error {
 				}
 				hideLiveBar()
 			},
-			OnStartLive: func() { go func() { _ = a.Core.StartLiveSession(context.Background()) }() },
+			OnStartLive: func() { a.enqueueSessionAction(func() { _ = a.Core.StartLiveSession(context.Background()) }) },
 			OnTogglePTT: runTogglePTT,
 			OnInterrupt: func() { a.Core.InterruptReply(control.StopSourceTrayInterrupt, "tray interrupt") },
 			OnStopSession: func() {
 				a.playEarcon(EarconStop)
-				a.Core.StopSession(control.StopSourceTrayQuit, "tray end session")
-				a.propagateEmergencyStop("Tray Stop Session")
-				if refreshTray != nil {
-					refreshTray()
-				}
+				a.enqueueSessionAction(func() {
+					a.Core.StopSession(control.StopSourceTrayQuit, "tray end session")
+					a.propagateEmergencyStop("Tray Stop Session")
+					if refreshTray != nil {
+						refreshTray()
+					}
+				})
 			},
 			OnOpenSettings:   openSettings,
 			OnOpenOnboarding: openOnboarding,
@@ -6992,9 +7153,11 @@ func (a *DesktopApp) Run() error {
 		}
 		a.QuickInput.OnStop = func() {
 			a.playEarcon(EarconStop)
-			a.Core.StopSession(control.StopSourceLiveBarButton, "user clicked Stop in IslandSheet")
-			a.propagateEmergencyStop("IslandSheet Stop button")
-			a.triggerTrayRefresh()
+			a.enqueueSessionAction(func() {
+				a.Core.StopSession(control.StopSourceLiveBarButton, "user clicked Stop in IslandSheet")
+				a.propagateEmergencyStop("IslandSheet Stop button")
+				a.triggerTrayRefresh()
+			})
 		}
 		a.QuickInput.OnToggleMic = a.handleQuickInputToggleMic
 		a.QuickInput.OnLocalCommand = func(cmd LocalCommandAction) bool {
@@ -7038,7 +7201,7 @@ func (a *DesktopApp) Run() error {
 				a.Core.InterruptReply(control.StopSourceLiveBarButton, "local command pause")
 				return true
 			case LocalCmdResume:
-				go func() {
+				a.enqueueSessionAction(func() {
 					resumed, err := a.Core.ResumePausedSession()
 					if err != nil {
 						a.Logger.Warn("resume paused session failed", "err", err)
@@ -7058,7 +7221,7 @@ func (a *DesktopApp) Run() error {
 					if err := a.Core.StartLiveSession(context.Background()); err != nil {
 						a.Logger.Warn("start live session from resume failed", "err", err)
 					}
-				}()
+				})
 				return true
 			case LocalCmdMute:
 				a.handleLocalMute()
@@ -7120,9 +7283,11 @@ func (a *DesktopApp) Run() error {
 				return true
 			case LocalCmdStop:
 				a.playEarcon(EarconStop)
-				a.Core.StopSession(control.StopSourceLiveBarButton, "local command stop")
-				a.propagateEmergencyStop("LocalCommand Stop")
-				a.triggerTrayRefresh()
+				a.enqueueSessionAction(func() {
+					a.Core.StopSession(control.StopSourceLiveBarButton, "local command stop")
+					a.propagateEmergencyStop("LocalCommand Stop")
+					a.triggerTrayRefresh()
+				})
 				return true
 			default:
 				return false
@@ -7780,9 +7945,11 @@ func (a *DesktopApp) Run() error {
 		)
 		runEmergencyStop := func() {
 			a.playEarcon(EarconStop)
-			a.Core.StopSession(control.StopSourceGlobalHotkey, "global emergency stop shortcut")
-			a.propagateEmergencyStop("Global Emergency Stop Shortcut")
-			a.triggerTrayRefresh()
+			go func() {
+				a.Core.StopSession(control.StopSourceGlobalHotkey, "global emergency stop shortcut")
+				a.propagateEmergencyStop("Global Emergency Stop Shortcut")
+				a.triggerTrayRefresh()
+			}()
 		}
 		// Pause OS global shortcuts while ui.ShortcutRecorder is actively capturing keys (Pi Shard 3 P1-2).
 		if a.Settings != nil && a.Settings.V041 != nil {

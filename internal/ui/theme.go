@@ -86,8 +86,10 @@ func PlatformButtonRadius() float32 { return ActiveRadiusSpec().Button }
 func PlatformWindowRadius() float32 { return ActiveRadiusSpec().Window }
 
 // PlatformVibrancyForOS returns the honest native MyGo Vibrancy backdrop supported on goos.
-// On Linux (where MyGo provides no OS compositor vibrancy backdrop), it returns mygo.VibrancyNone
-// so callers fall back transparently to Glacier Ceramic surfaces / plugins/glass shaders.
+// On Windows, frameless transparent popover/capsule windows use VibrancyNone because MyGo's
+// VibrancyAcrylic path disables plainTransparentFrame() and causes flat gray DWM slabs and
+// ghosting on DisableFocus windows. On Linux (no OS compositor vibrancy backdrop), it returns
+// mygo.VibrancyNone so callers fall back cleanly to Glacier Ceramic surfaces / plugins/glass shaders.
 func PlatformVibrancyForOS(goos string, popover bool) mygo.Vibrancy {
 	switch goos {
 	case "darwin":
@@ -97,12 +99,22 @@ func PlatformVibrancyForOS(goos string, popover bool) mygo.Vibrancy {
 		return mygo.VibrancyGlass
 	case "windows":
 		if popover {
-			return mygo.VibrancyAcrylic
+			return mygo.VibrancyNone
 		}
 		return mygo.VibrancyMica
 	default:
 		return mygo.VibrancyNone
 	}
+}
+
+// PlatformFloatingCornerRadius returns the native window corner radius for frameless
+// transparent floating capsule/sheet windows. Windows and Linux return 0 so Windows stays
+// on the pure-alpha WS_POPUP path instead of WS_CAPTION + DWMWCP_ROUND.
+func PlatformFloatingCornerRadius(goos string) int {
+	if goos == "darwin" {
+		return int(RadiusSpecForOS(goos).Bar)
+	}
+	return 0
 }
 
 // ThemeMode selects the Glacier Ceramic surface polarity.

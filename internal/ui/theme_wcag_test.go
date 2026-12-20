@@ -305,8 +305,17 @@ func TestDesignTokensWCAGContrastAndMinFontSize(t *testing.T) {
 	if got := PlatformVibrancyForOS("windows", false); got != mygo.VibrancyMica {
 		t.Errorf("windows non-popover vibrancy=%q, want %q", got, mygo.VibrancyMica)
 	}
-	if got := PlatformVibrancyForOS("windows", true); got != mygo.VibrancyAcrylic {
-		t.Errorf("windows popover vibrancy=%q, want %q", got, mygo.VibrancyAcrylic)
+	if got := PlatformVibrancyForOS("windows", true); got != mygo.VibrancyNone {
+		t.Errorf("windows popover vibrancy=%q, want %q", got, mygo.VibrancyNone)
+	}
+	if got := PlatformFloatingCornerRadius("darwin"); got != int(RadiusSpecForOS("darwin").Bar) {
+		t.Errorf("darwin floating corner radius=%d, want %d", got, int(RadiusSpecForOS("darwin").Bar))
+	}
+	if got := PlatformFloatingCornerRadius("windows"); got != 0 {
+		t.Errorf("windows floating corner radius=%d, want 0", got)
+	}
+	if got := PlatformFloatingCornerRadius("linux"); got != 0 {
+		t.Errorf("linux floating corner radius=%d, want 0", got)
 	}
 	if got := PlatformVibrancyForOS("linux", false); got != mygo.VibrancyNone {
 		t.Errorf("linux non-popover vibrancy=%q, want %q", got, mygo.VibrancyNone)

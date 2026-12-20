@@ -170,7 +170,7 @@ var v050Dict = map[string]locale8{
 	},
 	"strategy_hybrid_title": {
 		zh: "混合智能", tw: "混合智慧", en: "Hybrid Smart", ja: "ハイブリッド",
-		de: "Hybrid-Smart", ko: "하이브리드", es: "Híbrido", fr: "Hybride",
+		de: "Hybrid", ko: "하이브리드", es: "Híbrido", fr: "Hybride",
 	},
 	"strategy_hybrid_tag": {
 		zh: "L0+L1 双校", tw: "L0+L1 雙校", en: "L0+L1 Dual", ja: "L0+L1 高精度",

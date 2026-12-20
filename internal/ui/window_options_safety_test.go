@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -49,6 +50,22 @@ func TestWindowOptionsPlatformSafety(t *testing.T) {
 				t.Errorf("%s: standard titled window must use CornerRadius=0, got %d", tc.name, tc.opts.CornerRadius)
 			}
 		}
+		if tc.opts.Frameless && tc.opts.Transparent && runtime.GOOS == "windows" {
+			if tc.opts.Vibrancy != mygo.VibrancyNone {
+				t.Errorf("%s: windows frameless transparent window must use VibrancyNone, got %v", tc.name, tc.opts.Vibrancy)
+			}
+			if tc.opts.CornerRadius != 0 {
+				t.Errorf("%s: windows frameless transparent window must use CornerRadius=0, got %d", tc.name, tc.opts.CornerRadius)
+			}
+		}
+	}
+
+	// Permanent cross-OS guarantee against Windows 11 DWM gray Acrylic slab & ghosting.
+	if got := PlatformVibrancyForOS("windows", true); got != mygo.VibrancyNone {
+		t.Errorf("PlatformVibrancyForOS(windows, true) = %q, want %q", got, mygo.VibrancyNone)
+	}
+	if got := PlatformFloatingCornerRadius("windows"); got != 0 {
+		t.Errorf("PlatformFloatingCornerRadius(windows) = %d, want 0", got)
 	}
 
 	// AST scan guards all existing and future mygo.WindowOptions{...} literals.
@@ -142,6 +159,42 @@ func f() mygo.WindowOptions {
 }`,
 			wantCount: 0,
 		},
+		{
+			name: "bad_frameless_transparent_acrylic",
+			src: `package p
+import "github.com/egoist/mygo"
+func f() mygo.WindowOptions {
+	return mygo.WindowOptions{Frameless: true, Transparent: true, Vibrancy: mygo.VibrancyAcrylic}
+}`,
+			wantCount: 1,
+		},
+		{
+			name: "bad_frameless_transparent_bar_radius",
+			src: `package p
+import "github.com/egoist/mygo"
+func f() mygo.WindowOptions {
+	return mygo.WindowOptions{Frameless: true, Transparent: true, Vibrancy: PlatformVibrancyForOS(runtime.GOOS, true), CornerRadius: int(PlatformBarRadius())}
+}`,
+			wantCount: 1,
+		},
+		{
+			name: "bad_frameless_transparent_literal_radius",
+			src: `package p
+import "github.com/egoist/mygo"
+func f() mygo.WindowOptions {
+	return mygo.WindowOptions{Frameless: true, Transparent: true, CornerRadius: 12}
+}`,
+			wantCount: 1,
+		},
+		{
+			name: "ok_frameless_transparent_platform_helpers",
+			src: `package p
+import "github.com/egoist/mygo"
+func f() mygo.WindowOptions {
+	return mygo.WindowOptions{Frameless: true, Transparent: true, Vibrancy: PlatformVibrancyForOS(runtime.GOOS, true), CornerRadius: PlatformFloatingCornerRadius(runtime.GOOS)}
+}`,
+			wantCount: 0,
+		},
 	}
 
 	for _, tc := range cases {
@@ -231,6 +284,33 @@ func isZeroIntExpr(expr ast.Expr) bool {
 	return err == nil && v == 0
 }
 
+func isAllowedFloatingVibrancyExpr(expr ast.Expr, aliases map[string]bool) bool {
+	if isSelectorFromAliases(expr, aliases, "VibrancyNone") {
+		return true
+	}
+	ce, ok := expr.(*ast.CallExpr)
+	if !ok || len(ce.Args) != 2 {
+		return false
+	}
+	id, ok := ce.Fun.(*ast.Ident)
+	if !ok || id.Name != "PlatformVibrancyForOS" {
+		return false
+	}
+	return isBoolTrueExpr(ce.Args[1])
+}
+
+func isAllowedFloatingRadiusExpr(expr ast.Expr) bool {
+	if isZeroIntExpr(expr) {
+		return true
+	}
+	ce, ok := expr.(*ast.CallExpr)
+	if !ok || len(ce.Args) != 1 {
+		return false
+	}
+	id, ok := ce.Fun.(*ast.Ident)
+	return ok && id.Name == "PlatformFloatingCornerRadius"
+}
+
 func checkWindowOptionsLiteralsInFile(fset *token.FileSet, file *ast.File) []string {
 	aliases := mygoImportAliases(file)
 	if len(aliases) == 0 {
@@ -243,9 +323,12 @@ func checkWindowOptionsLiteralsInFile(fset *token.FileSet, file *ast.File) []str
 			return true
 		}
 		frameless := false
+		transparent := false
 		hiddenTitleBar := false
 		var badVibrancy ast.Expr
+		var badFloatingVibrancy ast.Expr
 		var badRadius ast.Expr
+		var badFloatingRadius ast.Expr
 
 		for _, elt := range comp.Elts {
 			kv, ok := elt.(*ast.KeyValueExpr)
@@ -259,26 +342,41 @@ func checkWindowOptionsLiteralsInFile(fset *token.FileSet, file *ast.File) []str
 			switch key.Name {
 			case "Frameless":
 				frameless = isBoolTrueExpr(kv.Value)
+			case "Transparent":
+				transparent = isBoolTrueExpr(kv.Value)
 			case "TitleBarStyle":
 				hiddenTitleBar = isSelectorFromAliases(kv.Value, aliases, "TitleBarHidden", "TitleBarHiddenInset")
 			case "Vibrancy":
 				if !isSelectorFromAliases(kv.Value, aliases, "VibrancyNone") {
 					badVibrancy = kv.Value
 				}
+				if !isAllowedFloatingVibrancyExpr(kv.Value, aliases) {
+					badFloatingVibrancy = kv.Value
+				}
 			case "CornerRadius":
 				if !isZeroIntExpr(kv.Value) {
 					badRadius = kv.Value
 				}
+				if !isAllowedFloatingRadiusExpr(kv.Value) {
+					badFloatingRadius = kv.Value
+				}
 			}
 		}
 
+		pos := fset.Position(comp.Pos())
 		if !frameless && !hiddenTitleBar {
-			pos := fset.Position(comp.Pos())
 			if badVibrancy != nil {
 				violations = append(violations, fmt.Sprintf("%s: standard titled WindowOptions must not set non-none Vibrancy", pos))
 			}
 			if badRadius != nil {
 				violations = append(violations, fmt.Sprintf("%s: standard titled WindowOptions must not set non-zero CornerRadius", pos))
+			}
+		} else if frameless && transparent {
+			if badFloatingVibrancy != nil {
+				violations = append(violations, fmt.Sprintf("%s: frameless transparent WindowOptions must use VibrancyNone or PlatformVibrancyForOS(..., true)", pos))
+			}
+			if badFloatingRadius != nil {
+				violations = append(violations, fmt.Sprintf("%s: frameless transparent WindowOptions must use 0 or PlatformFloatingCornerRadius(...)", pos))
 			}
 		}
 		return true

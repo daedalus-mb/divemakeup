@@ -126,16 +126,17 @@ type ProviderBuilder func(policy config.SessionPolicy, secrets config.SecretRead
 
 // SessionCoreCallbacks bridges pure-Go SessionCore state transitions onto UI dispatchers or tests.
 type SessionCoreCallbacks struct {
-	OnIssue             func(iss control.Issue)
-	OnIssueCleared      func()
-	OnPhaseChanged      func(phase control.SessionPhase, epoch uint64)
-	OnPTTChanged        func(active bool, source PTTSource)
-	OnTranscriptDelta   func(epoch uint64, turnID, text string)
-	OnTranscriptDone    func(epoch uint64, turnID, text string)
-	OnShortUtterance    func(transcript string)
-	OnEmptyUtterance    func()
-	OnSandboxVerified   func(res tutor.SandboxResult)
-	OnAIConsentRequired func(missing []ThirdPartyAIProviderInfo)
+	OnIssue                        func(iss control.Issue)
+	OnIssueCleared                 func()
+	OnPhaseChanged                 func(phase control.SessionPhase, epoch uint64)
+	OnPTTChanged                   func(active bool, source PTTSource)
+	OnTranscriptDelta              func(epoch uint64, turnID, text string)
+	OnTranscriptDone               func(epoch uint64, turnID, text string)
+	OnShortUtterance               func(transcript string)
+	OnEmptyUtterance               func()
+	OnSandboxVerified              func(res tutor.SandboxResult)
+	OnAIConsentRequired            func(missing []ThirdPartyAIProviderInfo)
+	OnPrepareLiveCaptureProtection func(active bool) bool
 }
 
 // SessionCoreOptions configures the pure-Go, zero-MyGo M1 Tutor session orchestrator.
@@ -194,8 +195,12 @@ type SessionCore struct {
 
 	// opMu + transitioning serialize ALL session lifecycle mutations (Start/Reauth/SaveConfig/SaveAPIKey)
 	// so concurrent starts or saves can NEVER leak dual providers or start with stale authorization (Pi P1-2).
-	opMu            sync.Mutex
-	transitioning   bool
+	opMu          sync.Mutex
+	transitioning bool
+	// overlaySyncMu serializes OverlayManager.SetSharingActive* calls strictly outside opMu.
+	// Invariant: NEVER hold opMu and overlaySyncMu simultaneously, and NEVER acquire overlaySyncMu inside mygo.RunOnMain.
+	overlaySyncMu   sync.Mutex
+	sharingStateGen atomic.Uint64
 	cfg             config.Config
 	decisionRouter  *decision.Router
 	onboarding      *control.OnboardingMachine
@@ -1091,6 +1096,7 @@ func (c *SessionCore) commitPlatformBundleInternal(
 	c.rebuildDecisionRouterLocked()
 	var oldEngine *tutor.TutorEngine
 	var staleSandboxEngine *tutor.TutorEngine
+	var stopGen uint64
 	var reauthTriggered bool
 	var diffs []string
 	if c.activePolicy != nil && c.activeSandboxID == "" {
@@ -1118,6 +1124,7 @@ func (c *SessionCore) commitPlatformBundleInternal(
 			c.activeEngine = nil
 			c.activePolicy = nil
 			c.prevTargetRect = domain.Rect{}
+			stopGen = c.sharingStateGen.Add(1)
 		}
 	} else if c.activePolicy != nil && c.activeSandboxID != "" && clean.Provider.Active != config.ProviderMock {
 		staleSandboxEngine = c.activeEngine
@@ -1125,6 +1132,7 @@ func (c *SessionCore) commitPlatformBundleInternal(
 		c.activePolicy = nil
 		c.activeSandboxID = ""
 		c.prevTargetRect = domain.Rect{}
+		stopGen = c.sharingStateGen.Add(1)
 	}
 	gate := c.echoGate
 	c.opMu.Unlock()
@@ -1135,7 +1143,7 @@ func (c *SessionCore) commitPlatformBundleInternal(
 		gate.SetRoute(toMediaRoute(clean.Audio.OutputRoute), c.epochs.Current())
 	}
 	if staleSandboxEngine != nil {
-		c.overlays.SetSharingActive(false)
+		c.applySharingOverlayIfLatest(stopGen, false, nil)
 		rep := staleSandboxEngine.StopSession(control.StopSourceSettingsChange, "sandbox retired after platform bundle update")
 		c.overlays.ClearAll(rep.NewEpoch)
 		c.overlays.NotifySessionStopped()
@@ -1143,6 +1151,7 @@ func (c *SessionCore) commitPlatformBundleInternal(
 		c.notifyPhase(control.SessionPhaseStopped, rep.NewEpoch)
 	}
 	if reauthTriggered {
+		c.applySharingOverlayIfLatest(stopGen, false, nil)
 		c.teardownEngineForReauth(oldEngine, "platform bundle updated: "+strings.Join(diffs, ","))
 		if clean.Share.DefaultShareMode == domain.ShareDisabled {
 			c.emitIssue(control.NewIssue(control.IssueNoAuthorizedDisplay))
@@ -1222,6 +1231,27 @@ func (c *SessionCore) IsLiveSharingActive() bool {
 		return true
 	}
 	return c.activePolicy != nil && c.activeSandboxID == "" && c.activePolicy.ScreenSharingAllowed()
+}
+
+// IsLiveSharingSessionActive reports whether an actual live screen-sharing session
+// (excluding offline sandboxes, ShareDisabled sessions, and unrelated transitions) is active.
+func (c *SessionCore) IsLiveSharingSessionActive() bool {
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+	return c.activeEngine != nil && c.activePolicy != nil && c.activeSandboxID == "" && c.activePolicy.ScreenSharingAllowed()
+}
+
+func (c *SessionCore) applySharingOverlayIfLatest(gen uint64, active bool, authorizedIDs []string) {
+	c.overlaySyncMu.Lock()
+	defer c.overlaySyncMu.Unlock()
+	if c.sharingStateGen.Load() != gen {
+		return
+	}
+	if active {
+		c.overlays.SetSharingActiveDisplays(true, authorizedIDs)
+	} else {
+		c.overlays.SetSharingActive(false)
+	}
 }
 
 // HandleMicHardwareError aborts any active PTT lease and surfaces a structured audio hardware issue (Audit P1-4).
@@ -1935,6 +1965,7 @@ func (c *SessionCore) commitConfigWhileTransitioning(clean config.Config) (reaut
 
 	var oldEngine *tutor.TutorEngine
 	var staleSandboxEngine *tutor.TutorEngine
+	var stopGen uint64
 	if c.activePolicy != nil && c.activeSandboxID == "" {
 		pinned := ""
 		if len(clean.Share.AuthorizedDisplayIDs) == 1 {
@@ -1959,6 +1990,7 @@ func (c *SessionCore) commitConfigWhileTransitioning(clean config.Config) (reaut
 			oldEngine = c.activeEngine
 			c.activeEngine = nil
 			c.activePolicy = nil
+			stopGen = c.sharingStateGen.Add(1)
 		}
 	} else if c.activePolicy != nil && c.activeSandboxID != "" && clean.Provider.Active != config.ProviderMock {
 		// Audit P0-5: When user switches from default offline mock sandbox to a real BYOK cloud provider,
@@ -1968,6 +2000,7 @@ func (c *SessionCore) commitConfigWhileTransitioning(clean config.Config) (reaut
 		c.activeEngine = nil
 		c.activePolicy = nil
 		c.activeSandboxID = ""
+		stopGen = c.sharingStateGen.Add(1)
 	}
 	gate := c.echoGate
 	c.opMu.Unlock()
@@ -1979,7 +2012,7 @@ func (c *SessionCore) commitConfigWhileTransitioning(clean config.Config) (reaut
 	}
 
 	if staleSandboxEngine != nil {
-		c.overlays.SetSharingActive(false)
+		c.applySharingOverlayIfLatest(stopGen, false, nil)
 		rep := staleSandboxEngine.StopSession(control.StopSourceSettingsChange, "sandbox retired after config update")
 		c.overlays.ClearAll(rep.NewEpoch)
 		c.overlays.NotifySessionStopped()
@@ -1988,6 +2021,7 @@ func (c *SessionCore) commitConfigWhileTransitioning(clean config.Config) (reaut
 	}
 
 	if reauthTriggered {
+		c.applySharingOverlayIfLatest(stopGen, false, nil)
 		c.teardownEngineForReauth(oldEngine, "sensitive settings changed: "+strings.Join(diffs, ","))
 		if clean.Share.DefaultShareMode == domain.ShareDisabled {
 			c.emitIssue(control.NewIssue(control.IssueNoAuthorizedDisplay))
@@ -2095,13 +2129,18 @@ func (c *SessionCore) StartSandboxSession(ctx context.Context, sandboxID string)
 	// Tear down previous engine cleanly BEFORE starting replacement (guarantees <= 1 active provider).
 	if prev != nil {
 		c.AbortPTT(PTTSourceAny, 0, false)
+		var prevStopGen uint64
 		c.opMu.Lock()
 		if c.activeEngine == prev {
 			c.activeEngine = nil
 			c.activePolicy = nil
 			c.activeSandboxID = ""
+			prevStopGen = c.sharingStateGen.Add(1)
 		}
 		c.opMu.Unlock()
+		if prevStopGen != 0 {
+			c.applySharingOverlayIfLatest(prevStopGen, false, nil)
+		}
 		_ = prev.Close()
 	}
 
@@ -2110,7 +2149,10 @@ func (c *SessionCore) StartSandboxSession(ctx context.Context, sandboxID string)
 	if seq > 1 || prev != nil {
 		ep = c.epochs.Revoke(domain.RevokeEscPause, "start sandbox session").NewEpoch
 	}
-	c.overlays.SetSharingActive(false)
+	c.opMu.Lock()
+	preGen := c.sharingStateGen.Add(1)
+	c.opMu.Unlock()
+	c.applySharingOverlayIfLatest(preGen, false, nil)
 	c.overlays.ClearAll(ep)
 	sid := fmt.Sprintf("sandbox-%s-%d", spec.ID, seq)
 	pol, err := config.BuildSessionPolicy(config.SessionPolicyInput{
@@ -2163,13 +2205,14 @@ func (c *SessionCore) StartSandboxSession(ctx context.Context, sandboxID string)
 	c.prevTargetRect = domain.Rect{}
 	c.echoGate.Reset(ep)
 	c.resetHandsFreeBuffers(ep)
+	sbGen := c.sharingStateGen.Add(1)
 	c.opMu.Unlock()
 
 	c.clearIssue()
 	// Offline sandbox runs against synthetic fixture frames, NOT live OS desktop screen sharing.
 	// Keep sharingActive=false so idle full-screen Overlay windows stay Hidden until actual
 	// sandbox annotations arrive or the user explicitly starts a live desktop sharing session.
-	c.overlays.SetSharingActive(false)
+	c.applySharingOverlayIfLatest(sbGen, false, nil)
 	c.notifyPhase(control.SessionPhaseActive, ep)
 	return nil
 }
@@ -2210,6 +2253,15 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 		c.opMu.Lock()
 		c.transitioning = false
 		c.opMu.Unlock()
+	}()
+	preparedLiveProtection := false
+	startedOK := false
+	defer func() {
+		if !startedOK && preparedLiveProtection && c.cb.OnPrepareLiveCaptureProtection != nil {
+			if !c.IsLiveSharingSessionActive() {
+				c.cb.OnPrepareLiveCaptureProtection(false)
+			}
+		}
 	}()
 
 	if err := cfg.Validate(); err != nil {
@@ -2294,22 +2346,40 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 		c.emitIssue(control.ClassifyError(err))
 		return err
 	}
-	if probePol.ScreenSharingAllowed() && c.observer != nil {
-		if err := c.verifyExclusionHealth(ctx, probePol, true); err != nil {
-			return err
+	if probePol.ScreenSharingAllowed() {
+		// Enable OS capture-exclusion protection (e.g. Windows WDA_EXCLUDEFROMCAPTURE) on our own
+		// windows BEFORE running the self-pollution verification probe so visible own windows are
+		// not falsely reported as unprotected/degraded on the first capture.
+		if c.cb.OnPrepareLiveCaptureProtection != nil {
+			preparedLiveProtection = true
+			if !c.cb.OnPrepareLiveCaptureProtection(true) {
+				err := errors.New("session: timed out applying window capture protection before live capture")
+				c.emitIssue(control.ClassifyError(err))
+				return err
+			}
+		}
+		if c.observer != nil {
+			if err := c.verifyExclusionHealth(ctx, probePol, true); err != nil {
+				return err
+			}
 		}
 	}
 
 	// Validation & ExclusionHealth succeeded: now tear down prior engine cleanly before connecting new provider.
 	if prev != nil {
 		c.AbortPTT(PTTSourceAny, 0, false)
+		var prevStopGen uint64
 		c.opMu.Lock()
 		if c.activeEngine == prev {
 			c.activeEngine = nil
 			c.activePolicy = nil
 			c.activeSandboxID = ""
+			prevStopGen = c.sharingStateGen.Add(1)
 		}
 		c.opMu.Unlock()
+		if prevStopGen != 0 {
+			c.applySharingOverlayIfLatest(prevStopGen, false, nil)
+		}
 		_ = prev.Close()
 	}
 
@@ -2451,14 +2521,29 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 	}
 
 	// Re-verify session ownership under opMu before illuminating sharing borders or emitting active phase.
+	// Never notify c.overlays while holding c.opMu (prevents AB-BA deadlock with UI main thread).
 	c.opMu.Lock()
 	stillValid := !c.closed && c.activeEngine == eng && c.activePolicy != nil && c.activePolicy.Epoch() == ep
+	var startGen uint64
+	if stillValid {
+		startGen = c.sharingStateGen.Add(1)
+	}
+	c.opMu.Unlock()
 	if !stillValid {
-		c.opMu.Unlock()
 		return errors.New("session: startup superseded by stop or close")
 	}
-	c.overlays.SetSharingActiveDisplays(pol.ScreenSharingAllowed(), pol.AuthorizedDisplayIDs())
+	c.applySharingOverlayIfLatest(startGen, pol.ScreenSharingAllowed(), pol.AuthorizedDisplayIDs())
+	c.opMu.Lock()
+	stillValid = !c.closed && c.activeEngine == eng && c.activePolicy != nil && c.activePolicy.Epoch() == ep
+	var rollbackGen uint64
+	if !stillValid {
+		rollbackGen = c.sharingStateGen.Add(1)
+	}
 	c.opMu.Unlock()
+	if !stillValid {
+		c.applySharingOverlayIfLatest(rollbackGen, false, nil)
+		return errors.New("session: startup superseded by stop or close")
+	}
 
 	// Audit P0-8 & P1-8: Clear stale error banners on successful start (preserving non-fatal mic advisory
 	// if mic is enabled but ungranted or Hands-Free failed to start), and illuminate blue sharing borders
@@ -2475,6 +2560,9 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 		c.clearIssue()
 	}
 	c.notifyPhase(control.SessionPhaseActive, ep)
+	if !pol.ScreenSharingAllowed() || c.IsLiveSharingSessionActive() {
+		startedOK = true
+	}
 	return nil
 }
 
@@ -2549,6 +2637,7 @@ func (c *SessionCore) HandleDisplaysChanged(displays []tutor.OverlayGeometry) (d
 	c.opMu.Lock()
 	c.liveDisplays = slices.Clone(displays)
 	var stopEngine *tutor.TutorEngine
+	var stopGen uint64
 	if c.activePolicy != nil && c.activeSandboxID == "" && c.activePolicy.ScreenSharingAllowed() {
 		shareCfg := config.ShareConfig{
 			DefaultShareMode:     c.activePolicy.ShareMode(),
@@ -2560,13 +2649,14 @@ func (c *SessionCore) HandleDisplaysChanged(displays []tutor.OverlayGeometry) (d
 			stopEngine = c.activeEngine
 			c.activeEngine = nil
 			c.activePolicy = nil
+			stopGen = c.sharingStateGen.Add(1)
 			stopped = true
 		}
 	}
 	c.opMu.Unlock()
 
 	if stopEngine != nil {
-		c.overlays.SetSharingActive(false)
+		c.applySharingOverlayIfLatest(stopGen, false, nil)
 		c.AbortPTT(PTTSourceAny, 0, false)
 		c.resetHandsFreeBuffers(c.epochs.Current())
 		rep := stopEngine.StopSession(control.StopSourceDisplayTopology, "authorized display disconnected")
@@ -3870,8 +3960,6 @@ func (c *SessionCore) InterruptReply(source control.StopSource, detail string) c
 // mutes audio, clears overlays, and revokes epoch (<1ms), then closes the network provider
 // asynchronously so the UI main thread never freezes (Pi P2-3).
 func (c *SessionCore) StopSession(source control.StopSource, detail string) control.StopReport {
-	c.overlays.SetSharingActive(false)
-	c.overlays.NotifySessionStopped()
 	c.revokeAllVoicePipelinesSync()
 	c.opMu.Lock()
 	eng := c.activeEngine
@@ -3880,8 +3968,10 @@ func (c *SessionCore) StopSession(source control.StopSource, detail string) cont
 	c.activePolicy = nil
 	c.activeSandboxID = ""
 	c.prevTargetRect = domain.Rect{}
-	c.overlays.SetSharingActive(false)
+	stopGen := c.sharingStateGen.Add(1)
 	c.opMu.Unlock()
+	c.applySharingOverlayIfLatest(stopGen, false, nil)
+	c.overlays.NotifySessionStopped()
 
 	var rep control.StopReport
 	if eng != nil {
@@ -3930,7 +4020,6 @@ func (c *SessionCore) VerifySandbox(sandboxID string, overlayInset domain.Point)
 
 // Close shuts down any active TutorEngine, pending async closes, microphone, observer, and audio sink cleanly (Pi P2-4).
 func (c *SessionCore) Close() {
-	c.overlays.SetSharingActive(false)
 	c.revokeAllVoicePipelinesSync()
 	c.hfLoopWg.Wait()
 
@@ -3943,7 +4032,9 @@ func (c *SessionCore) Close() {
 	eng := c.activeEngine
 	c.activeEngine = nil
 	c.activePolicy = nil
+	closeGen := c.sharingStateGen.Add(1)
 	c.opMu.Unlock()
+	c.applySharingOverlayIfLatest(closeGen, false, nil)
 
 	if eng != nil {
 		_ = eng.Close()
@@ -4105,8 +4196,17 @@ func (c *SessionCore) buildEngineCallbacks(sandboxID, sessionID string) tutor.Ca
 				return
 			}
 			if rep.ResultPhase == control.SessionPhaseStopped || rep.ResultPhase == control.SessionPhaseStoppedForSafety {
-				c.overlays.SetSharingActive(false)
-				c.overlays.NotifySessionStopped()
+				var stopGen uint64
+				c.opMu.Lock()
+				cur := c.activePolicy != nil && c.activePolicy.SessionID() == sessionID
+				if cur {
+					stopGen = c.sharingStateGen.Add(1)
+				}
+				c.opMu.Unlock()
+				if cur {
+					c.applySharingOverlayIfLatest(stopGen, false, nil)
+					c.overlays.NotifySessionStopped()
+				}
 			}
 			c.notifyPhase(rep.ResultPhase, rep.NewEpoch)
 		},

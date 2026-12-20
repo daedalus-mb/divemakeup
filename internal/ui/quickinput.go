@@ -308,7 +308,7 @@ func QuickInputWindowOptions(state *QuickInputState) mygo.WindowOptions {
 		Hidden:         true,
 		DisableResize:  true,
 		Vibrancy:       PlatformVibrancyForOS(runtime.GOOS, true),
-		CornerRadius:   int(PlatformBarRadius()),
+		CornerRadius:   PlatformFloatingCornerRadius(runtime.GOOS),
 		Content:        ui.View(func() { RenderQuickInput(state) }),
 	}
 }

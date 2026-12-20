@@ -837,7 +837,7 @@ func modelsV042Label(lang Language, key string) string {
 		},
 		"key_saved_placeholder": {
 			zh: "已安全保存（留空保持不变，输入新密钥可覆盖）", tw: "已安全儲存（留空保持不變，輸入新金鑰可覆蓋）",
-			en: "Saved securely (leave blank to keep, or enter new key)",
+			en: "Saved securely (blank to keep, type to replace)",
 			ja: "安全に保存済み（空欄で維持、新しいキーで上書き）",
 			de: "Sicher gespeichert (leer lassen zum Behalten oder neu eingeben)",
 			ko: "안전하게 저장됨 (비워두면 유지, 새 키 입력 시 덮어쓰기)",

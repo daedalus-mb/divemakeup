@@ -24,7 +24,7 @@
 <p>
   <a href="#auf-der-suche-nach-einer-open-source-skydive-alternative">Skydive-Vergleich</a> ·
   <a href="#produkt-screenshots">Screenshots</a> ·
-  <a href="#neu-in-v070">Neu in v0.7.0</a> ·
+  <a href="#neu-in-v072">Neu in v0.7.2</a> ·
   <a href="https://dive.makeup/de/skills">Skills-Katalog</a> ·
   <a href="#downloads--plattformunterstützung">Downloads</a> ·
   <a href="#schnellstart">Schnellstart</a> ·
@@ -42,7 +42,7 @@
 
 Wenn Sie den Live-Bildschirm-Annotations- und Sprach-Workflow von **OpenAI Skydive** schätzen, aber **Windows 10/11- &amp; Linux-Unterstützung**, **macOS 14+-Kompatibilität**, **vollständige Open-Source-Prüfbarkeit** oder **BYOK (eigene API-Keys) &amp; lokale 0-€-Modelle** benötigen, wurde **Dive Makeup** sauber von Grund auf genau dafür entwickelt:
 
-| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.7.0 (Open-Source-Alternative) |
+| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.7.2 (Open-Source-Alternative) |
 | :--- | :--- | :--- |
 | **Betriebssysteme** | Zum Start nur macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **Lizenz &amp; Laufzeit** | Geschlossener Client in ChatGPT | **100 % Clean-Room Apache-2.0**, reines Go + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RAM, kein Electron/WebView) |
@@ -55,43 +55,53 @@ Wenn Sie den Live-Bildschirm-Annotations- und Sprach-Workflow von **OpenAI Skydi
 
 ## Produkt-Screenshots
 
-Alle folgenden Screenshots stammen direkt von Dive Makeup nativ auf macOS 14 Sonoma (2× Retina CoreText) und Windows 11 24H2 (Direct3D 11).
+Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.2` nativ auf macOS (2× Retina CoreText) und Windows 11 24H2 (Direct3D 11).
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/de/macos-real-desktop.png" width="100%" alt="Dive Makeup LiveBar auf echtem macOS 14 Sonoma Desktop" />
-      <br /><sub><strong>Echtes macOS 14 Sonoma (2× Retina)</strong> — Native Menüleiste + klicksichere LiveBar</sub>
+      <img src="./docs/screenshots/de/macos-real-desktop.png" width="100%" alt="Dive Makeup LiveBar auf echtem macOS Desktop" />
+      <br /><sub><strong>Echtes macOS (2× Retina)</strong> — Native Menüleiste + klicksichere LiveBar &amp; Kontrollzentrum</sub>
     </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/en/windows-real-desktop.png" width="100%" alt="Dive Makeup LiveBar und Onboarding auf echtem Windows 11 24H2 Desktop" />
-      <br /><sub><strong>Echtes Windows 11 24H2 (D3D11)</strong> — Schwebende LiveBar + Minimal-Berechtigungs-Onboarding</sub>
+      <br /><sub><strong>Echtes Windows 11 24H2 (D3D11)</strong> — Echt transparente Floating Island + Minimal-Berechtigungs-Onboarding</sub>
     </td>
   </tr>
   <tr>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/de/onboarding-models.png" width="100%" alt="Dive Makeup symmetrisches 2+2 Modell-Setup" />
+      <br /><sub><strong>Symmetrisches 2+2 Modell-Setup (NEU)</strong> — Multi-Modell-KI-Plattformen, schreibgeschützte CLI-Brücken, 5-Backend lokale LLMs &amp; API-Keys</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/de/skills-practice.png" width="100%" alt="Dive Makeup Desktop-Skills und Praxis in 8 Sprachen" />
+      <br /><sub><strong>Desktop-Skills &amp; Praxis (NEU)</strong> — 13 offizielle signierte visuelle Skills in 8 UI-Sprachen + Record a Skill</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/de/control-center-cli-bridge.png" width="100%" alt="Dive Makeup CLI-Abo-BrückenPanel" />
+      <br /><sub><strong>CLI-Abo-Brücken (NEU)</strong> — Geprüfte schreibgeschützte Codex-, OpenCode-, Claude-Code-, Pi- &amp; Tier-2-CLIs (Direct-Builds)</sub>
+    </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/de/control-center-models.png" width="100%" alt="Dive Makeup Kontrollzentrum Hauptmodell und Profile" />
       <br /><sub><strong>Master-Detail-Modellstudio (Pflicht-Hauptmodell)</strong> — Qwen3.8 Omni, Gemini 4 Live, OpenAI Realtime, Doubao-Seed-Realtime-1.0 &amp; Responses API</sub>
     </td>
+  </tr>
+  <tr>
     <td width="50%" align="center">
       <img src="./docs/screenshots/de/control-center-decision.png" width="100%" alt="Rollen-Routing für L1, L2 und L3" />
       <br /><sub><strong>Rollen-Routing (L1 / L2 / L3)</strong> — Unabhängige Zuordnung für Entscheidung, visuelles Grounding, Planer &amp; Sprache</sub>
     </td>
-  </tr>
-  <tr>
     <td width="50%" align="center">
       <img src="./docs/screenshots/de/control-center-local-engine.png" width="100%" alt="Dive Makeup 5-Backend lokale Engine (Integriert, Ollama, LM Studio, Lemonade, oMLX)" />
       <br /><sub><strong>5-Backend lokale Engine</strong> — Verwalteter <code>llama-server</code> (Thin &amp; Bundled) + Ollama / LM Studio / AMD Lemonade / Apple oMLX</sub>
     </td>
-    <td width="50%" align="center">
-      <img src="./docs/screenshots/de/onboarding-practice.png" width="100%" alt="Dive Makeup Offline-Sandboxes" />
-      <br /><sub><strong>3 integrierte Offline-Sandboxes</strong> — Sofort ohne API-Schlüssel live üben und verifizieren</sub>
-    </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/de/control-center-grounding.png" width="100%" alt="API-Schlüsseltresor im OS-Schlüsselbund" />
-      <br /><sub><strong>API-Schlüsseltresor</strong> — Einheitliche OS-Keychain-Speicherung mit Verbindungstests pro Anbieter</sub>
+      <img src="./docs/screenshots/de/control-center-grounding.png" width="100%" alt="10-Plattform API-Schlüsseltresor im OS-Schlüsselbund" />
+      <br /><sub><strong>10-Plattform OS-Keychain-Tresor</strong> — Einheitliche OS-Schlüsselbund-Speicherung mit Verbindungstests pro Anbieter</sub>
     </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/de/control-center-permissions.png" width="100%" alt="Bildschirm- und Berechtigungskarten" />
@@ -100,8 +110,8 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup nativ auf macOS 14 Son
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/de/isolated-approval.png" width="100%" alt="M1.5 Isoliertes Freigabefenster" />
-      <br /><sub><strong>M1.5 Isoliertes Freigabefenster</strong> — Separater OS-Prozess, Lesen bis zum Ende + 350ms scharfgeschalteter Mausklick</sub>
+      <img src="./docs/screenshots/de/isolated-approval.png" width="100%" alt="M1.5 460×280 Isoliertes Freigabefenster" />
+      <br /><sub><strong>460×280 Freigabefenster (Safe Corner)</strong> — Per <code>MsgApprovalWindowBounds</code> synchronisiert + 350ms scharfgeschalteter Klick</sub>
     </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/de/replay-timeline.png" width="100%" alt="Native GPU Replay-Zeitleiste" />
@@ -111,7 +121,7 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup nativ auf macOS 14 Son
 </table>
 
 <details>
-<summary><strong>Weitere 2× Retina-Ansichten (Onboarding &amp; Datenschutz-Leitplanken)</strong></summary>
+<summary><strong>Weitere 2× Retina-Ansichten (Onboarding, Offline-Sandboxes, Datenschutz &amp; Allgemein)</strong></summary>
 
 <table>
   <tr>
@@ -120,8 +130,18 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup nativ auf macOS 14 Son
       <br /><sub><strong>Reibungsloses Onboarding</strong> — M1 Read-Only-Einführung &amp; sofortiger Offline-Übungssandbox-Start</sub>
     </td>
     <td width="50%" align="center">
+      <img src="./docs/screenshots/de/onboarding-practice.png" width="100%" alt="Dive Makeup Offline-Sandboxes" />
+      <br /><sub><strong>3 integrierte Offline-Sandboxes</strong> — Sofort ohne API-Schlüssel live üben und verifizieren</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
       <img src="./docs/screenshots/de/control-center-privacy.png" width="100%" alt="Datenschutz- und Budget-Leitplanken" />
       <br /><sub><strong>Datenschutz &amp; Budget</strong> — Auto-Pause bei Passwort-Managern, Private Mode &amp; Tageslimits</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/de/control-center-general.png" width="100%" alt="Dive Makeup Allgemeine Einstellungen (8 Sprachen, Design, LiveBar-Position &amp; Kürzel)" />
+      <br /><sub><strong>Allgemein</strong> — 8 UI-Sprachen, Hell/Dunkel/System-Design, LiveBar-Position &amp; globale Kürzel</sub>
     </td>
   </tr>
 </table>
@@ -130,7 +150,20 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup nativ auf macOS 14 Son
 
 ---
 
-## Neu in v0.7.0
+## Neu in v0.7.2
+
+`v0.7.2` liefert **echt transparentes Floating-Island- &amp; MiniOrb-Compositing unter Windows 11 (kein DWM-Acrylic-Block / Ghosting)**, **Pre-Probe-Aktivierung von `WDA_EXCLUDEFROMCAPTURE`** sowie **AB-BA-Deadlock-Beseitigung**, aufbauend auf `v0.7.1` mit **symmetrischem 2+2 Modell-Setup**, **10-Plattform OS-Keychain-Tresor**, **8-Sprachen-Desktop-Skills** und **Broker-synchronisiertem `460×280` Safe-Corner-Freigabefenster**:
+
+| Säule | Funktionen in v0.7.1 – v0.7.2 |
+| :--- | :--- |
+| **260×44 Floating Island + 44×44 MiniOrb** | Flüssiges freies Ziehen und **echt transparentes Compositing unter Windows 11** (ohne DWM-Acrylic-Platte oder Ghosting) sowie **macOS 26 Tahoe**, ergänzt um das einklappbare `44×44` MiniOrb und `368px` Schnelleinstellungen (`IslandSheet`). |
+| **Symmetrisches 2+2 Modell-Setup** | Erweitertes 4-stufiges Onboarding für **Multi-Modell-KI-Plattformen / schreibgeschützte CLI-Abo-Brücken (Direct-Builds) / 5-Backend lokale LLMs / Standard-API-Keys** inkl. rollenspezifischer Modell-Chips und benutzerdefinierter Modell-IDs. |
+| **10-Plattform OS-Keychain-Tresor** | Einheitlicher OS-Schlüsselbund für 10 Plattformen (inkl. **BigModel**, **ModelScope**, **Vercel AI Gateway**, **AMD Lemonade**, **Apple oMLX**) sowie persistente benutzerdefinierte **Ollama-/LM-Studio-Loopback-Ports**. |
+| **13 offizielle Desktop-Skills (8 UI-Sprachen)** | Alle 13 offiziellen signierten visuellen Skills erscheinen in **8 UI-Sprachen** bei unveränderten **kanonischen englischen `SKILL.md`-Definitionen** und strikter **Herkunftsisolation**. |
+| **Sicherheit &amp; Stabilität** | Broker-synchronisiertes **`460×280` Safe-Corner-Freigabefenster** (`MsgApprovalWindowBounds`), **Pre-Probe-Aktivierung von Windows `WDA_EXCLUDEFROMCAPTURE`**, **AB-BA-Deadlock-Beseitigung**, **8-Sprachen-UAC &amp; systemverankertes Polkit-Datenschutzminimum**, Regex-freies Vollstring-**`RedactUserHomePath`** und Standard-**`Apache-2.0` `LICENSE`**. |
+
+<details>
+<summary><strong>v0.7.0 Grundlagen-Highlights (Floating Island, 10-Plattform-Registry &amp; Issues #11 / #12)</strong></summary>
 
 `v0.7.0` gestaltet den täglichen Desktop-Begleiter grundlegend neu mit der **Floating Island (`260×44` LiveBar + `368px` IslandSheet + 8-zeilige Schnelleinstellungen)**, dem **4-stufigen Onboarding mit 1+3 KI-Setup**, einer **10-Plattform-Schlüsselregistry &amp; schreibgeschützten CLI-Abo-Brücken**, einem **Echtzeit-Audio-RMS-Maskottchen &amp; moderner Overlay-Motion** sowie **voller 8-Sprachen-Lokalisierung und macOS-Display-Zuverlässigkeit (Issues #11 &amp; #12)**:
 
@@ -141,6 +174,8 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup nativ auf macOS 14 Son
 | **10-Plattform-Key-Registry &amp; CLI-Brücken (`!mas && !msstore`)** | Einheitliche transaktionale **10-Plattform-Schlüsselregistry** (`Bailian/DashScope`, `Google Gemini`, `OpenAI`, `Volcengine Doubao` mit ehrlicher Dual-Key-Trennung, `DeepSeek`, `Zhipu BigModel`, `ModelScope`, `OpenRouter`, `Vercel AI Gateway`, `Custom/LAN` mit Opt-in `AllowLANPlaintextHTTP` exkl. IPv6 IMDS). Prozessgetrennte schreibgeschützte **CLI-Abo-Brücken** in `cmd/dive-runtime` (`Codex App-Server`, `OpenCode ACP`, `Claude Code`, `Pi RPC`, Tier-2 ACP) bleiben hinter `MsgCLIBridge` (nur `RoleUI`) isoliert und werden aus Mac App Store (`-tags=mygo_appstore,mas`) &amp; Microsoft Store (`-tags=msstore`) Builds entfernt (Gate 7: null `os/exec` in Store-Binaries). |
 | **Echtzeit-Audio-RMS, Echo-sichere Earcons &amp; Overlay-Motion** | Lock-freier atomarer Audio-RMS-Side-Tap steuert ein **9-Zustands-Maskottchen &amp; Live-Wellenform**; echo-sichere Hinweistöne (`PlayCueFloat32`) hinter `EchoGate`; **WCAG AA (`>= 4.5:1`)** geprüfte Theme-Tokens mit OS-nativen Radien/Transparenz; klickdurchlässiges inverses **Spotlight-Scrim**, zweistufige progressive Striche, WCAG-adaptive Nummernbadges (`1/2/3`), **Ghost-Cursor + Klick-Wellen** und zweistufige `Esc`-Steuerung. |
 | **Sicherheit, 8 Sprachen &amp; macOS-Display-Fix (Issues #11 &amp; #12)** | Gehärtetes `cmd/dive-approval` mit begrenztem Single-Point-Escaping für Unicode-Steuer-/Bidi-/`U+2028`/`U+2029`-Zeichen, Fail-Closed-Kürzung, `OnShow`-gebundenem Arming und **voller 8-Sprachen-Lokalisierung**. **Issue #11**: Standardantworten des AI-Tutors folgen nun automatisch der System-/UI-Sprache (`en`, `zh`, `zh-TW`, `ja`, `de`, `ko`, `es`, `fr`), inkl. Onboarding, Schnelleinstellungen, Tray &amp; `dive-approval`. **Issue #12**: entfernt veraltete `CGDirectDisplayID`-Geistereinträge beim Umschalten/Speichern (mit klarer Warnung), korrigiert `ShareFollowActive`-Fallback, ersetzt stumme ScreenCaptureKit-Leerdrops durch hilfreiche Diagnosen und zeigt in `--doctor` exakte autorisierte/fehlende Display-IDs an. |
+
+</details>
 
 <details>
 <summary><strong>v0.6.0 Highlights (Desktop-Skills-Ökosystem, Ed25519-Signierung &amp; Dual-Store-Readiness)</strong></summary>
@@ -230,9 +265,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.0 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.0 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.0 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.2 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.2 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.2 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -277,7 +312,8 @@ Details zur echten Desktop-Verifikation finden Sie in **[`qa/README.md`](qa/READ
 | :--- | :--- | :--- |
 | **`v0.2` – `v0.5`** | Veröffentlicht | Mehrprozess-Isolation (`ADR-0001`–`0006`), M1 Read-Only &amp; M1.5 `SafetyBroker`, 4-Stufen-Modellstudio, 5-Backend lokale Engine, Doubao/Responses, MCP 2.0, Linux M4 &amp; S01–S32 |
 | **`v0.6.0`** | Veröffentlicht | **Desktop-Skills-Ökosystem** (`dive.makeup/de/skills`, 13 signierte visuelle Apache-2.0-Pakete, `SKILL.md`-Kompatibilität, Record a Skill) &amp; **Dual-Store-Compliance / Packaging** (Einwilligungs-Gate, MAS 0-SPI &amp; MS Store WACK 24/24) |
-| **`v0.7.0`** | **Veröffentlicht (Aktuell)** | **Floating Island (`260×44` + `368px` IslandSheet) &amp; 8-zeilige Schnelleinstellungen**, 4-stufiges Onboarding &amp; 1+3 KI-Setup, 10-Plattform-Key-Registry, schreibgeschützte CLI-Brücken (`!mas && !msstore`), Audio-RMS-Maskottchen &amp; Overlay-Motion, 8-Sprachen-`dive-approval` &amp; **Issues #11 / #12** |
+| **`v0.7.0`** | Veröffentlicht | **Floating Island (`260×44` + `368px` IslandSheet) &amp; 8-zeilige Schnelleinstellungen**, 4-stufiges Onboarding &amp; 1+3 KI-Setup, 10-Plattform-Key-Registry, schreibgeschützte CLI-Brücken (`!mas && !msstore`), Audio-RMS-Maskottchen &amp; Overlay-Motion, 8-Sprachen-`dive-approval` &amp; **Issues #11 / #12** |
+| **`v0.7.1` – `v0.7.2`** | **Veröffentlicht (Aktuell)** | **Windows 11 echt transparente Floating Island &amp; `44×44` MiniOrb**, **symmetrisches 2+2 Modell-Setup**, **10-Plattform OS-Keychain** + persistente Loopback-Ports, **13 Desktop-Skills (8 UI-Sprachen)**, Broker-synchronisierte `460×280` Freigabe (`MsgApprovalWindowBounds`), Pre-Probe `WDA_EXCLUDEFROMCAPTURE`, AB-BA-Deadlock-Beseitigung, 8-Sprachen-UAC/Polkit-Minimum, Regex-freies `RedactUserHomePath` &amp; Standard-`Apache-2.0` `LICENSE` |
 | **`v0.8` – `v0.9`** | Geplant | Aufgabenbezogener verschlüsselter Kontextspeicher, **`Dive Runtime`** Headless-Go-SDK für KI-Harnesses &amp; **`Dive Benchmark`** reproduzierbare öffentliche Evaluation |
 | **`v1.0`** | Geplant | Plattformübergreifende Zertifizierung, externes Sicherheitsaudit &amp; vollständige Store-/Paketmanager-Verteilung |
 
@@ -291,7 +327,7 @@ Dive Makeup ist eine **100 % Clean-Room**-Implementierung unter **Apache-2.0** o
 - [Datenschutzerklärung (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [Support-Center (`dive.makeup/support`)](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass Design-Spezifikation](docs/DESIGN.md)
-- [Produkt-Roadmap (`v0.7.0` – `v1.0`)](docs/ROADMAP.md)
+- [Produkt-Roadmap (`v0.7.2` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: Architektur-Baseline](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 Read-Only-Grenzen](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 Kontrollierte Ausführung &amp; SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

@@ -24,7 +24,7 @@
 <p>
   <a href="#为什么选择-dive-makeup-作为-skydive-开源替代">Skydive 替代对比</a> ·
   <a href="#产品真实截图">产品截图</a> ·
-  <a href="#v070-核心升级">v0.7.0 升级亮点</a> ·
+  <a href="#v072-核心升级">v0.7.2 升级亮点</a> ·
   <a href="https://dive.makeup/zh/skills">技能商店</a> ·
   <a href="#下载与平台支持">下载安装</a> ·
   <a href="#快速上手">快速上手</a> ·
@@ -42,7 +42,7 @@
 
 如果您喜欢 **OpenAI Skydive** 的实时屏幕画圈指引与语音桌面协作体验，但希望在 **Windows 10/11**、**macOS 14+** 与 **Linux** 上开箱使用，或者需要 **完全开源可审计**、**自带 API Key（BYOK）自由选模型** 与 **$0 本地教学引导**，**Dive Makeup** 正是为此洁净室从零打造的 **Skydive 开源替代方案**：
 
-| 对比维度 | OpenAI Skydive（闭源商业版） | Dive Makeup v0.7.0（开源跨平台替代方案） |
+| 对比维度 | OpenAI Skydive（闭源商业版） | Dive Makeup v0.7.2（开源跨平台替代方案） |
 | :--- | :--- | :--- |
 | **系统支持** | 首发仅限 macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **开源与架构** | ChatGPT 内嵌闭源客户端 | **100% 洁净室 Apache-2.0** 纯 Go + MyGo `v1.0.0-beta.14` 原生 GPU（约 30 MB 内存，零 Electron / WebView） |
@@ -55,43 +55,53 @@
 
 ## 产品真实截图
 
-以下截图全部采集自 Dive Makeup `v0.5.3` 在真实 macOS 14 Sonoma（2× Retina CoreText 苹方 / SF Pro 原生字体）与 Windows 11 24H2（Direct3D 11）上的实际运行画面：
+以下截图全部采集自 Dive Makeup `v0.7.2` 在真实 macOS（2× Retina CoreText 苹方 / SF Pro 原生字体）与 Windows 11 24H2（Direct3D 11）上的实际运行画面：
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/zh/macos-real-desktop.png" width="100%" alt="Dive Makeup 悬浮控制条运行在真实 macOS 14 Sonoma 桌面" />
-      <br /><sub><strong>macOS 14 Sonoma 真机桌面（2× Retina）</strong> — 原生菜单栏 + 透明悬浮 LiveBar 控制条</sub>
+      <img src="./docs/screenshots/zh/macos-real-desktop.png" width="100%" alt="Dive Makeup 悬浮控制条运行在真实 macOS 桌面" />
+      <br /><sub><strong>macOS 真机桌面（2× Retina）</strong> — 原生菜单栏 + 透明悬浮 LiveBar 控制条与控制中心</sub>
     </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/zh/windows-real-desktop.png" width="100%" alt="Dive Makeup 悬浮条与双栏控制中心运行在真实 Windows 11 24H2 桌面" />
-      <br /><sub><strong>Windows 11 24H2 真机桌面（D3D11）</strong> — 顶部悬浮条 + 双栏控制中心与原生图标</sub>
+      <br /><sub><strong>Windows 11 24H2 真机桌面（D3D11）</strong> — 原生真透明悬浮灵动岛 + 双栏控制中心与原生图标</sub>
     </td>
   </tr>
   <tr>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/zh/onboarding-models.png" width="100%" alt="Dive Makeup 对称 2+2 模型设置新手引导" />
+      <br /><sub><strong>对称 2+2 模型设置（新增）</strong> — 多模型 AI 平台、只读 CLI 订阅桥接、5 后端本地引擎与标准 API Key</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/zh/skills-practice.png" width="100%" alt="Dive Makeup 8 语种桌面技能与练习面板" />
+      <br /><sub><strong>8 语种桌面技能与练习（新增）</strong> — 13 套官方签名视觉技能 + 录制技能（Record a Skill）</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/zh/control-center-cli-bridge.png" width="100%" alt="Dive Makeup 只读 CLI 订阅桥接面板" />
+      <br /><sub><strong>CLI 订阅桥接（新增）</strong> — 只读实测校验 Codex、OpenCode、Claude Code、Pi 与 Tier-2 CLI（官网 Direct 构建）</sub>
+    </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/zh/control-center-models.png" width="100%" alt="Dive Makeup 控制中心主模型与一键场景画像" />
       <br /><sub><strong>双栏大师模型工作室（必填主模型）</strong> — 通义千问、Gemini Live、OpenAI Realtime、豆包实时语音与自定义 / Responses API</sub>
     </td>
+  </tr>
+  <tr>
     <td width="50%" align="center">
       <img src="./docs/screenshots/zh/control-center-decision.png" width="100%" alt="Dive Makeup 进阶分工与 L1 决策、L2 定位、L3 规划路由配置" />
       <br /><sub><strong>进阶分工（L1 / L2 / L3）</strong> — 独立配置 L1 决策路由、L2 视觉定位、L3 深度规划与语音链路</sub>
     </td>
-  </tr>
-  <tr>
     <td width="50%" align="center">
       <img src="./docs/screenshots/zh/control-center-local-engine.png" width="100%" alt="Dive Makeup 5 后端本地推理引擎（内置 llama-server / Ollama / LM Studio / Lemonade / oMLX）" />
       <br /><sub><strong>统一 5 后端本地推理引擎</strong> — 受控 <code>llama-server</code>（Thin / Bundled）+ 自动发现 Ollama / LM Studio / AMD Lemonade / Apple oMLX</sub>
     </td>
-    <td width="50%" align="center">
-      <img src="./docs/screenshots/zh/onboarding-practice.png" width="100%" alt="Dive Makeup 3 套内置离线沙盒" />
-      <br /><sub><strong>3 套内置离线沙盒</strong> — 零 API 密钥开箱体验实时画圈引导与结果核验</sub>
-    </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/zh/control-center-grounding.png" width="100%" alt="Dive Makeup 服务商密钥保险库" />
-      <br /><sub><strong>服务商密钥保险库</strong> — 全部 API Key 统一存放在系统凭据库，支持逐项连通性测试</sub>
+      <img src="./docs/screenshots/zh/control-center-grounding.png" width="100%" alt="Dive Makeup 10 平台服务商密钥保险库" />
+      <br /><sub><strong>10 平台 OS 密钥库</strong> — 全部 API Key 统一存放在系统凭据库，支持逐项连通性测试</sub>
     </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/zh/control-center-permissions.png" width="100%" alt="Dive Makeup 屏幕与权限可视化多显示器卡片" />
@@ -100,8 +110,8 @@
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/zh/isolated-approval.png" width="100%" alt="Dive Makeup M1.5 独立隔离审批窗" />
-      <br /><sub><strong>M1.5 独立隔离审批窗</strong> — 独立进程运行，强制读到底部 + 350ms 武装全新鼠标点击确认</sub>
+      <img src="./docs/screenshots/zh/isolated-approval.png" width="100%" alt="Dive Makeup M1.5 460×280 安全角独立隔离审批窗" />
+      <br /><sub><strong>460×280 安全角独立审批窗</strong> — 独立进程运行，通过 <code>MsgApprovalWindowBounds</code> 同步 + 350ms 武装点击确认</sub>
     </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/zh/replay-timeline.png" width="100%" alt="Dive Makeup 原生 GPU 回放时间轴" />
@@ -111,7 +121,7 @@
 </table>
 
 <details>
-<summary><strong>更多 2× Retina 实机画面（首次欢迎引导与隐私预算防线）</strong></summary>
+<summary><strong>更多 2× Retina 实机画面（首次引导、离线沙盒、隐私防线与常规设置）</strong></summary>
 
 <table>
   <tr>
@@ -120,8 +130,18 @@
       <br /><sub><strong>零门槛首次引导</strong> — 默认 M1 只读教学说明与零密钥离线练习沙盒入口</sub>
     </td>
     <td width="50%" align="center">
+      <img src="./docs/screenshots/zh/onboarding-practice.png" width="100%" alt="Dive Makeup 3 套内置离线沙盒" />
+      <br /><sub><strong>3 套内置离线沙盒</strong> — 零 API 密钥开箱体验实时画圈引导与结果核验</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
       <img src="./docs/screenshots/zh/control-center-privacy.png" width="100%" alt="Dive Makeup 隐私与预算护栏设置" />
       <br /><sub><strong>隐私与预算防线</strong> — 密码管理器自动暂停采集、单应用 Private Mode 与每日费用上限</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/zh/control-center-general.png" width="100%" alt="Dive Makeup 常规设置（8 语种、外观、悬浮条停靠与快捷键）" />
+      <br /><sub><strong>常规设置</strong> — 8 语种界面切换、浅色/深色/跟随系统主题、悬浮条停靠与全局快捷键</sub>
     </td>
   </tr>
 </table>
@@ -130,7 +150,20 @@
 
 ---
 
-## v0.7.0 核心升级
+## v0.7.2 核心升级
+
+`v0.7.2` 落地 **Windows 11 原生真透明悬浮灵动岛与 MiniOrb 合成（零 DWM 亚克力底板/残影）**、**探针前启用 `WDA_EXCLUDEFROMCAPTURE`** 与 **AB-BA 死锁消除**，并全面整合 `v0.7.1` 的 **对称 2+2 模型设置**、**10 平台 OS 密钥库**、**8 语种桌面技能** 与 **Broker 同步 `460×280` 安全角独立审批**：
+
+| 能力支柱 | v0.7.1 – v0.7.2 已落地能力 |
+| :--- | :--- |
+| **260×44 悬浮灵动岛 + 44×44 MiniOrb** | 流畅自由拖动，并在 **Windows 11 实现真透明合成**（彻底消除 DWM 亚克力底板与残影），同时兼容 **macOS 26 Tahoe**，搭配可折叠 `44×44` 迷你圆球与 `368px` 快捷设置 `IslandSheet`。 |
+| **对称 2+2 模型设置引导** | 升级 4 步冰川陶瓷新手引导，清晰呈现 **多模型 AI 平台 / 只读订阅 CLI 桥接（官网 Direct 构建）/ 5 后端本地 LLM / 标准 API Key** 四条对称路径，内置按角色筛选的推荐模型标签与自定义模型 ID 输入。 |
+| **10 平台 OS 密钥库** | 统一原生系统钥匙串凭据库覆盖 10 大平台（含 **智谱 BigModel**、**魔搭 ModelScope**、**Vercel AI Gateway**、**AMD Lemonade**、**Apple oMLX**），并支持持久化自定义 **Ollama / LM Studio 回环端口**。 |
+| **13 套官方桌面技能（8 语种界面）** | 统一 **「技能与练习」** 面板内全部 13 套官方签名技能完整适配 **8 种界面语言**，同时保留 **规范英文 `SKILL.md` 定义** 与严格 **官方来源隔离**。 |
+| **安全与稳定性加固** | Broker 实时同步 **`460×280` 安全角独立审批窗**（`MsgApprovalWindowBounds`）、**探针前启用 Windows `WDA_EXCLUDEFROMCAPTURE`**、**AB-BA 死锁消除**、**8 语种 UAC 与系统锚定 Polkit 隐私硬下限**、无正则全串 **`RedactUserHomePath`** 脱敏与标准 **`Apache-2.0` `LICENSE`**。 |
+
+<details>
+<summary><strong>v0.7.0 基础里程碑回顾（灵动岛架构、10 平台注册表与 Issues #11 / #12）</strong></summary>
 
 `v0.7.0` 全面重构日常桌面陪伴体验，带来 **全新灵动岛悬浮条（`260×44` LiveBar + `368px` IslandSheet + 8 行快捷设置）**、**四步电影感首次引导与 1+3 AI 配置**、**10 平台统一密钥注册表与进程外只读 CLI 订阅桥接**、**实时音频 RMS 驱动角色与新一代叠加层动效**，以及 **8 语种默认回复与 macOS 多显示器授权修复（Issues #11 &amp; #12）**：
 
@@ -141,6 +174,8 @@
 | **10 平台密钥注册表与只读 CLI 桥接（`!mas && !msstore`）** | 统一事务化 **10 平台单密钥注册表**（`阿里云百炼/DashScope`、`Google Gemini`、`OpenAI`、`火山豆包` 双密钥坦诚隔离、`DeepSeek`、`智谱 BigModel`、`魔搭 ModelScope`、`OpenRouter`、`Vercel AI Gateway`、`自定义/局域网` 含显式 `AllowLANPlaintextHTTP` 且排除 IPv6 IMDS）。`cmd/dive-runtime` 内置进程外只读 **CLI 订阅桥接**（`Codex App-Server`、`OpenCode ACP`、`Claude Code`、`Pi RPC` 及 Tier-2 ACP 桥接），严格隔离在 `MsgCLIBridge`（仅 `RoleUI`）之后，并在 Mac App Store（`-tags=mygo_appstore,mas`）与 Microsoft Store（`-tags=msstore`）构建中完整编译剔除（Gate 7：商店二进制零 `os/exec`）。 |
 | **实时音频 RMS、防回声提示音与叠加动效** | 无锁原子音频 RMS 旁路驱动 **9 态表情吉祥物与实时波形**；经 `EchoGate` 门禁的防回声音频提示音（`PlayCueFloat32`）；通过 **WCAG AA（`>= 4.5:1`）** 对比度校验的主题令牌与原生圆角/毛玻璃质感；可穿透反色 **Spotlight 聚光遮罩**、双描边渐进标注、WCAG 自适应编号徽章（`1/2/3`）、**幽灵光标与点击涟漪**，以及两段式 `Esc` 急停控制。 |
 | **安全加固、8 语种与 macOS 显示修复（Issues #11 &amp; #12）** | 加固 `cmd/dive-approval`：单点有界 Unicode 控制符/双向字符/`U+2028`/`U+2029` 转义、fail-closed 截断、仅在 `OnShow` 后启动武装计时，并支持完整 **8 语种本地化**。**Issue #11**：默认 AI 教学回复现已完整跟随系统/界面语言（`en`、`zh`、`zh-TW`、`ja`、`de`、`ko`、`es`、`fr`），覆盖新手引导、快捷设置、托盘与 `dive-approval`。**Issue #12**：切换或保存显示配置时自动清理失效断连的 `CGDirectDisplayID` 幽灵条目（并弹出透明提示），修复桌面 `ShareFollowActive` 回退逻辑，将 ScreenCaptureKit 空显示器静默丢弃替换为可操作的录屏权限诊断，并升级 `--doctor` 精确报告已授权/缺失的显示器 ID。 |
+
+</details>
 
 <details>
 <summary><strong>v0.6.0 里程碑回顾（桌面技能生态、Ed25519 签名与双商店就绪）</strong></summary>
@@ -268,9 +303,9 @@ go build -o bin/ ./cmd/...
 ./scripts/check_third_party_licenses.sh
 
 # 本地构建可复现桌面安装包
-VERSION=0.7.0 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.0 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.0 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.2 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.2 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.2 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -322,7 +357,8 @@ make visual-offline
 | :--- | :--- | :--- |
 | **`v0.2` – `v0.5`** | 已发布 | 多进程隔离（`ADR-0001`–`0006`）、M1 只读教学与 M1.5 `SafetyBroker`、四层模型中心、5 后端本地引擎、豆包/Responses、MCP 2.0、Linux M4 与 S01–S32 安全矩阵 |
 | **`v0.6.0`** | 已发布 | **桌面技能生态**（`dive.makeup/zh/skills`，13 套签名 Apache-2.0 视觉技能、`SKILL.md` 兼容、录制技能）与 **双商店合规打包**（云端 AI 同意门禁、MAS 0-SPI 与 Microsoft Store WACK 24/24） |
-| **`v0.7.0`** | **已发布（当前版本）** | **灵动岛悬浮条（`260×44` + `368px` IslandSheet）与 8 行快捷设置**、四步引导与 1+3 AI 配置、10 平台密钥注册表、只读 CLI 桥接（`!mas && !msstore`）、音频 RMS 吉祥物与叠加动效、8 语种加固 `dive-approval`，以及 **Issues #11 &amp; #12** 修复 |
+| **`v0.7.0`** | 已发布 | **灵动岛悬浮条（`260×44` + `368px` IslandSheet）与 8 行快捷设置**、四步引导与 1+3 AI 配置、10 平台密钥注册表、只读 CLI 桥接（`!mas && !msstore`）、音频 RMS 吉祥物与叠加动效、8 语种加固 `dive-approval`，以及 **Issues #11 &amp; #12** 修复 |
+| **`v0.7.1` – `v0.7.2`** | **已发布（当前版本）** | **Windows 11 真透明悬浮灵动岛与 `44×44` MiniOrb 合成**、**对称 2+2 模型设置**、**10 平台 OS 密钥库** + 持久化自定义回环端口、**13 套官方桌面技能（8 语种界面）**、Broker 同步 `460×280` 安全角审批（`MsgApprovalWindowBounds`）、探针前 `WDA_EXCLUDEFROMCAPTURE`、AB-BA 死锁消除、8 语种 UAC/Polkit 隐私底线、无正则 `RedactUserHomePath` 与标准 `Apache-2.0` `LICENSE` |
 | **`v0.8` – `v0.9`** | 规划中 | 任务级加密上下文记忆、**`Dive Runtime`** 无头 Go SDK（面向各类 AI Harness）与 **`Dive Benchmark`** 可复现公开评测基准 |
 | **`v1.0`** | 规划中 | 全平台稳定性认证、第三方安全审计与全渠道商店/包管理器分发 |
 
@@ -336,7 +372,7 @@ Dive Makeup 为 **100% 洁净室（Clean-Room）** Apache-2.0 开源实现，不
 - [隐私政策（`dive.makeup/privacy`）](https://dive.makeup/privacy)
 - [支持中心（`dive.makeup/support`）](https://dive.makeup/support)
 - [Glacier 陶瓷与液态玻璃界面设计规范](docs/DESIGN.md)
-- [产品演进路线图 Roadmap（`v0.7.0` – `v1.0`）](docs/ROADMAP.md)
+- [产品演进路线图 Roadmap（`v0.7.2` – `v1.0`）](docs/ROADMAP.md)
 - [ADR-0001：架构基线](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002：M1 只读隔离边界](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003：M1.5 受控执行与 SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

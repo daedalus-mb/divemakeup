@@ -24,7 +24,7 @@
 <p>
   <a href="#vous-cherchez-une-alternative-open-source-à-skydive">Alternative à Skydive</a> ·
   <a href="#captures-décran">Captures</a> ·
-  <a href="#nouveautés-de-la-v070">Nouveautés v0.7.0</a> ·
+  <a href="#nouveautés-de-la-v072">Nouveautés v0.7.2</a> ·
   <a href="https://dive.makeup/fr/skills">Catalogue de Skills</a> ·
   <a href="#téléchargements-et-plateformes-prises-en-charge">Téléchargements</a> ·
   <a href="#démarrage-rapide">Démarrage rapide</a> ·
@@ -42,7 +42,7 @@
 
 Si vous appréciez l'annotation d'écran en direct et le guidage vocal initiés par **OpenAI Skydive**, mais que vous avez besoin de **Windows 10/11 et Linux**, de la **compatibilité macOS 14+**, d'une **auditabilité open-source totale** ou de **vos propres clés API (BYOK) et d'un tutorat local à 0 €**, **Dive Makeup** a été conçu from scratch en clean-room exactement pour cela :
 
-| Dimension | OpenAI Skydive (Propriétaire) | Dive Makeup v0.7.0 (Alternative Open-Source) |
+| Dimension | OpenAI Skydive (Propriétaire) | Dive Makeup v0.7.2 (Alternative Open-Source) |
 | :--- | :--- | :--- |
 | **Systèmes supportés** | macOS 26+ uniquement au lancement | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **Licence &amp; Runtime** | Compagnon fermé intégré à ChatGPT | **100 % Clean-Room Apache-2.0** Go pur + MyGo `v1.0.0-beta.14` Native GPU (~30 Mo RSS, zéro Electron/WebView) |
@@ -55,43 +55,53 @@ Si vous appréciez l'annotation d'écran en direct et le guidage vocal initiés 
 
 ## Captures d'écran
 
-Toutes les captures ci-dessous proviennent directement de Dive Makeup exécuté nativement sur macOS 14 Sonoma (2× Retina CoreText) et Windows 11 24H2 (Direct3D 11).
+Toutes les captures ci-dessous proviennent directement de Dive Makeup `v0.7.2` exécuté nativement sur macOS (2× Retina CoreText) et Windows 11 24H2 (Direct3D 11).
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/fr/macos-real-desktop.png" width="100%" alt="LiveBar flottante Dive Makeup sur bureau macOS 14 Sonoma réel" />
-      <br /><sub><strong>macOS 14 Sonoma réel (2× Retina)</strong> — Barre de menus native + LiveBar flottante protégée contre les clics</sub>
+      <img src="./docs/screenshots/fr/macos-real-desktop.png" width="100%" alt="LiveBar flottante Dive Makeup sur bureau macOS réel" />
+      <br /><sub><strong>macOS réel (2× Retina)</strong> — Barre de menus native + LiveBar flottante &amp; Centre de contrôle</sub>
     </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/en/windows-real-desktop.png" width="100%" alt="Dive Makeup LiveBar et Onboarding sur bureau Windows 11 24H2 réel" />
-      <br /><sub><strong>Windows 11 24H2 réel (D3D11)</strong> — LiveBar flottante + Onboarding à permissions minimales</sub>
+      <br /><sub><strong>Windows 11 24H2 réel (D3D11)</strong> — Île Flottante véritablement transparente + Onboarding minimal</sub>
     </td>
   </tr>
   <tr>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/fr/onboarding-models.png" width="100%" alt="Configuration symétrique des modèles 2+2" />
+      <br /><sub><strong>Configuration symétrique 2+2 (NOUVEAU)</strong> — Plateformes IA multi-modèles, ponts CLI lecture seule, LLM locaux 5 backends &amp; clés API</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/fr/skills-practice.png" width="100%" alt="Desktop Skills et pratique en 8 langues" />
+      <br /><sub><strong>Desktop Skills &amp; Pratique (NOUVEAU)</strong> — 13 Skills visuels officiels signés en 8 langues UI + Record a Skill</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/fr/control-center-cli-bridge.png" width="100%" alt="Panneau de pont d'abonnement CLI lecture seule" />
+      <br /><sub><strong>Pont d'abonnement CLI (NOUVEAU)</strong> — Codex, OpenCode, Claude Code, Pi &amp; Tier-2 vérifiés en lecture seule (builds Direct)</sub>
+    </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/fr/control-center-models.png" width="100%" alt="Centre de contrôle des modèles et profils" />
       <br /><sub><strong>Studio Modèles Master-Detail (Modèle principal)</strong> — Qwen3.8 Omni, Gemini 4 Live, OpenAI Realtime, Doubao-Seed-Realtime-1.0 et Responses API</sub>
     </td>
+  </tr>
+  <tr>
     <td width="50%" align="center">
       <img src="./docs/screenshots/fr/control-center-decision.png" width="100%" alt="Routage des rôles L1, L2 et L3" />
       <br /><sub><strong>Routage par rôle (L1 / L2 / L3)</strong> — Attribution indépendante pour Décision, Grounding visuel, Planificateur &amp; Voix</sub>
     </td>
-  </tr>
-  <tr>
     <td width="50%" align="center">
       <img src="./docs/screenshots/fr/control-center-local-engine.png" width="100%" alt="Moteur local 5 backends Dive Makeup (Intégré, Ollama, LM Studio, Lemonade, oMLX)" />
       <br /><sub><strong>Moteur local 5 backends</strong> — <code>llama-server</code> géré (Thin et Bundled) + Ollama / LM Studio / AMD Lemonade / Apple oMLX</sub>
     </td>
-    <td width="50%" align="center">
-      <img src="./docs/screenshots/fr/onboarding-practice.png" width="100%" alt="Bacs à sable hors-ligne intégrés Dive Makeup" />
-      <br /><sub><strong>3 bacs à sable hors-ligne intégrés</strong> — Testez immédiatement le guidage visuel sans clé API</sub>
-    </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/fr/control-center-grounding.png" width="100%" alt="Coffre-fort de clés API dans le trousseau système" />
-      <br /><sub><strong>Coffre-fort de clés API</strong> — Stockage unifié dans le trousseau OS avec tests de connexion par fournisseur</sub>
+      <img src="./docs/screenshots/fr/control-center-grounding.png" width="100%" alt="Coffre-fort de clés API sur 10 plateformes dans le trousseau système" />
+      <br /><sub><strong>Coffre OS Keychain 10 plateformes</strong> — Stockage unifié dans le trousseau OS avec tests de connexion par fournisseur</sub>
     </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/fr/control-center-permissions.png" width="100%" alt="Cartes de permissions multi-écrans" />
@@ -100,8 +110,8 @@ Toutes les captures ci-dessous proviennent directement de Dive Makeup exécuté 
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/fr/isolated-approval.png" width="100%" alt="Fenêtre d'approbation isolée M1.5" />
-      <br /><sub><strong>Approbation isolée M1.5</strong> — Processus OS distinct, lecture jusqu'en bas + clic souris armé 350ms</sub>
+      <img src="./docs/screenshots/fr/isolated-approval.png" width="100%" alt="Fenêtre d'approbation isolée M1.5 460×280 en coin sûr" />
+      <br /><sub><strong>Approbation isolée 460×280</strong> — Synchronisée Broker via <code>MsgApprovalWindowBounds</code> + clic souris armé 350ms</sub>
     </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/fr/replay-timeline.png" width="100%" alt="Chronologie Replay GPU native" />
@@ -111,7 +121,7 @@ Toutes les captures ci-dessous proviennent directement de Dive Makeup exécuté 
 </table>
 
 <details>
-<summary><strong>Plus d'écrans 2× Retina (Accueil et garde-fous de confidentialité)</strong></summary>
+<summary><strong>Plus d'écrans 2× Retina (Accueil, bacs à sable, confidentialité &amp; réglages généraux)</strong></summary>
 
 <table>
   <tr>
@@ -120,8 +130,18 @@ Toutes les captures ci-dessous proviennent directement de Dive Makeup exécuté 
       <br /><sub><strong>Onboarding sans friction</strong> — Présentation M1 lecture seule &amp; accès immédiat aux bacs à sable hors ligne</sub>
     </td>
     <td width="50%" align="center">
+      <img src="./docs/screenshots/fr/onboarding-practice.png" width="100%" alt="Bacs à sable hors-ligne intégrés Dive Makeup" />
+      <br /><sub><strong>3 bacs à sable hors-ligne intégrés</strong> — Testez immédiatement le guidage visuel sans clé API</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
       <img src="./docs/screenshots/fr/control-center-privacy.png" width="100%" alt="Garde-fous de confidentialité et de budget" />
       <br /><sub><strong>Confidentialité &amp; Budget</strong> — Pause automatique sur gestionnaires de mots de passe, Private Mode &amp; plafonds</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/fr/control-center-general.png" width="100%" alt="Réglages généraux (8 langues, thème, position LiveBar &amp; raccourcis)" />
+      <br /><sub><strong>Général</strong> — 8 langues UI, thème clair/sombre/système, position LiveBar &amp; raccourcis globaux</sub>
     </td>
   </tr>
 </table>
@@ -130,7 +150,20 @@ Toutes les captures ci-dessous proviennent directement de Dive Makeup exécuté 
 
 ---
 
-## Nouveautés de la v0.7.0
+## Nouveautés de la v0.7.2
+
+`v0.7.2` apporte une **composition véritablement transparente de l'Île Flottante &amp; du MiniOrb sous Windows 11 (zéro dalle Acrylic DWM / ghosting)**, l'**activation pré-sonde de `WDA_EXCLUDEFROMCAPTURE`** et l'**élimination des interblocages AB-BA**, tout en consolidant la **configuration symétrique 2+2**, le **coffre OS Keychain 10 plateformes**, les **13 Desktop Skills en 8 langues** et l'**approbation isolée `460×280` synchronisée avec le Broker** de `v0.7.1` :
+
+| Pilier | Apports v0.7.1 – v0.7.2 |
+| :--- | :--- |
+| **Île Flottante 260×44 + MiniOrb 44×44** | Glisser-déposer fluide et **composition véritablement transparente sous Windows 11** (zéro dalle Acrylic DWM ni ghosting) et **macOS 26 Tahoe**, avec `MiniOrb` repliable et `IslandSheet` de `368px`. |
+| **Onboarding symétrique 2+2** | Assistant en 4 étapes proposant symétriquement **Plateformes IA multi-modèles / Ponts CLI lecture seule (builds Direct) / LLM locaux 5 backends / Clés API standard**, avec puces recommandées par rôle et ID personnalisés. |
+| **Coffre OS Keychain 10 plateformes** | Stockage natif unifié sur 10 plateformes (dont **BigModel**, **ModelScope**, **Vercel AI Gateway**, **AMD Lemonade**, **Apple oMLX**) et **ports loopback personnalisés persistants pour Ollama / LM Studio**. |
+| **13 Desktop Skills officiels (8 langues UI)** | Les 13 guides visuels officiels sont localisés en **8 langues d'interface** tout en conservant des définitions **`SKILL.md` canoniques en anglais** et une **isolation stricte de provenance officielle**. |
+| **Sécurité &amp; stabilité** | Approbation isolée **`460×280` en coin sûr** synchronisée avec le Broker (`MsgApprovalWindowBounds`), **activation pré-sonde de `WDA_EXCLUDEFROMCAPTURE` sous Windows**, **élimination d'interblocage AB-BA**, **plancher de confidentialité UAC 8 langues &amp; Polkit**, **`RedactUserHomePath` sans regex** et licence standard **`Apache-2.0` `LICENSE`**. |
+
+<details>
+<summary><strong>Socle v0.7.0 (Île Flottante, registre 10 plateformes &amp; Issues #11 / #12)</strong></summary>
 
 `v0.7.0` réinvente l'expérience bureau au quotidien avec l'**Île Flottante (`260×44` LiveBar + `368px` IslandSheet + 8 lignes de réglages rapides)**, un **Onboarding cinématique en 4 étapes avec choix IA 1+3**, un **registre unifié de clés sur 10 plateformes &amp; ponts d'abonnement CLI en lecture seule**, une **mascotte pilotée par RMS audio temps réel &amp; animations overlay nouvelle génération**, ainsi que la **localisation intégrale en 8 langues et la fiabilité d'affichage macOS (Issues #11 &amp; #12)** :
 
@@ -141,6 +174,8 @@ Toutes les captures ci-dessous proviennent directement de Dive Makeup exécuté 
 | **Registre 10 plateformes &amp; ponts CLI (`!mas && !msstore`)** | Registre transactionnel unifié sur **10 plateformes** (`Bailian/DashScope`, `Google Gemini`, `OpenAI`, `Volcengine Doubao` avec séparation honnête double clé, `DeepSeek`, `Zhipu BigModel`, `ModelScope`, `OpenRouter`, `Vercel AI Gateway`, `Custom/LAN` avec `AllowLANPlaintextHTTP` opt-in excluant IPv6 IMDS). Les **ponts d'abonnement CLI en lecture seule** hors processus dans `cmd/dive-runtime` (`Codex App-Server`, `OpenCode ACP`, `Claude Code`, `Pi RPC`, Tier-2 ACP) sont isolés derrière `MsgCLIBridge` (`RoleUI` uniquement) et exclus des builds Mac App Store (`-tags=mygo_appstore,mas`) &amp; Microsoft Store (`-tags=msstore`) (Gate 7 : zéro `os/exec`). |
 | **RMS audio temps réel, earcons anti-écho &amp; animations** | Side-tap atomique sans verrou animant une **mascotte expressive à 9 états &amp; onde en direct** ; earcons anti-écho (`PlayCueFloat32`) protégés par `EchoGate` ; jetons de thème **WCAG AA (`>= 4.5:1`)** avec rayons/vibrance natifs ; **voile Spotlight inversé** traversable au clic, tracés progressifs à double contour, badges numérotés adaptatifs (`1/2/3`), **curseur fantôme + ondes de clic** et arrêt `Esc` en deux temps. |
 | **Sécurité, 8 langues &amp; correctifs macOS (Issues #11 &amp; #12)** | `cmd/dive-approval` durci (échappement borné en un point unique des caractères de contrôle/bidi/`U+2028`/`U+2029`, troncature fail-closed, armement exclusif à `OnShow`, **localisation complète en 8 langues**). **Issue #11** : les réponses par défaut du tuteur suivent désormais la langue système/UI (`en`, `zh`, `zh-TW`, `ja`, `de`, `ko`, `es`, `fr`), tout comme l'Onboarding, les Réglages rapides, le menu système et `dive-approval`. **Issue #12** : purge automatique des entrées fantômes `CGDirectDisplayID` déconnectées lors du basculement/enregistrement (avec avertissement transparent), correctif `ShareFollowActive`, diagnostics explicites lorsque ScreenCaptureKit ne retourne aucun écran et affichage exact des ID d'écrans autorisés/manquants dans `--doctor`. |
+
+</details>
 
 <details>
 <summary><strong>Points forts v0.6.0 (Écosystème Desktop Skills, signature Ed25519 &amp; double boutique)</strong></summary>
@@ -230,9 +265,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.0 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.0 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.0 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.2 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.2 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.2 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -277,7 +312,8 @@ Pour la vérification automatisée sur bureaux réels, consultez **[`qa/README.m
 | :--- | :--- | :--- |
 | **`v0.2` – `v0.5`** | Publié | Isolation multi-processus (`ADR-0001`–`0006`), M1 lecture seule &amp; M1.5 `SafetyBroker`, studio 4 niveaux, moteur local 5 backends, Doubao/Responses, MCP 2.0, Linux M4 &amp; S01–S32 |
 | **`v0.6.0`** | Publié | **Écosystème Desktop Skills** (`dive.makeup/fr/skills`, 13 packs visuels Apache-2.0 signés, `SKILL.md`, Record a Skill) &amp; **conformité / packaging double boutique** (consentement IA, MAS 0-SPI &amp; MS Store WACK 24/24) |
-| **`v0.7.0`** | **Publié (Actuel)** | **Île Flottante (`260×44` + `368px` IslandSheet) &amp; 8 lignes de réglages rapides**, Onboarding 4 étapes &amp; IA 1+3, registre 10 plateformes, ponts CLI lecture seule (`!mas && !msstore`), mascotte RMS &amp; animations overlay, `dive-approval` 8 langues &amp; **Issues #11 &amp; #12** |
+| **`v0.7.0`** | Publié | **Île Flottante (`260×44` + `368px` IslandSheet) &amp; 8 lignes de réglages rapides**, Onboarding 4 étapes &amp; IA 1+3, registre 10 plateformes, ponts CLI lecture seule (`!mas && !msstore`), mascotte RMS &amp; animations overlay, `dive-approval` 8 langues &amp; **Issues #11 &amp; #12** |
+| **`v0.7.1` – `v0.7.2`** | **Publié (Actuel)** | **Île Flottante &amp; `44×44` MiniOrb véritablement transparents sous Windows 11**, **configuration symétrique 2+2**, **coffre OS Keychain 10 plateformes** + ports loopback persistants, **13 Desktop Skills (8 langues UI)**, approbation `460×280` synchronisée (`MsgApprovalWindowBounds`), `WDA_EXCLUDEFROMCAPTURE` pré-sonde, élimination deadlock AB-BA, plancher UAC/Polkit 8 langues, `RedactUserHomePath` sans regex &amp; `LICENSE` `Apache-2.0` standard |
 | **`v0.8` – `v0.9`** | Prévu | Mémoire contextuelle chiffrée par tâche, **`Dive Runtime`** SDK Go headless pour agents &amp; **`Dive Benchmark`** suite d'évaluation publique reproductible |
 | **`v1.0`** | Prévu | Certification multiplateforme stable, audit de sécurité externe &amp; distribution complète boutiques / gestionnaires de paquets |
 
@@ -291,7 +327,7 @@ Dive Makeup est une implémentation **100 % Clean-Room Apache-2.0**, sans aucun 
 - [Politique de confidentialité (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [Centre d'assistance (`dive.makeup/support`)](https://dive.makeup/support)
 - [Spécification de design Glacier Ceramic &amp; Liquid Glass](docs/DESIGN.md)
-- [Feuille de route produit (`v0.7.0` – `v1.0`)](docs/ROADMAP.md)
+- [Feuille de route produit (`v0.7.2` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001 : Architecture de référence](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002 : Frontières lecture seule M1](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003 : Exécution contrôlée M1.5 &amp; SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

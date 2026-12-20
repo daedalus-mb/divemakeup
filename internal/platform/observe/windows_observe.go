@@ -511,12 +511,11 @@ func (b *windowsBackend) CaptureDisplays(
 				return nil, privacy.ErrCaptureBlockedSensitive
 			}
 			ib := img.Bounds()
-			exclState := privacy.ExclusionConfigured
+			exclState := windowsCaptureExclusionState(len(unprotectedOwnRectsGlobal))
 			var ownMaskRects []image.Rectangle
 			if len(unprotectedOwnRectsGlobal) > 0 {
 				// Only mask own windows that failed WDA_EXCLUDEFROMCAPTURE so an already-protected
 				// full-screen transparent Overlay is never needlessly blacked out.
-				exclState = privacy.ExclusionFallbackMasked
 				ownMaskRects = projectPhysicalRectsToImage(unprotectedOwnRectsGlobal, disp, ib.Dx(), ib.Dy())
 			}
 			out = append(out, privacy.RawDisplayFrame{
@@ -540,13 +539,18 @@ func (b *windowsBackend) CaptureDisplays(
 			return nil, privacy.ErrCaptureBlockedSensitive
 		}
 		ib := gdiImg.Bounds()
+		gdiExcl := windowsCaptureExclusionState(len(unprotectedOwnRectsGlobal))
+		var gdiOwnMaskRects []image.Rectangle
+		if len(unprotectedOwnRectsGlobal) > 0 {
+			gdiOwnMaskRects = projectPhysicalRectsToImage(unprotectedOwnRectsGlobal, disp, ib.Dx(), ib.Dy())
+		}
 		out = append(out, privacy.RawDisplayFrame{
 			Display:                disp,
 			Image:                  gdiImg,
 			SensitiveRegions:       projectPhysicalRectsToImage(sensRectsGlobal, disp, ib.Dx(), ib.Dy()),
-			OwnWindowRegions:       projectPhysicalRectsToImage(unprotectedOwnRectsGlobal, disp, ib.Dx(), ib.Dy()),
+			OwnWindowRegions:       gdiOwnMaskRects,
 			WindowBoundsInPhysical: true,
-			Exclusion:              privacy.ExclusionFallbackMasked,
+			Exclusion:              gdiExcl,
 		})
 	}
 	return out, nil

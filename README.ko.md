@@ -24,7 +24,7 @@
 <p>
   <a href="#오픈소스-skydive-대안을-찾고-계신가요">Skydive 비교</a> ·
   <a href="#제품-스크린샷">스크린샷</a> ·
-  <a href="#v070-주요-업데이트">v0.7.0 새 기능</a> ·
+  <a href="#v072-주요-업데이트">v0.7.2 새 기능</a> ·
   <a href="https://dive.makeup/ko/skills">스킬 카탈로그</a> ·
   <a href="#다운로드-및-지원-플랫폼">다운로드</a> ·
   <a href="#빠른-시작">빠른 시작</a> ·
@@ -42,7 +42,7 @@
 
 **OpenAI Skydive**가 선보인 실시간 화면 주석과 음성 데스크톱 가이드 워크플로를 좋아하지만 **Windows 10/11 및 Linux 지원**, **macOS 14+ 호환성**, **완전한 오픈소스 감사 가능성**, 또는 **BYOK(개인 API 키 사용) 및 내장 로컬 모델 기반 $0 튜터링**이 필요하다면 **Dive Makeup**이 바로 그 목적을 위해 클린룸 방식으로 처음부터 설계된 대안입니다.
 
-| 비교 항목 | OpenAI Skydive (독점 소프트웨어) | Dive Makeup v0.7.0 (오픈소스 대안) |
+| 비교 항목 | OpenAI Skydive (독점 소프트웨어) | Dive Makeup v0.7.2 (오픈소스 대안) |
 | :--- | :--- | :--- |
 | **지원 OS** | 출시 기준 macOS 26+ 전용 | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **라이선스 및 런타임** | ChatGPT 내장 클로즈드 클라이언트 | **100% 클린룸 Apache-2.0** 순수 Go + MyGo `v1.0.0-beta.14` 네이티브 GPU (~30 MB RSS, Electron/WebView 없음) |
@@ -55,43 +55,53 @@
 
 ## 제품 스크린샷
 
-아래 스크린샷은 모두 실제 macOS 14 Sonoma(2× Retina CoreText) 및 Windows 11 24H2(Direct3D 11) 환경에서 실행된 Dive Makeup 화면을 직접 캡처한 것입니다.
+아래 스크린샷은 모두 실제 macOS(2× Retina CoreText) 및 Windows 11 24H2(Direct3D 11) 환경에서 실행된 Dive Makeup `v0.7.2` 화면을 직접 캡처한 것입니다.
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/ko/macos-real-desktop.png" width="100%" alt="실제 macOS 14 Sonoma 데스크톱의 Dive Makeup LiveBar" />
-      <br /><sub><strong>실제 macOS 14 Sonoma (2× Retina)</strong> — 네이티브 메뉴 막대 + 플로팅 클릭 안전 LiveBar</sub>
+      <img src="./docs/screenshots/ko/macos-real-desktop.png" width="100%" alt="실제 macOS 데스크톱의 Dive Makeup LiveBar" />
+      <br /><sub><strong>실제 macOS (2× Retina)</strong> — 네이티브 메뉴 막대 + 플로팅 클릭 안전 LiveBar 및 제어 센터</sub>
     </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/en/windows-real-desktop.png" width="100%" alt="실제 Windows 11 24H2 데스크톱의 Dive Makeup" />
-      <br /><sub><strong>실제 Windows 11 24H2 (D3D11)</strong> — 플로팅 LiveBar + 최소 권한 온보딩</sub>
+      <br /><sub><strong>실제 Windows 11 24H2 (D3D11)</strong> — 완전 투명 플로팅 아일랜드 + 최소 권한 온보딩</sub>
     </td>
   </tr>
   <tr>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/ko/onboarding-models.png" width="100%" alt="Dive Makeup 대칭 2+2 모델 설정 온보딩" />
+      <br /><sub><strong>대칭 2+2 모델 설정 (신규)</strong> — 멀티 모델 AI 플랫폼, 읽기 전용 CLI 구독 브리지, 5백엔드 로컬 LLM 및 API 키</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/ko/skills-practice.png" width="100%" alt="Dive Makeup 8개 언어 데스크톱 스킬 및 연습" />
+      <br /><sub><strong>8개 언어 데스크톱 스킬 및 연습 (신규)</strong> — 13개 공식 서명 시각 스킬 + Record a Skill</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/ko/control-center-cli-bridge.png" width="100%" alt="Dive Makeup 읽기 전용 CLI 구독 브리지" />
+      <br /><sub><strong>CLI 구독 브리지 (신규)</strong> — 검증된 읽기 전용 Codex, OpenCode, Claude Code, Pi 및 Tier-2 CLI (Direct 빌드)</sub>
+    </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/ko/control-center-models.png" width="100%" alt="Dive Makeup 모델 및 키 제어 센터" />
       <br /><sub><strong>2단 마스터 모델 스튜디오 (필수 기본 모델)</strong> — Qwen3.8 Omni · Gemini 4 Live · OpenAI Realtime · Doubao-Seed-Realtime-1.0 · Responses API</sub>
     </td>
+  </tr>
+  <tr>
     <td width="50%" align="center">
       <img src="./docs/screenshots/ko/control-center-decision.png" width="100%" alt="L1/L2/L3 역할 라우팅 화면" />
       <br /><sub><strong>역할 라우팅 (L1 / L2 / L3)</strong> — 의사결정·시각 그라운딩·심층 계획·음성을 독립적으로 라우팅</sub>
     </td>
-  </tr>
-  <tr>
     <td width="50%" align="center">
       <img src="./docs/screenshots/ko/control-center-local-engine.png" width="100%" alt="Dive Makeup 5백엔드 로컬 엔진 (내장 llama-server / Ollama / LM Studio / Lemonade / oMLX)" />
       <br /><sub><strong>통합 5백엔드 로컬 엔진</strong> — 관리형 <code>llama-server</code> (Thin / Bundled) + Ollama / LM Studio / AMD Lemonade / Apple oMLX</sub>
     </td>
-    <td width="50%" align="center">
-      <img src="./docs/screenshots/ko/onboarding-practice.png" width="100%" alt="Dive Makeup 오프라인 연습 샌드박스" />
-      <br /><sub><strong>내장 오프라인 연습 샌드박스 3종</strong> — API 키 없이 즉시 화면 원형 가이드 체험</sub>
-    </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/ko/control-center-grounding.png" width="100%" alt="OS 키체인 연동 API 키 보관함" />
-      <br /><sub><strong>API 키 보관함</strong> — OS 키체인 통합 자격 증명 저장소 + 공급자별 연결 테스트</sub>
+      <img src="./docs/screenshots/ko/control-center-grounding.png" width="100%" alt="OS 키체인 연동 10개 플랫폼 API 키 보관함" />
+      <br /><sub><strong>10개 플랫폼 OS 키체인 보관함</strong> — 통합 자격 증명 저장소 + 공급자별 연결 테스트</sub>
     </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/ko/control-center-permissions.png" width="100%" alt="멀티 디스플레이 권한 설정 화면" />
@@ -100,8 +110,8 @@
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/ko/isolated-approval.png" width="100%" alt="M1.5 격리 승인 창" />
-      <br /><sub><strong>M1.5 격리 승인 창</strong> — 별도 OS 프로세스, 끝까지 읽기 + 350ms 무장 후 새 마우스 클릭 필수</sub>
+      <img src="./docs/screenshots/ko/isolated-approval.png" width="100%" alt="M1.5 460×280 안전 코너 격리 승인 창" />
+      <br /><sub><strong>460×280 안전 코너 격리 승인 창</strong> — <code>MsgApprovalWindowBounds</code> 동기화 + 350ms 무장 클릭</sub>
     </td>
     <td width="50%" align="center">
       <img src="./docs/screenshots/ko/replay-timeline.png" width="100%" alt="네이티브 GPU 리플레이 타임라인" />
@@ -111,7 +121,7 @@
 </table>
 
 <details>
-<summary><strong>추가 2× Retina 화면 (온보딩 및 개인정보 보호 가드레일)</strong></summary>
+<summary><strong>추가 2× Retina 화면 (온보딩, 오프라인 샌드박스, 개인정보 보호 및 일반 설정)</strong></summary>
 
 <table>
   <tr>
@@ -120,8 +130,18 @@
       <br /><sub><strong>간편한 초기 안내</strong> — M1 읽기 전용 튜터 소개 및 오프라인 연습 샌드박스 바로 시작</sub>
     </td>
     <td width="50%" align="center">
+      <img src="./docs/screenshots/ko/onboarding-practice.png" width="100%" alt="Dive Makeup 오프라인 연습 샌드박스" />
+      <br /><sub><strong>내장 오프라인 연습 샌드박스 3종</strong> — API 키 없이 즉시 화면 원형 가이드 체험</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
       <img src="./docs/screenshots/ko/control-center-privacy.png" width="100%" alt="개인정보 보호 및 예산 가드레일" />
       <br /><sub><strong>개인정보 및 예산 가드레일</strong> — 비밀번호 관리자 자동 일시정지, Private Mode 및 일일 지출 한도</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/ko/control-center-general.png" width="100%" alt="Dive Makeup 일반 설정 (8개 언어, 테마, LiveBar 위치 및 단축키)" />
+      <br /><sub><strong>일반 설정</strong> — 8개 언어 전환, 라이트/다크/시스템 테마, LiveBar 위치 및 전역 단축키</sub>
     </td>
   </tr>
 </table>
@@ -130,7 +150,20 @@
 
 ---
 
-## v0.7.0 주요 업데이트
+## v0.7.2 주요 업데이트
+
+`v0.7.2`는 **Windows 11 완전 투명 플로팅 아일랜드 &amp; MiniOrb 합성(DWM 아크릴 슬랩/잔상 제거)**, **프로브 전 `WDA_EXCLUDEFROMCAPTURE` 활성화**, **AB-BA 교착 상태 제거**를 제공하며, `v0.7.1`의 **대칭 2+2 모델 설정**, **10개 플랫폼 OS 키체인 보관함**, **8개 언어 데스크톱 스킬**, **Broker 동기화 `460×280` 안전 코너 격리 승인**을 통합합니다:
+
+| 핵심 축 | v0.7.1 – v0.7.2 구현 사항 |
+| :--- | :--- |
+| **260×44 플로팅 아일랜드 + 44×44 MiniOrb** | 부드러운 자유 드래그와 **Windows 11 완전 투명 합성**(DWM 아크릴 슬랩·잔상 제로) 및 **macOS 26 Tahoe** 지원, 접이식 `44×44` MiniOrb와 `368px` 빠른 설정 `IslandSheet` 결합. |
+| **대칭 2+2 모델 설정 온보딩** | 4단계 온보딩에서 **멀티 모델 AI 플랫폼 / 읽기 전용 CLI 구독 브리지(Direct 빌드) / 5백엔드 로컬 LLM / 표준 API 키** 중 선택하며 역할별 추천 모델 칩과 사용자 정의 모델 ID를 지원합니다. |
+| **10개 플랫폼 OS 키체인 보관함** | **Zhipu BigModel**, **ModelScope**, **Vercel AI Gateway**, **AMD Lemonade**, **Apple oMLX**를 포함한 10개 플랫폼 통합 키체인 보관함과 **Ollama / LM Studio 사용자 지정 루프백 포트** 영구 저장을 지원합니다. |
+| **13개 공식 데스크톱 스킬 (8개 언어 UI)** | 통합 **스킬 및 연습** 패널의 13개 공식 스킬을 **8개 UI 언어**로 현지화하면서 **정식 영어 `SKILL.md` 정의**와 **공식 출처 격리**를 유지합니다. |
+| **보안 및 안정성 강화** | Broker 동기화 **`460×280` 안전 코너 격리 승인 창**(`MsgApprovalWindowBounds`), **프로브 전 Windows `WDA_EXCLUDEFROMCAPTURE` 활성화**, **AB-BA 교착 상태 제거**, **8개 언어 UAC 및 시스템 고정 Polkit 개인정보 보호 하한**, 정규식 없는 전체 문자열 **`RedactUserHomePath`**, 표준 **`Apache-2.0` `LICENSE`** 적용. |
+
+<details>
+<summary><strong>v0.7.0 기반 주요 사항 (플로팅 아일랜드 · 10개 플랫폼 레지스트리 · Issues #11 &amp; #12)</strong></summary>
 
 `v0.7.0`은 **새로 설계된 플로팅 아일랜드(`260×44` LiveBar + `368px` IslandSheet + 8행 빠른 설정)**, **4단계 온보딩 및 1+3 AI 설정**, **10개 플랫폼 단일 키 레지스트리 &amp; 프로세스 외부 읽기 전용 CLI 구독 브리지**, **실시간 오디오 RMS 마스코트 &amp; 차세대 오버레이 모션**, 그리고 **8개 언어 기본 응답 및 macOS 디스플레이 인증 수정(Issues #11 &amp; #12)**으로 일상적인 데스크톱 경험을 새롭게 정의합니다:
 
@@ -141,6 +174,8 @@
 | **10개 플랫폼 키 레지스트리 &amp; CLI 브리지(`!mas && !msstore`)** | 통합 트랜잭션 **10개 플랫폼 단일 키 레지스트리**(`Bailian/DashScope`, `Google Gemini`, `OpenAI`, 듀얼 키 분리 `Volcengine Doubao`, `DeepSeek`, `Zhipu BigModel`, `ModelScope`, `OpenRouter`, `Vercel AI Gateway`, IPv6 IMDS 제외 옵트인 `AllowLANPlaintextHTTP` 지원 `Custom/LAN`). `cmd/dive-runtime` 내 프로세스 외부 읽기 전용 **CLI 구독 브리지**(`Codex App-Server`, `OpenCode ACP`, `Claude Code`, `Pi RPC`, Tier-2 ACP)는 `MsgCLIBridge`(`RoleUI` 전용) 뒤에 격리되며 Mac App Store(`-tags=mygo_appstore,mas`) 및 Microsoft Store(`-tags=msstore`) 빌드에서 완전히 제외됩니다(Gate 7: 스토어 바이너리 내 `os/exec` 제로). |
 | **실시간 오디오 RMS · 에코 방지 효과음 · 오버레이 모션** | 락프리 원자적 오디오 RMS 사이드탭이 **9상태 표현형 마스코트 및 실시간 파형**을 구동하며, `EchoGate` 뒤의 에코 안전 효과음(`PlayCueFloat32`), **WCAG AA(`>= 4.5:1`)** 대비 검증 테마 토큰과 OS 네이티브 곡률/바이브런시, 클릭 투과 역방향 **Spotlight 스크림**, 이중 획 점진 주석, WCAG 적응형 번호 배지(`1/2/3`), **고스트 커서 + 클릭 리플**, 2단계 `Esc` 제어를 지원합니다. |
 | **보안 · 8개 언어화 · macOS 디스플레이 수정(Issues #11 &amp; #12)** | `cmd/dive-approval` 강화(단일 지점 유계 Unicode 제어/양방향/`U+2028`/`U+2029` 이스케이프, fail-closed 절단, `OnShow` 전용 무장 시작, **8개 언어 완전 현지화**). **Issue #11**: 기본 AI 튜터 응답이 시스템/UI 언어(`en`, `zh`, `zh-TW`, `ja`, `de`, `ko`, `es`, `fr`)를 자동으로 따르며 온보딩·빠른 설정·트레이·`dive-approval` 전반에 8개 언어를 지원합니다. **Issue #12**: 전환/저장 시 연결 해제된 `CGDirectDisplayID` 고스트 항목을 자동 정리(투명 경고 표시)하고, `ShareFollowActive` 폴백을 수정하며, ScreenCaptureKit 빈 디스플레이 드롭을 실행 가능한 권한 진단으로 교체하고, `--doctor`가 승인/누락 디스플레이 ID를 정확히 보고하도록 업그레이드했습니다. |
+
+</details>
 
 <details>
 <summary><strong>v0.6.0 주요 업데이트 (데스크톱 스킬 생태계 · Ed25519 서명 · 듀얼 스토어 준비)</strong></summary>
@@ -233,9 +268,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.0 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.0 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.0 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.2 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.2 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.2 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -280,7 +315,8 @@ make visual-offline
 | :--- | :--- | :--- |
 | **`v0.2` – `v0.5`** | 출시됨 | 멀티프로세스 격리(`ADR-0001`–`0006`), M1 읽기 전용 및 M1.5 `SafetyBroker`, 4단계 모델 스튜디오, 5백엔드 로컬 엔진, Doubao/Responses, MCP 2.0, Linux M4, S01–S32 보안 강화 |
 | **`v0.6.0`** | 출시됨 | **데스크톱 스킬 생태계**(`dive.makeup/ko/skills`, 13개 서명 Apache-2.0 시각 팩, `SKILL.md` 호환, Record a Skill) 및 **듀얼 스토어 준수/패키징**(동의 게이트, MAS 0-SPI, MS Store WACK 24/24) |
-| **`v0.7.0`** | **출시됨 (최신)** | **플로팅 아일랜드(`260×44` + `368px` IslandSheet) &amp; 8행 빠른 설정**, 4단계 온보딩 &amp; 1+3 AI 설정, 10개 플랫폼 키 레지스트리, 읽기 전용 CLI 브리지(`!mas && !msstore`), 오디오 RMS 마스코트 &amp; 오버레이 모션, 8개 언어 강화 `dive-approval`, **Issues #11 &amp; #12** 수정 |
+| **`v0.7.0`** | 출시됨 | **플로팅 아일랜드(`260×44` + `368px` IslandSheet) &amp; 8행 빠른 설정**, 4단계 온보딩 &amp; 1+3 AI 설정, 10개 플랫폼 키 레지스트리, 읽기 전용 CLI 브리지(`!mas && !msstore`), 오디오 RMS 마스코트 &amp; 오버레이 모션, 8개 언어 강화 `dive-approval`, **Issues #11 &amp; #12** 수정 |
+| **`v0.7.1` – `v0.7.2`** | **출시됨 (최신)** | **Windows 11 완전 투명 플로팅 아일랜드 &amp; `44×44` MiniOrb 합성**, **대칭 2+2 모델 설정**, **10개 플랫폼 OS 키체인** + 사용자 지정 루프백 포트 영구 저장, **13개 공식 데스크톱 스킬 (8개 언어 UI)**, Broker 동기화 `460×280` 승인(`MsgApprovalWindowBounds`), 프로브 전 `WDA_EXCLUDEFROMCAPTURE`, AB-BA 교착 상태 제거, 8개 언어 UAC/Polkit 하한, 정규식 없는 `RedactUserHomePath`, 표준 `Apache-2.0` `LICENSE` |
 | **`v0.8` – `v0.9`** | 계획됨 | 작업 범위 암호화 컨텍스트 메모리, **`Dive Runtime`** 헤드리스 Go SDK 및 **`Dive Benchmark`** 재현 가능한 공개 평가 스위트 |
 | **`v1.0`** | 계획됨 | 크로스플랫폼 안정성 인증, 외부 보안 감사 및 스토어·패키지 매니저 전체 배포 |
 
@@ -294,7 +330,7 @@ Dive Makeup은 AGPL, GPL, 미허가 또는 독점 코드와 자산을 전혀 포
 - [개인정보 처리방침 (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [지원 센터 (`dive.makeup/support`)](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass 디자인 사양](docs/DESIGN.md)
-- [제품 로드맵 (`v0.7.0` – `v1.0`)](docs/ROADMAP.md)
+- [제품 로드맵 (`v0.7.2` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: 아키텍처 베이스라인](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 읽기 전용 경계](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 제어 실행 및 SafetyBroker](docs/adr/0003-m15-controlled-execution.md)
