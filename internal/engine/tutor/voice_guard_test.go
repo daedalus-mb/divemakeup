@@ -107,10 +107,12 @@ func TestVoiceGuardPureChatZeroLatencyPassThrough(t *testing.T) {
 
 	deltaCh := make(chan string, 4)
 	releaseTurn := make(chan struct{})
+	turnEmitted := make(chan struct{})
 	prov := newStubProvider(func(_ context.Context, in realtime.TurnInput, emit func(realtime.Event)) error {
 		emit(realtime.Event{Kind: realtime.EventTranscriptDelta, SessionID: in.SessionID, Epoch: in.Epoch, TurnID: in.TurnID, Text: "Hello!"})
 		emit(realtime.Event{Kind: realtime.EventAudioDelta, SessionID: in.SessionID, Epoch: in.Epoch, TurnID: in.TurnID, AudioPCM16: make([]byte, 640)})
 		go func() {
+			defer close(turnEmitted)
 			<-releaseTurn
 			emit(realtime.Event{Kind: realtime.EventTurnComplete, SessionID: in.SessionID, Epoch: in.Epoch, TurnID: in.TurnID})
 		}()
@@ -156,6 +158,7 @@ func TestVoiceGuardPureChatZeroLatencyPassThrough(t *testing.T) {
 		t.Fatal("pure-chat audio delta did not pass through immediately")
 	}
 	close(releaseTurn)
+	<-turnEmitted
 }
 
 func TestVoiceGuardSpeculativeGateBlocksFalseClaimOnRejectFailUnknown(t *testing.T) {

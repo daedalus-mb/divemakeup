@@ -5,12 +5,17 @@ import (
 	"encoding/json"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestPrintMCPConfigHostFlagsCLI(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "dive-launcher")
+	binName := "dive-launcher"
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	bin := filepath.Join(t.TempDir(), binName)
 	build := exec.Command("go", "build", "-o", bin, ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build dive-launcher failed: %v\n%s", err, string(out))

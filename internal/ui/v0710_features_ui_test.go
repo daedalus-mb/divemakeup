@@ -816,8 +816,8 @@ func TestV0710_PTTOnsetReleaseAndLocalSTTAtomicNonCustom(t *testing.T) {
 	}
 	app.recordPTTOnset(PTTSourceQuickInput, tok)
 	app.releasePTTOnset(PTTSourceQuickInput)
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for core2.IsOnsetLocked() && time.Now().Before(deadline) {
+	deadline := time.Now().Add(2 * time.Second)
+	for (core2.IsOnsetLocked() || lastDuck.Load() != 100) && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	if core2.IsOnsetLocked() {
