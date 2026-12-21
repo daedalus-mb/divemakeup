@@ -4,11 +4,11 @@ description: >-
   Guides the user step-by-step in OBS Studio to add and configure a Noise Suppression
   audio filter (RNNoise or Speex) on the desktop microphone source in the Audio Mixer.
   Use when the user wants to reduce background fan, keyboard, or room noise on their mic.
-license: Apache-2.0
+license: LicenseRef-MITNC-1.0
 compatibility: OBS Studio 29+ on macOS, Windows, or Linux (read-only guide mode works without Accessibility write)
 metadata:
   author: divemakeup-official
-  version: "1.0.1"
+  version: "1.0.2"
   category: media
   tags: "obs,audio,microphone,noise-suppression,rnnoise,speex,filters"
 dive_desktop:

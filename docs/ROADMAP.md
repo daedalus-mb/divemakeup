@@ -1,8 +1,8 @@
 # Dive Makeup Product Roadmap
 
-> **Positioning**: **Dive Makeup — The Open-Source Desktop AI Companion.**  
+> **Positioning**: **Dive Makeup — The Source-Available Desktop AI Companion.**  
 > *See your screen. Guide your work. Stay in control.*  
-> 100% Clean-Room Apache-2.0, built with pure Go (`1.27.5`, `CGO_ENABLED=0` across 6 release architectures) + MyGo native GPU UI (zero Electron, zero WebView), strict read-only Tutor isolation (`ADR-0002`), and isolated controlled execution (`ADR-0003` / `ADR-0004`).
+> 100% Clean-Room **`MIT + NO CLAUDE License (MITNC-1.0)`** (`LicenseRef-MITNC-1.0`, Source-Available; historical releases `v0.2.0`–`v0.7.6` remain under Apache-2.0), built with pure Go (`1.27.5`, `CGO_ENABLED=0` across 6 release architectures) + MyGo native GPU UI (zero Electron, zero WebView), strict read-only Tutor isolation (`ADR-0002`), and isolated controlled execution (`ADR-0003` / `ADR-0004`).
 
 ---
 
@@ -19,9 +19,20 @@
 
 ---
 
-## Current Release — `v0.7.6` (AI Auto-Operate Defaults, One-Click Mode Switchers & Hardened Execution)
+## Current Release — `v0.7.8` (10x Skydive Execution Engine, FluidCursor 2D Comet Motion, Realtime Voice-to-Action & Cross-Platform Hardening)
 
-- **`v0.7.6`**:
+- **`v0.7.8`** *(merges `v0.7.7` directly into `v0.7.8` as the first release cut after `v0.7.6`)*:
+  - **10x Out-of-the-Box Skydive Execution Engine**: Broker-audited `open_url` / `open_app` (`<100ms` direct navigation), single-turn micro-batches (`actions[1..4]`), live Top-40 Accessibility (AX) control index with exact `element_id` targeting, multi-signal `PostVerifier`, per-action no-change loop circuit breaker, post-scroll settle, and single-key vision defaults (`Planner.SendImage = true` for Bailian, Gemini, OpenAI, OpenRouter, SiliconFlow, GLM) with generic OpenRouter upstream consent disclosure.
+  - **FluidCursor 2D Comet Motion & 0ms Post-Speech Visual Feedback**: Instant `0ms` rotating 270° ice-blue thinking scan ring upon speech/Enter, speed-driven 2D comet trail fusion (`240–1050 px/s`), 5 semantic cursor shapes (`Thinking`, `Arrow`, `PressPulse`, `IBeam`, `ScrollChevron`), calm top-center takeover toast (zero idle mouse-move spam), and experimental Windows Direct System FluidCursor.
+  - **Realtime Voice-to-Action, Stop-by-Voice & Clarification Resume**: 0ms voice execution for Qwen Omni & OpenAI Realtime (`input_audio_transcription` + `item_id` isolation), `<30ms` local 8-locale voice stop (`"停" / "stop"`), one-turn ambiguity clarification ask-back & resume, 1-click local Whisper voice fallback, and live menu-bar task timer.
+  - **Opensky-Smooth Unified Bar, Coexistence & `<250ms` Micro-Commands**: Unified floating one-bar summon (`Summon = Listen + Type`, typing auto-stops mic) with adaptive local Speak-and-Go VAD (`~340ms` short commands / `~920ms` sentences), instant focus yield back to target window with fixed `Stop` slot, and auto-reopen with retained prompt on failure; default `coexist` mouse takeover mode (ignoring accidental desk nudges while `Esc`, keyboard, clicks, drags, wheel, and voice `"Stop"` preempt in `<15ms`, plus optional `strict` mode in Control Center); macOS zero-cursor `AXPress` direct click & non-clobbering clipboard fast-paste (`NSPasteboard` / Win32 Clipboard preserving rich formats and restoring prior plain text); plus `<250ms` 0-token desktop micro-commands (scroll, 15s contextual `"a little more / scroll back"`, single-step URL/app open, safe browser hotkeys), `"show numbers"` (`1..24` async badges over live desktop & Safari `AXWebArea` controls for `"click 2"`), and smooth in-browser `AI Auto` retaining hard L3 approval floors for payments, deletes, passwords, and cross-app/terminal escalation.
+  - **Cross-Platform Deep Hardening & MITNC-1.0**: macOS ScreenCaptureKit app-level self-exclusion (`excludingApplications`, eliminating false self-pollution blocks), macOS non-US keyboard layout (`UCKeyTranslate` for AZERTY/QWERTZ/Dvorak) & granular permission cause propagation, Windows dual-monitor focus wait, Linux native pure-Go Wayland (`zwlr_virtual_pointer_v1` + `zwp_virtual_keyboard_v1` + `RemoteDesktop` Portal + X11 `XTEST`) & `evdev` physical takeover guard, and migration to **`MIT + NO CLAUDE License (MITNC-1.0)`** (`LicenseRef-MITNC-1.0`; historical `v0.2.0`–`v0.7.6` remain Apache-2.0).
+
+---
+
+## Previous Releases — `v0.7.0` – `v0.7.6`
+
+- **`v0.7.6`** (AI Auto-Operate Defaults, One-Click Mode Switchers & Hardened Execution):
   - **Direct Builds Default to AI Auto-Operate Mode**: Launches straight into `controlled_exec` + `ApprovalTierRelaxedSafe` while keeping `SafetyBroker` non-bypassable hard floors (passwords, payments, delete/send, window-close, terminal Enter, live mouse takeover, `Esc` emergency stop); MAS App Store builds stay strictly Read-Only.
   - **Prominent One-Click Mode Switchers Everywhere**: Compact LiveBar & QuickInput mode badge, QuickSettings 3-segment switcher (`AI Auto` / `Approval` / `Read-Only`), and Control Center `Execution Mode & Safety` card (persisted across restarts without silently relaxing `strict`/`standard` tiers).
   - **Automatic Screenshot Support in Execution Mode**: `vendor_fallback` and `config.provider.custom` automatically send screenshots when targeting loopback local inference or when capability-scoped `<provider>:screen` consent is granted (no redundant `Planner.SendImage` toggle; `ax_only` remains strictly respected).
@@ -29,8 +40,6 @@
   - **Security & Hardening**: Atomic `policyRevision` handoff before `executor.Execute`, fail-closed config corruption recovery, `--mcp-stdio` honors saved `approval_tier`, `reconcileBrokerTier` on hot-switch errors, shared `ClassifyRemoteAIProviderID` single source of truth, and Windows `AF_UNIX` reparse-point-safe owner-only DACL hardening (Fixes [#16](https://github.com/web-casa/divemakeup/issues/16)).
 
 ---
-
-## Previous Releases — `v0.7.0` – `v0.7.5`
 
 - **`v0.7.5`** (LiveBar Controlled Execution E2E, Qwen Realtime Tooling & Pure-Transparent macOS UI):
   - **LiveBar Controlled Execution End-to-End**: Launches `dive-runtime` with `-stdin-bootstrap`, wires durable approval continuation via `MsgActionResult`, and adds automatic Vendor Chat/VL fallback so controlled execution completes reliably from the LiveBar.

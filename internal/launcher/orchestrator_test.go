@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -951,5 +952,115 @@ func TestOrchestratorRunUIWithOptionsReadOnlyPreservesTierAndAutoStartSetsStarti
 	<-done2
 	if err != nil || st2.Mode != "tutor" || st2.ApprovalTier != "standard" {
 		t.Fatalf("expected tutor with safe fallback tier standard, got %+v err=%v", st2, err)
+	}
+}
+
+func TestOrchestratorEnableAndWaitForExecutionReadyPreserveBrokerCauseToken(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell stubs and AF_UNIX sockets")
+	}
+	if buildflags.DisableControlledExecution {
+		t.Skip("controlled execution disabled on this build")
+	}
+
+	cases := []struct {
+		name  string
+		token string
+	}{
+		{name: "input_monitoring", token: "macos_input_monitoring_required"},
+		{name: "accessibility", token: "macos_accessibility_required"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// 1. Direct waitForExecutionReady test when dive-broker exits after dial before ready.
+			sockDir, err := os.MkdirTemp("/tmp", "dv-lr-")
+			if err != nil {
+				t.Fatalf("MkdirTemp: %v", err)
+			}
+			defer func() { _ = os.RemoveAll(sockDir) }()
+			sockPath := filepath.Join(sockDir, "b.sock")
+
+			peer := ipc.PeerIdentity{PID: os.Getpid(), BinaryPath: "/test/dive-launcher"}
+			auth := ipc.NewAuthenticator(30 * time.Second)
+			secret, err := auth.RegisterPrincipal("launcher-1", domain.RoleLauncher, peer)
+			if err != nil {
+				t.Fatalf("RegisterPrincipal: %v", err)
+			}
+			srv, err := ipc.NewServer(ipc.ServerConfig{
+				SocketPath:    sockPath,
+				Authenticator: auth,
+				PeerInspector: func(_ net.Conn) (ipc.PeerIdentity, error) { return peer, nil },
+				Handler: func(_ context.Context, _ ipc.VerifiedPrincipal, msgType string, _ []byte) (any, error) {
+					if msgType == ipc.MsgBrokerStatus {
+						return ipc.BrokerStatusResponse{ApprovalReady: false, SupervisorReady: false}, nil
+					}
+					return nil, errors.New("unexpected msg")
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewServer: %v", err)
+			}
+			defer func() { _ = srv.Close() }()
+
+			bc, err := ipc.Dial(context.Background(), sockPath, "launcher-1", secret)
+			if err != nil {
+				t.Fatalf("ipc.Dial: %v", err)
+			}
+			defer func() { _ = bc.Close() }()
+
+			brokerDone := make(chan error, 1)
+			brokerDone <- errors.New("exit status 1")
+			brokerMP := &managedProc{done: brokerDone}
+			appMP := &managedProc{done: make(chan error)}
+			supMP := &managedProc{done: make(chan error)}
+			stderrBuf := newBoundedStderrCapture(4096)
+			_, _ = stderrBuf.Write([]byte("startup failed: " + tc.token + "\n"))
+
+			orchHelper := &Orchestrator{}
+			_, waitErr := orchHelper.waitForExecutionReady(context.Background(), bc, brokerMP, appMP, supMP, stderrBuf)
+			if waitErr == nil || !strings.Contains(waitErr.Error(), tc.token) {
+				t.Fatalf("waitForExecutionReady err = %v, want substring %q", waitErr, tc.token)
+			}
+
+			// 2. End-to-end EnableExecution with stub dive-broker exiting before ready.
+			binDir := t.TempDir()
+			createStubBinaries(t, binDir)
+			brokerScript := "#!/bin/sh\necho '" + tc.token + "' >&2\nexit 1\n"
+			if err := os.WriteFile(filepath.Join(binDir, binName("dive-broker")), []byte(brokerScript), 0o755); err != nil {
+				t.Fatalf("write broker stub: %v", err)
+			}
+			launcherBin := filepath.Join(binDir, binName("dive-launcher"))
+			uiBin := filepath.Join(binDir, binName("dive"))
+			if resolved, rErr := filepath.EvalSymlinks(uiBin); rErr == nil {
+				uiBin = filepath.Clean(resolved)
+			}
+			orch, err := New(Config{
+				BinDir:         binDir,
+				LauncherBinary: launcherBin,
+				StateDir:       t.TempDir(),
+				PeerInspector: func(_ net.Conn) (ipc.PeerIdentity, error) {
+					return ipc.PeerIdentity{PID: os.Getpid(), BinaryPath: uiBin}, nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			defer func() { _ = orch.Close(context.Background()) }()
+
+			execSt, execErr := orch.EnableExecution(context.Background(), true)
+			if execSt.Mode != "tutor" {
+				t.Fatalf("expected tutor fallback mode, got %+v", execSt)
+			}
+			if execErr == nil || !strings.Contains(execErr.Error(), tc.token) {
+				t.Fatalf("EnableExecution err = %v, want substring %q", execErr, tc.token)
+			}
+			orch.mu.Lock()
+			gotErrCode := orch.lastErrCode
+			orch.mu.Unlock()
+			if gotErrCode != tc.token {
+				t.Fatalf("orchestrator lastErrCode = %q, want %q", gotErrCode, tc.token)
+			}
+		})
 	}
 }

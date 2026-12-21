@@ -26,12 +26,15 @@ const (
 	defaultClassicHTTPTimeout = 20 * time.Second
 	maxClassicResponseBytes   = 256 * 1024
 	defaultAnthropicVersion   = "2023-06-01"
-	classicSystemPrompt       = `You are Dive Makeup's bounded desktop planning model. Given the user's goal, active window metadata, and recent step transcript, choose ONE concrete next desktop action, request a read-only 2x zoom inspection of a dense UI region, ask a brief clarification question when blocked by ambiguity, or finish the task.
+	classicSystemPrompt       = `You are Dive Makeup's bounded desktop planning model. Given the user's goal, active window metadata, interactive AX controls, and recent step transcript, choose the next desktop action (or a short deterministic micro-batch of 1 to 4 actions), request a read-only 2x zoom inspection of a dense UI region, ask a brief clarification question when blocked by ambiguity, or finish the task.
 Return ONLY valid JSON matching:
-{"done":false,"summary":"short step summary","thought":"brief reasoning","clarify_question":"","inspect_roi":null,"action":{"kind":"move|click|double_click|right_click|drag|scroll|text|press|hotkey|release|focus_window","x":0,"y":0,"end_x":0,"end_y":0,"delta_x":0,"delta_y":0,"text":"","keys":[],"mouse_button":"","target_window_id":"","summary":""}}
-To zoom into a small/dense area without performing any OS action, set "inspect_roi":{"x":0,"y":0,"width":200,"height":150} (in full-frame pixels) and omit "action". When the prompt states "Inspect Zoom Active", return action coordinates ("x","y","end_x","end_y") in the zoomed image's pixel space (0..upscaled_w, 0..upscaled_h) and Dive Makeup will map them deterministically back to full-frame coordinates.
-If user clarification is needed, set "clarify_question" and omit "action". If the goal is complete, set "done":true and omit "action". Never fabricate verification of an unconfirmed action.
-To launch or switch to an application cleanly: on macOS prefer "hotkey" with ["command","space"] (Spotlight), then "text" with the app name, then "hotkey" with ["return"]; on Windows prefer "hotkey" with ["win"] (Start search), then "text" with the app name, then "hotkey" with ["return"]. Always write "summary", "thought", and "clarify_question" in the same language as the user's goal.`
+{"done":false,"summary":"short step summary","thought":"brief reasoning","clarify_question":"","inspect_roi":null,"action":{"kind":"open_url|open_app|move|click|double_click|right_click|drag|scroll|text|press|hotkey|release|focus_window","element_id":0,"x":0,"y":0,"end_x":0,"end_y":0,"delta_x":0,"delta_y":0,"text":"","keys":[],"mouse_button":"","target_window_id":"","summary":""}}
+Or return a bounded single-turn sequence of 1..4 actions inside the current view via "actions":[ ... ] (preferred for deterministic chains like [click search input, text "query", press "return"] or [hotkey ["command","l"], text "https://google.com", press "return"]).
+Prefer {"kind":"open_url","text":"https://..."} to open any HTTP/HTTPS URL directly in 1 step instead of multiple Spotlight/hotkey steps.
+Prefer {"kind":"open_app","text":"App Name"} to launch or switch to an application directly in 1 step. When falling back to OS launchers: on macOS prefer "hotkey" with ["command","space"] (Spotlight), then "text" with the app name, then "hotkey" with ["return"]; on Windows prefer "hotkey" with ["win"] (Start search), then "text" with the app name, then "hotkey" with ["return"].
+When "Interactive Controls" are listed, prefer setting 1-based "element_id" on pointer actions (click, double_click, right_click, move) to hit the exact control center.
+To zoom into a small/dense area without performing any OS action, set "inspect_roi":{"x":0,"y":0,"width":200,"height":150} (in full-frame pixels) and omit "action"/"actions". When the prompt states "Inspect Zoom Active", return action coordinates ("x","y","end_x","end_y") in the zoomed image's pixel space (0..upscaled_w, 0..upscaled_h) and Dive Makeup will map them deterministically back to full-frame coordinates.
+If user clarification is needed, set "clarify_question" and omit "action"/"actions". If the goal is complete, set "done":true and omit "action"/"actions". Never fabricate verification of an unconfirmed action. Always write "summary", "thought", and "clarify_question" in the same language as the user's goal.`
 )
 
 // StepTranscript summarizes a prior step for bounded planner context (never includes secrets or raw images).
@@ -44,6 +47,9 @@ type StepTranscript struct {
 	Verified   bool   `json:"verified"`
 }
 
+// MaxBatchActions caps single-turn micro-batch execution to 4 deterministic sub-actions.
+const MaxBatchActions = 4
+
 // PlanRequest carries sanitized, privacy-verified observation metadata to a Classic planner.
 type PlanRequest struct {
 	TaskID           string
@@ -51,20 +57,48 @@ type PlanRequest struct {
 	StepSeq          int
 	History          []StepTranscript
 	Observation      domain.ObservationSnapshot
+	AXElements       []grounding.Element      // Optional filtered Top-40 live interactive AX controls (1-based element_id).
 	InspectJPEG      []byte                   // Optional 2x zoomed privacy-checked crop from a read-only inspect step (v0.5.3).
 	InspectTransform *grounding.ZoomTransform // Exact mapping of InspectJPEG back to full-frame pixels.
 	AdvisoryHint     string                   // Optional non-authoritative harness advisory (e.g. unchanged screen after verified step).
 }
 
-// PlanDecision is the single bounded step returned by a Classic planner.
+// PlanDecision is the bounded single step or micro-batch (1..4 actions) returned by a Classic planner.
 type PlanDecision struct {
-	Done            bool
-	Summary         string
-	Thought         string
-	ClarifyQuestion string
-	Refused         bool         // Set when planner refuses BEFORE any OS action is submitted.
-	InspectROI      *domain.Rect // Optional read-only 2x zoom inspect request (zero OS write; v0.5.3).
-	Action          *domain.Action
+	Done             bool
+	Summary          string
+	Thought          string
+	ClarifyQuestion  string
+	Refused          bool            // Set when planner refuses BEFORE any OS action is submitted.
+	InspectROI       *domain.Rect    // Optional read-only 2x zoom inspect request (zero OS write; v0.5.3).
+	Action           *domain.Action  // First action (always populated for backward compatibility when Actions is non-empty).
+	TargetElementID  int             // Optional 1-based AX element_id for Action.
+	Actions          []domain.Action // Optional 1..4 micro-batch actions (capped at MaxBatchActions).
+	ActionElementIDs []int           // Optional 1-based AX element_ids aligned with Actions.
+	ExtraContent     json.RawMessage // Preserved vendor-specific extension metadata (e.g. Google thought_signature).
+}
+
+// OpenAIToolCallFunctionWire models an OpenAI-compatible tool call function payload.
+type OpenAIToolCallFunctionWire struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+// OpenAIToolCallWire models an OpenAI-compatible tool call preserving vendor extra_content
+// (such as Google Gemini OpenAI-compat extra_content.google.thought_signature).
+type OpenAIToolCallWire struct {
+	ID           string                     `json:"id,omitempty"`
+	Type         string                     `json:"type,omitempty"`
+	Function     OpenAIToolCallFunctionWire `json:"function"`
+	ExtraContent json.RawMessage            `json:"extra_content,omitempty"`
+}
+
+// OpenAIMessageWire models an OpenAI-compatible chat message preserving tool_calls and extra_content.
+type OpenAIMessageWire struct {
+	Role         string               `json:"role"`
+	Content      string               `json:"content,omitempty"`
+	ToolCalls    []OpenAIToolCallWire `json:"tool_calls,omitempty"`
+	ExtraContent json.RawMessage      `json:"extra_content,omitempty"`
 }
 
 // Planner generates the next discrete desktop action or completion signal from an observation.
@@ -75,6 +109,7 @@ type Planner interface {
 
 type jsonActionWire struct {
 	Kind           string   `json:"kind"`
+	ElementID      int      `json:"element_id,omitempty"`
 	X              float64  `json:"x,omitempty"`
 	Y              float64  `json:"y,omitempty"`
 	EndX           float64  `json:"end_x,omitempty"`
@@ -104,6 +139,7 @@ type jsonPlanWire struct {
 	Refused         bool                `json:"refused,omitempty"`
 	InspectROI      *jsonInspectROIWire `json:"inspect_roi,omitempty"`
 	Action          *jsonActionWire     `json:"action,omitempty"`
+	Actions         []jsonActionWire    `json:"actions,omitempty"`
 }
 
 const maxPlannerTextRunes = 512
@@ -133,6 +169,26 @@ func sanitizePlannerText(raw string) string {
 	return clean
 }
 
+func (a jsonActionWire) toDomainAction() (domain.Action, error) {
+	kind := strings.TrimSpace(a.Kind)
+	if kind == "" {
+		return domain.Action{}, errors.New("classic: planner returned action without kind")
+	}
+	return domain.Action{
+		Kind:           domain.ActionKind(kind),
+		TargetPoint:    domain.Point{X: a.X, Y: a.Y},
+		EndPoint:       domain.Point{X: a.EndX, Y: a.EndY},
+		DeltaX:         a.DeltaX,
+		DeltaY:         a.DeltaY,
+		Text:           a.Text,
+		Keys:           a.Keys,
+		MouseButton:    strings.TrimSpace(a.MouseButton),
+		TargetWindowID: strings.TrimSpace(a.TargetWindowID),
+		DisplayID:      strings.TrimSpace(a.DisplayID),
+		Summary:        sanitizePlannerText(a.Summary),
+	}, nil
+}
+
 func (w jsonPlanWire) toDecision() (PlanDecision, error) {
 	dec := PlanDecision{
 		Done:            w.Done,
@@ -152,22 +208,34 @@ func (w jsonPlanWire) toDecision() (PlanDecision, error) {
 		dec.InspectROI = &roi
 		return dec, nil
 	}
+	if len(w.Actions) > 0 {
+		limit := min(len(w.Actions), MaxBatchActions)
+		dec.Actions = make([]domain.Action, 0, limit)
+		dec.ActionElementIDs = make([]int, 0, limit)
+		for i := 0; i < limit; i++ {
+			act, err := w.Actions[i].toDomainAction()
+			if err != nil {
+				return PlanDecision{}, err
+			}
+			dec.Actions = append(dec.Actions, act)
+			dec.ActionElementIDs = append(dec.ActionElementIDs, w.Actions[i].ElementID)
+		}
+		first := dec.Actions[0]
+		dec.Action = &first
+		dec.TargetElementID = dec.ActionElementIDs[0]
+		return dec, nil
+	}
 	if w.Action == nil || strings.TrimSpace(w.Action.Kind) == "" {
 		return PlanDecision{}, errors.New("classic: planner returned done=false without a valid action")
 	}
-	dec.Action = &domain.Action{
-		Kind:           domain.ActionKind(strings.TrimSpace(w.Action.Kind)),
-		TargetPoint:    domain.Point{X: w.Action.X, Y: w.Action.Y},
-		EndPoint:       domain.Point{X: w.Action.EndX, Y: w.Action.EndY},
-		DeltaX:         w.Action.DeltaX,
-		DeltaY:         w.Action.DeltaY,
-		Text:           w.Action.Text,
-		Keys:           w.Action.Keys,
-		MouseButton:    strings.TrimSpace(w.Action.MouseButton),
-		TargetWindowID: strings.TrimSpace(w.Action.TargetWindowID),
-		DisplayID:      strings.TrimSpace(w.Action.DisplayID),
-		Summary:        sanitizePlannerText(w.Action.Summary),
+	act, err := w.Action.toDomainAction()
+	if err != nil {
+		return PlanDecision{}, err
 	}
+	dec.Action = &act
+	dec.TargetElementID = w.Action.ElementID
+	dec.Actions = []domain.Action{act}
+	dec.ActionElementIDs = []int{w.Action.ElementID}
 	return dec, nil
 }
 
@@ -181,6 +249,7 @@ func newHardenedHTTPClient(timeout time.Duration) *http.Client {
 			return http.ErrUseLastResponse
 		},
 		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
 			TLSClientConfig: &tls.Config{
 				MinVersion: tls.VersionTLS12,
 			},
@@ -200,6 +269,16 @@ func buildUserPromptText(req PlanRequest) string {
 	w := req.Observation.ActiveWindow
 	fmt.Fprintf(&b, "Active Window: id=%q app=%q title=%q bounds=(%.0f,%.0f %.0fx%.0f)\n",
 		w.WindowID, w.AppID, w.Title, w.Bounds.X, w.Bounds.Y, w.Bounds.Width, w.Bounds.Height)
+	if len(req.AXElements) > 0 {
+		b.WriteString("Interactive Controls (use element_id or x,y):\n")
+		for i, el := range req.AXElements {
+			c := el.Center()
+			role := sanitizePlannerText(el.Role)
+			name := sanitizePlannerText(el.Name)
+			fmt.Fprintf(&b, "  [%d] role=%q name=%q center=(%.0f,%.0f) focused=%t\n",
+				i+1, role, name, c.X, c.Y, el.Focused)
+		}
+	}
 	if len(req.History) > 0 {
 		b.WriteString("Recent Steps:\n")
 		start := 0
@@ -400,23 +479,40 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 
 	var parsed struct {
 		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
+			Message OpenAIMessageWire `json:"message"`
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(rawResp, &parsed); err != nil {
 		return PlanDecision{}, fmt.Errorf("classic openai: decode envelope: %w", err)
 	}
-	if len(parsed.Choices) == 0 || strings.TrimSpace(parsed.Choices[0].Message.Content) == "" {
+	if len(parsed.Choices) == 0 {
+		return PlanDecision{}, errors.New("classic openai: empty completion content")
+	}
+	msg := parsed.Choices[0].Message
+	rawPlan := strings.TrimSpace(msg.Content)
+	extraContent := msg.ExtraContent
+	if rawPlan == "" && len(msg.ToolCalls) > 0 {
+		rawPlan = strings.TrimSpace(msg.ToolCalls[0].Function.Arguments)
+		if len(msg.ToolCalls[0].ExtraContent) > 0 {
+			extraContent = msg.ToolCalls[0].ExtraContent
+		}
+	}
+	if rawPlan == "" {
 		return PlanDecision{}, errors.New("classic openai: empty completion content")
 	}
 
 	var wire jsonPlanWire
-	if err := json.Unmarshal([]byte(stripMarkdownFence(parsed.Choices[0].Message.Content)), &wire); err != nil {
+	if err := json.Unmarshal([]byte(stripMarkdownFence(rawPlan)), &wire); err != nil {
 		return PlanDecision{}, fmt.Errorf("classic openai: decode plan JSON: %w", err)
 	}
-	return wire.toDecision()
+	dec, err := wire.toDecision()
+	if err != nil {
+		return PlanDecision{}, err
+	}
+	if len(extraContent) > 0 {
+		dec.ExtraContent = append(json.RawMessage(nil), extraContent...)
+	}
+	return dec, nil
 }
 
 // AnthropicCompatConfig configures an Anthropic Messages API planner with strict security parity (Codex P1-4).
@@ -546,6 +642,7 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 					"type": "object",
 					"properties": map[string]any{
 						"kind":             map[string]string{"type": "string"},
+						"element_id":       map[string]string{"type": "integer"},
 						"x":                map[string]string{"type": "number"},
 						"y":                map[string]string{"type": "number"},
 						"end_x":            map[string]string{"type": "number"},

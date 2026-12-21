@@ -1,0 +1,257 @@
+package main
+
+import (
+	"bytes"
+	"image"
+	"image/jpeg"
+
+	"github.com/web-casa/divemakeup/internal/domain"
+)
+
+const (
+	postVerifyPatchRadiusPx = 64
+	postVerifyLumaThreshold = 12
+	postVerifyMinCaretSpan  = 4
+	postVerifyMinPatchPx    = 16
+	postVerifyTileCols      = 8
+	postVerifyTileRows      = 8
+	postVerifyTileDelta     = 4
+	postVerifyGlobalPxDelta = 16
+	postVerifyGlobalPxFrac  = 0.005
+)
+
+// verifyClassicPostAction evaluates multi-signal post-action progress using len(before.EncodedJPEG) > 0
+// to determine whether a post-action screenshot is strictly required.
+func verifyClassicPostAction(before, after domain.ObservationSnapshot, act domain.Action) (bool, string) {
+	return verifyClassicPostActionWithPolicy(before, after, act, len(before.EncodedJPEG) > 0)
+}
+
+// verifyClassicPostActionWithPolicy evaluates multi-signal post-action progress fail-closed:
+//   - Rejects self-polluted frames unconditionally.
+//   - When expectScreenshots is true, rejects missing after.EncodedJPEG fail-closed.
+//   - Requires observable window/revision/digest/local-patch/global-frame change for pointer actions
+//     when screenshots are present, while permitting subtle/non-visual preparatory actions so the
+//     subsequent planner observation and unchanged-screen circuit breaker enforce progress safely.
+func verifyClassicPostActionWithPolicy(before, after domain.ObservationSnapshot, act domain.Action, expectScreenshots bool) (bool, string) {
+	if after.SelfPolluted {
+		return false, "post-action frame self-polluted"
+	}
+	if expectScreenshots && len(after.EncodedJPEG) == 0 {
+		return false, "post-action screenshot missing"
+	}
+
+	if ok, reason := classifyObservablePostActionChange(before, after, act); ok {
+		return true, reason
+	}
+
+	if isSubtleOrNonVisualAction(act.Kind) || (!expectScreenshots && (len(before.EncodedJPEG) == 0 || len(after.EncodedJPEG) == 0)) {
+		return true, "submitted action accepted; subsequent planner observation + unchanged-screen circuit breaker enforces progress"
+	}
+	return false, "no observable UI state change after submitted pointer action"
+}
+
+func hasObservablePostActionChange(before, after domain.ObservationSnapshot, act domain.Action) bool {
+	ok, _ := classifyObservablePostActionChange(before, after, act)
+	return ok
+}
+
+func classifyObservablePostActionChange(before, after domain.ObservationSnapshot, act domain.Action) (bool, string) {
+	windowChanged := after.ActiveWindow.WindowID != before.ActiveWindow.WindowID ||
+		after.ActiveWindow.Title != before.ActiveWindow.Title ||
+		after.ActiveWindow.Bounds != before.ActiveWindow.Bounds ||
+		after.TargetRevision != before.TargetRevision ||
+		after.DisplayRevision != before.DisplayRevision
+	if windowChanged {
+		return true, "post-action observation confirmed window/revision change"
+	}
+
+	digestChanged := before.TargetRegionDigest != "" &&
+		after.TargetRegionDigest != "" &&
+		after.TargetRegionDigest != before.TargetRegionDigest
+	if digestChanged {
+		return true, "post-action observation confirmed target region digest change"
+	}
+
+	if len(before.EncodedJPEG) > 0 && len(after.EncodedJPEG) > 0 {
+		beforeImg, bErr := jpeg.Decode(bytes.NewReader(before.EncodedJPEG))
+		afterImg, aErr := jpeg.Decode(bytes.NewReader(after.EncodedJPEG))
+		if bErr == nil && aErr == nil && beforeImg != nil && afterImg != nil &&
+			!beforeImg.Bounds().Empty() && !afterImg.Bounds().Empty() {
+			if act.TargetPoint.Valid() && isPointerPostVerifyAction(act.Kind) {
+				if px, py, ok := mapDesktopPointToFramePx(act.TargetPoint, before, beforeImg.Bounds()); ok {
+					if hasLocalPatchChange(beforeImg, afterImg, px, py) {
+						return true, "post-action observation confirmed local target visual change"
+					}
+				}
+			}
+			if hasGlobalFrameChange(beforeImg, afterImg) {
+				return true, "post-action observation confirmed visual frame change"
+			}
+		}
+	}
+	return false, ""
+}
+
+func isPointerPostVerifyAction(kind domain.ActionKind) bool {
+	switch kind {
+	case domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick, domain.ActionDrag, domain.ActionScroll:
+		return true
+	default:
+		return false
+	}
+}
+
+func isSubtleOrNonVisualAction(kind domain.ActionKind) bool {
+	switch kind {
+	case domain.ActionHotkey, domain.ActionFocusWindow, domain.ActionMove, domain.ActionRelease,
+		domain.ActionOpenURL, domain.ActionOpenApp, domain.ActionText, domain.ActionPress:
+		return true
+	default:
+		return false
+	}
+}
+
+func mapDesktopPointToFramePx(pt domain.Point, obs domain.ObservationSnapshot, imgBounds image.Rectangle) (int, int, bool) {
+	if !pt.Valid() || imgBounds.Empty() {
+		return 0, 0, false
+	}
+	if len(obs.Layout.Tiles) == 1 {
+		tile := obs.Layout.Tiles[0]
+		content := tile.ContentTileRect()
+		if !content.Valid() {
+			content = tile.TileRect
+		}
+		if content.Valid() && tile.LogicalBounds.Valid() {
+			lx := (pt.X - tile.LogicalBounds.X) / tile.LogicalBounds.Width
+			ly := (pt.Y - tile.LogicalBounds.Y) / tile.LogicalBounds.Height
+			fx := int(content.X + lx*content.Width)
+			fy := int(content.Y + ly*content.Height)
+			return imgBounds.Min.X + fx, imgBounds.Min.Y + fy, true
+		}
+	}
+	return imgBounds.Min.X + int(pt.X), imgBounds.Min.Y + int(pt.Y), true
+}
+
+func pixelLumaDiff(a, b image.Image, x, y int) int {
+	ar, ag, ab, _ := a.At(x, y).RGBA()
+	br, bg, bb, _ := b.At(x, y).RGBA()
+	la := int((uint64(ar>>8)*77 + uint64(ag>>8)*150 + uint64(ab>>8)*29) >> 8)
+	lb := int((uint64(br>>8)*77 + uint64(bg>>8)*150 + uint64(bb>>8)*29) >> 8)
+	if la > lb {
+		return la - lb
+	}
+	return lb - la
+}
+
+// hasLocalPatchChange inspects ±64px around (cx, cy), ignoring tiny <=4px single-caret blinks.
+func hasLocalPatchChange(before, after image.Image, cx, cy int) bool {
+	if before.Bounds().Size() != after.Bounds().Size() {
+		return true
+	}
+	b := before.Bounds()
+	x0 := max(b.Min.X, cx-postVerifyPatchRadiusPx)
+	y0 := max(b.Min.Y, cy-postVerifyPatchRadiusPx)
+	x1 := min(b.Max.X, cx+postVerifyPatchRadiusPx)
+	y1 := min(b.Max.Y, cy+postVerifyPatchRadiusPx)
+	if x0 >= x1 || y0 >= y1 {
+		return false
+	}
+	changed := 0
+	minX, maxX := x1, x0
+	minY, maxY := y1, y0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			if pixelLumaDiff(before, after, x, y) >= postVerifyLumaThreshold {
+				changed++
+				if x < minX {
+					minX = x
+				}
+				if x > maxX {
+					maxX = x
+				}
+				if y < minY {
+					minY = y
+				}
+				if y > maxY {
+					maxY = y
+				}
+			}
+		}
+	}
+	if changed <= postVerifyMinPatchPx {
+		return false
+	}
+	// Ignore narrow vertical blinking text carets (<=4px wide).
+	width := maxX - minX + 1
+	height := maxY - minY + 1
+	if width <= postVerifyMinCaretSpan && height <= 32 {
+		return false
+	}
+	return true
+}
+
+// hasGlobalFrameChange compares an 8x8 tile luma grid and strided pixel fraction across the interior frame.
+func hasGlobalFrameChange(before, after image.Image) bool {
+	if before.Bounds().Size() != after.Bounds().Size() {
+		return true
+	}
+	b := before.Bounds()
+	mx := int(float64(b.Dx()) * 0.04)
+	my := int(float64(b.Dy()) * 0.04)
+	inner := image.Rect(b.Min.X+mx, b.Min.Y+my, b.Max.X-mx, b.Max.Y-my)
+	if inner.Empty() {
+		inner = b
+	}
+	stepX := max(inner.Dx()/64, 1)
+	stepY := max(inner.Dy()/64, 1)
+
+	var tileBefore [postVerifyTileRows * postVerifyTileCols]uint64
+	var tileAfter [postVerifyTileRows * postVerifyTileCols]uint64
+	var tileCount [postVerifyTileRows * postVerifyTileCols]uint64
+
+	totalPx := 0
+	diffPx := 0
+	innerW := max(inner.Dx(), 1)
+	innerH := max(inner.Dy(), 1)
+
+	for y := inner.Min.Y; y < inner.Max.Y; y += stepY {
+		row := min(((y-inner.Min.Y)*postVerifyTileRows)/innerH, postVerifyTileRows-1)
+		for x := inner.Min.X; x < inner.Max.X; x += stepX {
+			col := min(((x-inner.Min.X)*postVerifyTileCols)/innerW, postVerifyTileCols-1)
+			idx := row*postVerifyTileCols + col
+			ar, ag, ab, _ := before.At(x, y).RGBA()
+			br, bg, bb, _ := after.At(x, y).RGBA()
+			la := int((uint64(ar>>8)*77 + uint64(ag>>8)*150 + uint64(ab>>8)*29) >> 8)
+			lb := int((uint64(br>>8)*77 + uint64(bg>>8)*150 + uint64(bb>>8)*29) >> 8)
+			tileBefore[idx] += uint64(la)
+			tileAfter[idx] += uint64(lb)
+			tileCount[idx]++
+			totalPx++
+			delta := la - lb
+			if delta < 0 {
+				delta = -delta
+			}
+			if delta >= postVerifyGlobalPxDelta {
+				diffPx++
+			}
+		}
+	}
+	if totalPx > 0 && float64(diffPx)/float64(totalPx) >= postVerifyGlobalPxFrac {
+		return true
+	}
+	for i := range tileCount {
+		if tileCount[i] == 0 {
+			continue
+		}
+		avgA := int(tileBefore[i] / tileCount[i])
+		avgB := int(tileAfter[i] / tileCount[i])
+		delta := avgA - avgB
+		if delta < 0 {
+			delta = -delta
+		}
+		if delta >= postVerifyTileDelta {
+			return true
+		}
+	}
+	return false
+}

@@ -5,11 +5,11 @@
 </p>
 
 <p>
-  <img src="./docs/assets/readme/zh/hero.svg" width="100%" alt="Dive Makeup — 开源跨平台 Skydive 替代方案，100% 原生 Go 实时屏幕教学伙伴与可控 AI 桌面协作引擎" />
+  <img src="./docs/assets/readme/zh/hero.svg" width="100%" alt="Dive Makeup — 源代码可用跨平台 Skydive 替代方案，100% 原生 Go 实时屏幕教学伙伴与可控 AI 桌面协作引擎" />
 </p>
 
 <p>
-  <strong>开源跨平台 Skydive 替代方案（Skydive Alternative）</strong>——100% 纯 Go + MyGo 原生 GPU 实时屏幕教学伙伴与可控 AI 桌面协作引擎，原生支持 macOS 14+、Windows 10/11 与 Linux（Wayland &amp; X11）。
+  <strong>源代码可用跨平台 Skydive 替代方案（Skydive Alternative）</strong>——100% 纯 Go + MyGo 原生 GPU 实时屏幕教学伙伴与可控 AI 桌面协作引擎，原生支持 macOS 14+、Windows 10/11 与 Linux（Wayland &amp; X11）。
 </p>
 
 <p>
@@ -18,13 +18,13 @@
   <a href="https://github.com/web-casa/divemakeup/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/web-casa/divemakeup/ci.yml?branch=main&style=flat&label=CI&labelColor=E8F3FF&color=059669" alt="CI 状态" /></a>
   <a href="./go.mod"><img src="https://img.shields.io/badge/Go-1.27.5%20%C2%B7%20CGO%3D0-0284C7?style=flat&labelColor=E8F3FF" alt="Go 1.27.5 CGO=0" /></a>
   <a href="./docs/adr/0002-m1-readonly-boundaries.md"><img src="https://img.shields.io/badge/%E9%BB%98%E8%AE%A4%E6%A8%A1%E5%BC%8F-M1%20%E5%8F%AA%E8%AF%BB%E6%95%99%E5%AD%A6-059669?style=flat&labelColor=ECFDF5" alt="默认 M1 只读教学" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-4F46E5?style=flat&labelColor=EEF2FF" alt="Apache-2.0 协议" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0" /></a>
 </p>
 
 <p>
-  <a href="#为什么选择-dive-makeup-作为-skydive-开源替代">Skydive 替代对比</a> ·
+  <a href="#为什么选择-dive-makeup-作为-skydive-替代方案">Skydive 替代对比</a> ·
   <a href="#产品真实截图">产品截图</a> ·
-  <a href="#v076-核心升级">v0.7.6 升级亮点</a> ·
+  <a href="#v078-核心升级">v0.7.8 升级亮点</a> ·
   <a href="https://dive.makeup/zh/skills">技能商店</a> ·
   <a href="#下载与平台支持">下载安装</a> ·
   <a href="#快速上手">快速上手</a> ·
@@ -45,16 +45,16 @@
 >
 > `divemakeup.cn`、`divemakeup.com` 及其他任何近似域名均**非本项目域名**，与本项目无任何关联，可能存在**恶意代码、篡改安装包或诈骗风险**。请务必仅通过 [GitHub Releases](https://github.com/web-casa/divemakeup/releases) 或官方网站 [https://dive.makeup](https://dive.makeup) 下载，并核对 `SHA256SUMS.txt` 校验值。
 
-## 为什么选择 Dive Makeup 作为 Skydive 开源替代？
+## 为什么选择 Dive Makeup 作为 Skydive 替代方案？
 
-如果您喜欢 **OpenAI Skydive** 的实时屏幕画圈指引与语音桌面协作体验，但希望在 **Windows 10/11**、**macOS 14+** 与 **Linux** 上开箱使用，或者需要 **完全开源可审计**、**自带 API Key（BYOK）自由选模型** 与 **$0 本地教学引导**，**Dive Makeup** 正是为此洁净室从零打造的 **Skydive 开源替代方案**：
+如果您喜欢 **OpenAI Skydive** 的实时屏幕画圈指引与语音桌面协作体验，但希望在 **Windows 10/11**、**macOS 14+** 与 **Linux** 上开箱使用，或者需要 **源代码可用且可审计**、**自带 API Key（BYOK）自由选模型** 与 **$0 本地教学引导**，**Dive Makeup** 正是为此洁净室从零打造的 **Skydive 替代方案**：
 
-| 对比维度 | OpenAI Skydive（闭源商业版） | Dive Makeup v0.7.6（开源跨平台替代方案） |
+| 对比维度 | OpenAI Skydive（闭源商业版） | Dive Makeup v0.7.8（源代码可用跨平台替代方案） |
 | :--- | :--- | :--- |
 | **系统支持** | 首发仅限 macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
-| **开源与架构** | ChatGPT 内嵌闭源客户端 | **100% 洁净室 Apache-2.0** 纯 Go + MyGo `v1.0.0-beta.14` 原生 GPU（约 30 MB 内存，零 Electron / WebView） |
+| **协议与架构** | ChatGPT 内嵌闭源客户端 | **100% 洁净室 MITNC-1.0**（`LicenseRef-MITNC-1.0`，源代码可用）纯 Go + MyGo `v1.0.0-beta.14` 原生 GPU（约 30 MB 内存，零 Electron / WebView） |
 | **模型与费用** | 绑定 ChatGPT Pro / Business Premium | **四层 BYOK 模型中心 + 5 后端本地引擎** — 实时多模态（通义千问 / Gemini Live / OpenAI `gpt-realtime-2.1` / 豆包 / 自定义）、L1 决策、L2 定位（`ParentTitle > Name` AX/UIA + SoM + VLM）、L3 规划，以及内置 / Ollama / LM Studio / Lemonade / oMLX |
-| **桌面技能生态** | 封闭工作流 | **13 套官方签名视觉技能**（[`dive.makeup/zh/skills`](https://dive.makeup/zh/skills)）— Apache-2.0、只读（`guide_only` / `L0`）、零脚本，支持离线 Ed25519 验签、`agentskills.io` `SKILL.md` 兼容与 **录制技能** |
+| **桌面技能生态** | 封闭工作流 | **13 套官方签名视觉技能**（[`dive.makeup/zh/skills`](https://dive.makeup/zh/skills)）— MITNC-1.0（`v0.6.0`–`v0.7.6` 历史版本为 Apache-2.0）、只读（`guide_only` / `L0`）、零脚本，支持离线 Ed25519 验签、`agentskills.io` `SKILL.md` 兼容与 **录制技能** |
 | **默认权限边界** | 默认高权限桌面控制 | **M1 默认只读教学**（编译期零写入依赖，显式二次确认开启 M1.5，第三方云端 AI 数据共享同意门禁，完整 **S01–S32** 安全矩阵） |
 | **开放 Agent 生态** | 封闭运行时 | **MCP 2.0（`stdio` + 本地回环 HTTP/SSE）**，支持先观察后行动守卫、`<15ms` 抢占急停、LIFO 撤销栈与 SQLite WAL VFS |
 
@@ -62,7 +62,7 @@
 
 ## 产品真实截图
 
-以下截图全部采集自 Dive Makeup `v0.7.6` 在真实 macOS（2× Retina CoreText 苹方 / SF Pro 原生字体）与 Windows 11 24H2（Direct3D 11）上的实际运行画面：
+以下截图全部采集自 Dive Makeup `v0.7.8` 在真实 macOS（2× Retina CoreText 苹方 / SF Pro 原生字体）与 Windows 11 24H2（Direct3D 11）上的实际运行画面：
 
 <table>
   <tr>
@@ -157,7 +157,20 @@
 
 ---
 
-## v0.7.6 核心升级
+## v0.7.8 核心升级
+
+`v0.7.8` *（合并 `v0.7.7` 后直接发布）* 带来 **10 倍开箱即用的 Skydive 级执行引擎**、**FluidCursor 2D 彗尾动效与 0ms 语毕即时视觉反馈**、**实时语音直达操作与 `<30ms` 本地语音急停/澄清续跑**，以及 **macOS / Windows / Linux 深度跨平台加固**，全面采用 **`MIT + NO CLAUDE License (MITNC-1.0)`**：
+
+| 能力支柱 | v0.7.8 已落地能力 |
+| :--- | :--- |
+| **10x 开箱即用执行引擎** | Broker 审计的 `open_url` / `open_app`（`<100ms` 直达导航）、单轮微批次执行（`actions[1..4]`）、实时 Top-40 辅助功能（AX）控件索引与精确 `element_id` 定位、多信号 `PostVerifier`、单动作无变化循环熔断器、滚动后落稳检测，以及单 Key 视觉默认开启（Bailian、Gemini、OpenAI、OpenRouter、SiliconFlow、GLM 默认 `Planner.SendImage = true`），附带通用 OpenRouter 上游同意告知。 |
+| **FluidCursor 2D 彗尾动效与 0ms 反馈** | 语音结束/回车 `0ms` 即时显示旋转 270° 冰蓝思考扫描环、速度驱动 2D 彗尾拖影融合（`240–1050 px/s`）、5 种语义光标形态（`Thinking`、`Arrow`、`PressPulse`、`IBeam`、`ScrollChevron`）、克制的顶部居中接管提示（零空闲鼠标抖动刷屏），以及实验性 Windows 直绘系统级 FluidCursor。 |
+| **实时语音直达操作与语音急停** | Qwen Omni 与 OpenAI Realtime `0ms` 语音直达执行（`input_audio_transcription` + `item_id` 隔离）、`<30ms` 本地 8 语种语音急停（`"停" / "stop"`）、单轮歧义澄清反问与续跑、一键本地 Whisper 语音回退，以及菜单栏实时任务计时器。 |
+| **单条合一丝滑交互、鼠标共存与 `<250ms` 零大模型微指令** | 统一悬浮单条召唤（`唤起 = 倾听 + 输入`，按键即自动停麦）配合自适应本地 Speak-and-Go VAD（短指令 `~340ms` / 长句 `~920ms` 静音自动提交），提交后焦点即刻归还目标窗口并保留固定 `停止` 槽位，任务失败自动重开并保留原指令；默认 `coexist` 鼠标共存模式（过滤桌面误碰抖动，`Esc`/键盘/点击/拖拽/滚轮/语音`"停"` 仍 `<15ms` 抢占，控制中心可选 `strict` 严格模式）；macOS 零光标 `AXPress` 直点与不毁富文本剪贴板快贴（`NSPasteboard` / Win32 剪贴板保留格式并还原纯文本）；`<250ms` 0 Token 桌面微指令（滚动、15 秒上下文 `"再滚一点 / 滚回去"`、单步网址/应用直开、安全浏览器标签热键）、`"显示编号"`（异步渲染桌面与 Safari `AXWebArea` 实时控件 `1..24` 编号并支持 `"点击 2"`）及丝滑浏览器内 `AI 自动` 操作（支付、删除、密码、跨应用与终端提权仍保留硬性 L3 物理审批底线）。 |
+| **跨平台深度加固与 MITNC-1.0** | macOS ScreenCaptureKit 应用级自排除（`excludingApplications`，消除误报自污染拦截）、macOS 非美式键盘布局支持（`UCKeyTranslate` 兼容 AZERTY/QWERTZ/Dvorak）与细粒度权限原因透传、Windows 双屏焦点等待、Linux 纯 Go 原生 Wayland（`zwlr_virtual_pointer_v1` + `zwp_virtual_keyboard_v1` + `RemoteDesktop` Portal + X11 `XTEST`）与 `evdev` 物理接管守卫，并迁移至 **`MIT + NO CLAUDE License (MITNC-1.0)`**。 |
+
+<details>
+<summary><strong>v0.7.6 回顾（Direct 构建默认 AI 自动操作、一键模式切换器与安全加固）</strong></summary>
 
 `v0.7.6` 将 **Direct 构建默认切换为 AI 自动操作模式**，在全界面落地 **一键模式切换器**，在执行模式下 **自动支持截图上下文**，提供 **macOS 辅助功能与输入监控一键直达授权**，并全面加固 **执行策略原子性与安全边界**：
 
@@ -168,6 +181,8 @@
 | **执行模式自动截图支持** | `vendor_fallback` 与 `config.provider.custom` 在命中本地回环推理或已授予 `<provider>:screen` 分级同意时自动发送截图（移除冗余 `Planner.SendImage` 开关，严格尊重 `ax_only`）。 |
 | **macOS 权限一键直达与重试** | LiveBar、QuickInput、QuickSettings 与控制中心提供可操作提示横幅，经由白名单 `dive-launcher` IPC 一键跳转系统设置（`Privacy_Accessibility` / `Privacy_ListenEvent`）并支持即时重试。 |
 | **安全与可靠性加固** | `executor.Execute` 前原子传递 `policyRevision`、配置损坏 fail-closed 恢复、`--mcp-stdio` 尊重已保存 `approval_tier`、热切换失败执行 `reconcileBrokerTier` 回滚，以及统一单一事实来源 `ClassifyRemoteAIProviderID`。 |
+
+</details>
 
 <details>
 <summary><strong>v0.7.4 回顾（Logo 呼应 AI 操作光标与 270° 引导环）</strong></summary>
@@ -270,7 +285,7 @@
 | **实时能力目录与 Harness 韧性** | 内置实时多模态能力目录（显式标注 GLM 视频模式无 Function Calling 等限制、强化 OpenAI `gpt-realtime-2.1` 协议契约测试）；Classic 引擎新增结构化澄清暂停（`RunPausedClarification`）、3 轮未提交规划拒绝熔断、排除边缘 8% 的屏幕无变化提示与 Fail-Closed 断点续跑校验（`CheckpointState`）。 |
 | **纵深安全体系（S01–S32）** | 新增不可绕过的 **`window_close` 硬下限**（拦截 `Cmd+Q` / `Ctrl+Q` / `Alt+F4` / `Cmd+W` / `Ctrl+W` / `AXCloseButton` 及 8 语种关闭窗口/退出应用操作）、Broker 可信边界一次性热键归一化（`primary+x`、`shift+enter`）、`<=150ms` 有界落稳单次 `VerifyTargetPatchStable`（漂移永久拒绝绝不重试）与可选 `<=24px` 有界微抖动死区。 |
 | **白板指示指针与 AX 父容器消歧** | 新增只读 **`AnnotPointer`** 指针光标标注（含密码框避让与 Epoch 清屏），macOS/Windows 辅助功能快照新增经脱敏截断的 **`ParentTitle > Name`** 父容器消歧定位。 |
-| **开源代码签名合规政策** | 正式发布 **[代码签名政策（CODE_SIGNING_POLICY.md）](docs/CODE_SIGNING_POLICY.md)**，完成 SignPath Foundation 免费开源 Windows 签名申请准备（macOS 正式版已启用 Apple Developer ID 签名与官方公证）。 |
+| **代码签名合规政策** | 正式发布 **[代码签名政策（CODE_SIGNING_POLICY.md）](docs/CODE_SIGNING_POLICY.md)**（macOS 正式版已启用 Apple Developer ID 签名与官方公证；因 `MITNC-1.0` 为源代码可用而非 OSI 认证开源协议，未来 Windows 签名将采用商业/组织 Authenticode 证书或 Microsoft Store 签名）。 |
 
 </details>
 
@@ -305,8 +320,8 @@
 | 操作系统 | 支持架构 | 发布产物 | 支持状态 |
 | :--- | :--- | :--- | :--- |
 | **macOS 14+** | `arm64`, `amd64` | `.dmg`、`.app.tar.gz` | **完整原生支持** — ScreenCaptureKit、CoreGraphics、AudioCapture、CGEventTap 与可选 AX 定位；正式发布启用 Apple Developer ID 签名与官方公证 |
-| **Windows 10/11** | `amd64`, `arm64` | `.msix`、`-portable.zip` | **完整原生支持** — DXGI 桌面采集、HDR LUT 映射、`WDA` 窗口排除、`SendInput`、Win32 UIA 定位与底层物理键鼠抢占钩子（待 [SignPath Foundation](docs/CODE_SIGNING_POLICY.md) 批复前为未签名包） |
-| **Linux（Wayland &amp; X11）** | `amd64`, `arm64` | `-preview.deb`、`-preview.rpm`、`-preview.tar.gz` | **M1 只读实时教学（`CGO_ENABLED=0` `purego`）** — 原生 Wayland（Portal/PipeWire + `restore_token` + D-Bus 锁屏检测）与 X11（`libX11`/`libXrandr` + 自身/敏感窗口遮蔽）、wlroots 8 变换坐标、`SO_PEERCRED` IPC 与 MCP 2.0。*M1.5 受控执行为 Preview / 规划中（macOS 与 Windows 已支持完整 M1.5）。* |
+| **Windows 10/11** | `amd64`, `arm64` | `.msix`、`-portable.zip` | **完整原生支持** — DXGI 桌面采集、HDR LUT 映射、`WDA` 窗口排除、`SendInput`、Win32 UIA 定位与底层物理键鼠抢占钩子（当前为未签名包，详见[代码签名政策](docs/CODE_SIGNING_POLICY.md)） |
+| **Linux（Wayland &amp; X11）** | `amd64`, `arm64` | `-preview.deb`、`-preview.rpm`、`-preview.tar.gz` | **M1 只读 + 原生 Wayland/X11 M1.5 预览（`CGO_ENABLED=0` `purego`）** — Wayland（Portal/PipeWire + `zwlr_virtual_pointer_v1` + `zwp_virtual_keyboard_v1` + `RemoteDesktop` Portal）与 X11（`libX11`/`libXrandr`/`XTEST`）、`evdev` 物理接管守卫、wlroots 8 变换坐标、`SO_PEERCRED` IPC 与 MCP 2.0。 |
 
 ---
 
@@ -352,9 +367,9 @@ go build -o bin/ ./cmd/...
 ./scripts/check_third_party_licenses.sh
 
 # 本地构建可复现桌面安装包
-VERSION=0.7.6 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.6 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.6 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.8 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.8 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.8 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -411,7 +426,8 @@ make visual-offline
 | **`v0.7.3`** | 已发布 | **Linux M1 原生只读采集（Issue #14，Wayland Portal/PipeWire + X11 `purego`，`CGO_ENABLED=0`；M1.5 为 Preview/规划中）**、**全平台空闲麦克风自动启动**、`ProxyFromEnvironment`（OpenAI/Custom/Doubao）、韩文填充隐形字符审批/工作流防护、推理模型 `max_tokens` 余量、UTF-8 BOM 配置容错、Gemini Live `mediaResolution`、GitHub 更新检查 403/429 回退与 `cloudflare/circl v1.6.3` |
 | **`v0.7.4`** | 已发布 | **Logo 呼应 AI 操作光标与 270° 引导环**（M1 教学/技能幽灵光标 + M1.5 实时执行反馈）、零明文 `输入中` 徽章与安全快捷键芯片、4 档动效强度（`跟随系统`/`完整`/`克制`/`关闭`）、终态 TTL 清除与 8 语种微徽章 |
 | **`v0.7.5`** | 已发布 | **LiveBar 受控执行端到端**（`dive-runtime -stdin-bootstrap` + 持久化 `MsgActionResult` 审批续跑 + 厂商 Chat/VL 回退）、**Qwen3.8-Omni-Flash-Realtime** 嵌套 `tools` schema + 真实 `ApplyResultCh` 叠加提交确认 + 反幻觉提示、`LocalLLMManager.CancelDownload` 秒级取消（`downloadGen` 与分块进度）、8 语种离线沙盒（零 25px 偏移）、macOS 纯透明 LiveBar/QuickInput 与控制中心可点击模式药丸 |
-| **`v0.7.6`** | **已发布（当前版本）** | **Direct 构建默认 AI 自动操作**（`controlled_exec` + `ApprovalTierRelaxedSafe`；保留不可绕过 `SafetyBroker` 硬底线；MAS 严格只读）、**全界面一键模式切换器**（LiveBar/QuickInput 徽章、QuickSettings 三段切换、控制中心卡片）、**执行模式自动截图**（本地回环或 `<provider>:screen` 同意；尊重 `ax_only`）、**macOS 辅助功能/输入监控一键跳转授权**（白名单 IPC + 即时重试），以及 **`policyRevision` 原子交接 / 配置损坏 fail-closed / `--mcp-stdio` 档位 / `reconcileBrokerTier` / `ClassifyRemoteAIProviderID` 安全加固** |
+| **`v0.7.6`** | 已发布 | **Direct 构建默认 AI 自动操作**（`controlled_exec` + `ApprovalTierRelaxedSafe`；保留不可绕过 `SafetyBroker` 硬底线；MAS 严格只读）、**全界面一键模式切换器**（LiveBar/QuickInput 徽章、QuickSettings 三段切换、控制中心卡片）、**执行模式自动截图**（本地回环或 `<provider>:screen` 同意；尊重 `ax_only`）、**macOS 辅助功能/输入监控一键跳转授权**（白名单 IPC + 即时重试），以及 **`policyRevision` 原子交接 / 配置损坏 fail-closed / `--mcp-stdio` 档位 / `reconcileBrokerTier` / `ClassifyRemoteAIProviderID` 安全加固** |
+| **`v0.7.8`** | **已发布（当前版本）** | **10x 开箱即用 Skydive 执行引擎**（Broker 审计 `open_url`/`open_app` `<100ms`、`actions[1..4]` 微批次、Top-40 AX `element_id` 索引、多信号 `PostVerifier`、无变化熔断器、单 Key 默认视觉）、**FluidCursor 2D 彗尾动效**（`0ms` 270° 冰蓝扫描环、`240–1050 px/s` 拖影融合、5 种语义形态、克制接管提示、实验性 Windows 直绘系统级 FluidCursor）、**实时语音直达操作**（Qwen Omni/OpenAI Realtime `0ms` 执行、`<30ms` 8 语种语音急停、澄清反问续跑、一键本地 Whisper 回退、菜单栏计时器）、**跨平台深度加固**（macOS `excludingApplications`、`UCKeyTranslate` AZERTY/QWERTZ/Dvorak、Windows 双屏焦点等待、Linux 纯 Go Wayland/X11 `zwlr_virtual_pointer_v1`/`zwp_virtual_keyboard_v1`/`RemoteDesktop`/`XTEST` + `evdev` 守卫）与 **`MITNC-1.0`** *（合并 `v0.7.7`）* |
 | **`v0.8` – `v0.9`** | 规划中 | 任务级加密上下文记忆、**`Dive Runtime`** 无头 Go SDK（面向各类 AI Harness）与 **`Dive Benchmark`** 可复现公开评测基准 |
 | **`v1.0`** | 规划中 | 全平台稳定性认证、第三方安全审计与全渠道商店/包管理器分发 |
 
@@ -419,13 +435,13 @@ make visual-offline
 
 ## 架构决策与合规文档
 
-Dive Makeup 为 **100% 洁净室（Clean-Room）** Apache-2.0 开源实现，不含任何 AGPL、GPL、未授权或闭源商业代码及素材。
+Dive Makeup 为 **100% 洁净室（Clean-Room）** 实现，当前采用 **MIT + NO CLAUDE License（`MITNC-1.0` / `LicenseRef-MITNC-1.0`，源代码可用）**——向除 Anthropic, PBC 及其关联方、自动化爬虫与训练管线之外的所有人授予类似 MIT 的权限——不含任何 AGPL、GPL、未授权或闭源商业代码及素材。历史版本 **`v0.2.0`–`v0.7.6`** 仍适用其原 **Apache-2.0** 协议；第三方依赖保留其各自许可协议（见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)）。
 
 - [桌面技能目录（`dive.makeup/zh/skills`）](https://dive.makeup/zh/skills)
 - [隐私政策（`dive.makeup/privacy`）](https://dive.makeup/privacy)
 - [支持中心（`dive.makeup/support`）](https://dive.makeup/support)
 - [Glacier 陶瓷与液态玻璃界面设计规范](docs/DESIGN.md)
-- [产品演进路线图 Roadmap（`v0.7.6` – `v1.0`）](docs/ROADMAP.md)
+- [产品演进路线图 Roadmap（`v0.7.8` – `v1.0`）](docs/ROADMAP.md)
 - [ADR-0001：架构基线](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002：M1 只读隔离边界](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003：M1.5 受控执行与 SafetyBroker](docs/adr/0003-m15-controlled-execution.md)
@@ -433,8 +449,8 @@ Dive Makeup 为 **100% 洁净室（Clean-Room）** Apache-2.0 开源实现，不
 - [ADR-0005：M1.5 可选辅助功能定位边界](docs/adr/0005-m15-optional-accessibility-boundaries.md)
 - [ADR-0006：可选 CLI 订阅桥接信任边界](docs/adr/0006-cli-subscription-bridge-trust-boundary.md)
 - [Clean-Room 来源与合规声明](docs/CLEANROOM.md)
-- [开源代码签名政策（Apple 公证与 SignPath Foundation）](docs/CODE_SIGNING_POLICY.md)
+- [代码签名政策（Apple 公证与 Windows Authenticode）](docs/CODE_SIGNING_POLICY.md)
 - [Microsoft Store 7.20 合规披露草案](docs/compliance/ms-store-7.20-draft.md)
-- [Apache-2.0 开源协议](LICENSE)
+- [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)
 
-> **商标与独立性声明**：*Skydive* 与 *ChatGPT* 为 OpenAI 旗下产品/商标。**Dive Makeup** 是一款独立研发、100% 洁净室 Apache-2.0 开源的 Skydive 替代项目，与 OpenAI 无任何隶属、赞助或背书关系。
+> **商标与独立性声明**：*Skydive* 与 *ChatGPT* 为 OpenAI 旗下产品/商标。**Dive Makeup** 是一款独立研发、100% 洁净室 `MITNC-1.0` 源代码可用的 Skydive 替代项目，与 OpenAI 无任何隶属、赞助或背书关系。

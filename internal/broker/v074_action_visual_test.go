@@ -375,7 +375,42 @@ func TestSanitizeActionVisualBadgeAndConcurrentReads(t *testing.T) {
 	}
 	defer func() { _ = d.Close() }()
 
+	d.broker.approvalSink = func(ApprovalPrompt) {}
 	d.Broker().SetTakeoverMonitorHealthy(true)
+
+	// Idle HandleTakeover must NOT emit a "takeover" visual toast.
+	_ = d.Broker().HandleTakeover(domain.RevokeHumanTakeover, "idle mouse move")
+	if av := d.Broker().LastActionVisual(); av != nil {
+		t.Fatalf("expected nil ActionVisual after idle HandleTakeover, got %+v", av)
+	}
+	idleRespAny, err := d.handleIPC(context.Background(), ipc.VerifiedPrincipal{
+		PrincipalID: "ui-1",
+		Role:        domain.RoleUI,
+		InstanceGen: 1,
+	}, ipc.MsgBrokerStatus, nil)
+	if err != nil {
+		t.Fatalf("handleIPC MsgBrokerStatus (idle): %v", err)
+	}
+	if idleResp, ok := idleRespAny.(ipc.BrokerStatusResponse); !ok || idleResp.ActionVisual != nil {
+		t.Fatalf("expected nil ActionVisual in idle BrokerStatusResponse, got %+v", idleRespAny)
+	}
+
+	// Active pending challenge / action -> HandleTakeover MUST emit "takeover" with "You took over".
+	// Reset the quiet period recorded by the idle HandleTakeover above so we can propose an active action.
+	d.broker.quiet = NewQuietPeriodGuard(QuietPeriodConfig{})
+	if err := d.Broker().AcquireWriteLease("rt-1", domain.RoleRuntime); err != nil {
+		t.Fatalf("AcquireWriteLease: %v", err)
+	}
+	prop := v051Proposal(d.Broker().CurrentEpoch(), "act-takeover-active", domain.Action{
+		Kind:           domain.ActionHotkey,
+		Keys:           []string{"ctrl", "p"},
+		TargetWindowID: obs.ActiveWindow.WindowID,
+		BaseRisk:       domain.RiskL3HighRisk,
+	})
+	prop.SessionID = "sess-ipc-av"
+	if res, err := d.Broker().Propose(context.Background(), prop); err != nil || !res.ApprovalRequired {
+		t.Fatalf("Propose active expected approval required, got res=%+v err=%v", res, err)
+	}
 	_ = d.Broker().HandleTakeover(domain.RevokeHumanTakeover, "test")
 
 	respAny, err := d.handleIPC(context.Background(), ipc.VerifiedPrincipal{

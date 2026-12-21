@@ -12,6 +12,7 @@ import (
 
 	"github.com/web-casa/divemakeup/internal/broker"
 	"github.com/web-casa/divemakeup/internal/domain"
+	"github.com/web-casa/divemakeup/internal/ports"
 )
 
 func encodeTestJPEG(t *testing.T, img *image.RGBA) []byte {
@@ -115,18 +116,41 @@ func TestComputeSnapshotTargetDigestLocalPatchAndFallback(t *testing.T) {
 		t.Fatalf("scaled layout digest mismatch: base=%q clock=%q btn=%q", sBase, sClock, sBtn)
 	}
 
-	// Fallbacks: non-coordinate action, coordinate-less scroll, and corrupt JPEG all fall back to full-frame digest.
+	// Non-pointer actions use deterministic structural window digests (immune to 1s clock ticks
+	// and blinking carets, while failing closed on window/PID/bounds/revision changes).
 	textProp := domain.ActionProposal{Action: domain.Action{Kind: domain.ActionText, Text: "hi"}}
-	if got, want := computeSnapshotTargetDigest(textProp, snapBase), broker.ComputeFrameDigest(snapBase.EncodedJPEG); got != want {
-		t.Fatalf("ActionText fallback mismatch: got %q want %q", got, want)
+	structBase := computeStructuralWindowDigest(snapBase)
+	if got := computeSnapshotTargetDigest(textProp, snapBase); got != structBase {
+		t.Fatalf("ActionText structural digest mismatch: got %q want %q", got, structBase)
+	}
+	if got := computeSnapshotTargetDigest(textProp, snapClock); got != structBase {
+		t.Fatalf("ActionText digest drifted on clock pixel change: got %q want %q", got, structBase)
+	}
+	winChanged := snapBase
+	winChanged.ActiveWindow.WindowID = "win-2"
+	if got := computeSnapshotTargetDigest(textProp, winChanged); got == structBase {
+		t.Fatalf("ActionText digest failed to change when WindowID changed: %q", got)
+	}
+	revChanged := snapBase
+	revChanged.TargetRevision = 2
+	if got := computeSnapshotTargetDigest(textProp, revChanged); got == structBase {
+		t.Fatalf("ActionText digest failed to change when TargetRevision changed: %q", got)
 	}
 	scrollNoCoord := domain.ActionProposal{Action: domain.Action{Kind: domain.ActionScroll, CoordinateLess: true}}
-	if got, want := computeSnapshotTargetDigest(scrollNoCoord, snapBase), broker.ComputeFrameDigest(snapBase.EncodedJPEG); got != want {
-		t.Fatalf("coordinate-less scroll fallback mismatch: got %q want %q", got, want)
+	if got := computeSnapshotTargetDigest(scrollNoCoord, snapBase); got != structBase {
+		t.Fatalf("coordinate-less scroll structural digest mismatch: got %q want %q", got, structBase)
 	}
 	badSnap := domain.ObservationSnapshot{ActiveWindow: win, EncodedJPEG: []byte("not-a-valid-jpeg")}
 	if got, want := computeSnapshotTargetDigest(prop, badSnap), broker.ComputeFrameDigest(badSnap.EncodedJPEG); got != want {
-		t.Fatalf("corrupt JPEG fallback mismatch: got %q want %q", got, want)
+		t.Fatalf("corrupt JPEG pointer fallback must use full-frame pixel digest: got %q want %q", got, want)
+	}
+	if got := computeSnapshotTargetDigest(prop, badSnap); got == computeStructuralWindowDigest(badSnap) {
+		t.Fatalf("pointer action must never degrade to structural metadata digest: %q", got)
+	}
+	// Out-of-bounds pointer target with valid JPEG must also fall back to full-frame pixel digest.
+	oobProp := domain.ActionProposal{Action: domain.Action{Kind: domain.ActionClick, TargetPoint: domain.Point{X: 9999, Y: 9999}}}
+	if got, want := computeSnapshotTargetDigest(oobProp, snapBase), broker.ComputeFrameDigest(snapBase.EncodedJPEG); got != want {
+		t.Fatalf("unmapped pointer fallback must use full-frame pixel digest: got %q want %q", got, want)
 	}
 }
 
@@ -169,18 +193,18 @@ func TestCoordinateLessScrollNoTOCTOUDrift(t *testing.T) {
 		EncodedJPEG:     jpg,
 	}
 
-	// Coordinate-less ActionScroll (Propose) and resolved ActionScroll (Dispatch) MUST both produce full-frame digest.
+	// Coordinate-less ActionScroll (Propose) and resolved ActionScroll (Dispatch) MUST both produce structural window digest.
 	unres := domain.ActionProposal{Action: domain.Action{Kind: domain.ActionScroll, CoordinateLess: true, DeltaY: -3}}
 	resolved := domain.ActionProposal{Action: domain.Action{Kind: domain.ActionScroll, CoordinateLess: false, TargetPoint: domain.Point{X: 400, Y: 300}, DeltaY: -3}}
 	if actionHasTargetPoint(unres.Action) || actionHasTargetPoint(resolved.Action) {
 		t.Fatal("actionHasTargetPoint must return false for ActionScroll regardless of CoordinateLess")
 	}
-	fullDig := broker.ComputeFrameDigest(jpg)
-	if got := computeSnapshotTargetDigestForSpace(unres, baseSnap, false); got != fullDig {
-		t.Fatalf("unresolved scroll digest = %q, want full-frame %q", got, fullDig)
+	structDig := computeStructuralWindowDigest(baseSnap)
+	if got := computeSnapshotTargetDigestForSpace(unres, baseSnap, false); got != structDig {
+		t.Fatalf("unresolved scroll digest = %q, want structural %q", got, structDig)
 	}
-	if got := computeSnapshotTargetDigestForSpace(resolved, baseSnap, false); got != fullDig {
-		t.Fatalf("resolved scroll digest = %q, want full-frame %q", got, fullDig)
+	if got := computeSnapshotTargetDigestForSpace(resolved, baseSnap, false); got != structDig {
+		t.Fatalf("resolved scroll digest = %q, want structural %q", got, structDig)
 	}
 
 	// End-to-end Propose -> Dispatch through SafetyBroker with computeSnapshotTargetDigest wired into Verifier.
@@ -423,4 +447,57 @@ func TestMapLogicalApprovalRectToWatcherSpace(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestBrokerExcludeTrackerAndIdleTakeoverFilter(t *testing.T) {
+	var tr brokerExcludeTracker
+	var synced []int
+	apply := func(pids []int) {
+		synced = append([]int(nil), pids...)
+	}
+	got := tr.setLauncherAndUI(101, 202, apply)
+	if len(got) != 2 || got[0] != 101 || got[1] != 202 || len(synced) != 2 {
+		t.Fatalf("initial exclude pids = %v (synced=%v), want [101 202]", got, synced)
+	}
+	got = tr.setApprovalPID(303, apply)
+	if len(got) != 3 || got[0] != 101 || got[1] != 202 || got[2] != 303 || len(synced) != 3 {
+		t.Fatalf("with approval pid = %v (synced=%v), want [101 202 303]", got, synced)
+	}
+	// Stale disconnect with non-matching PID MUST NOT clear active approvalPID 303.
+	got = tr.clearApprovalPIDIfMatch(999, apply)
+	if len(got) != 3 || got[2] != 303 {
+		t.Fatalf("mismatched approval disconnect cleared active pid: got=%v, want [101 202 303]", got)
+	}
+	// Matching disconnect clears ONLY approvalPID; launcherPID and uiPID MUST stay excluded.
+	got = tr.clearApprovalPIDIfMatch(303, apply)
+	if len(got) != 2 || got[0] != 101 || got[1] != 202 || len(synced) != 2 {
+		t.Fatalf("after matching approval disconnect = %v (synced=%v), want [101 202]", got, synced)
+	}
+	// Zero/negative disconnect force-clears approvalPID cleanly.
+	tr.setApprovalPID(505, apply)
+	got = tr.clearApprovalPIDIfMatch(0, apply)
+	if len(got) != 2 || got[0] != 101 || got[1] != 202 {
+		t.Fatalf("after zero approval disconnect = %v, want [101 202]", got)
+	}
+	got = tr.setUIPID(202, apply)
+	if len(got) != 2 || got[0] != 101 || got[1] != 202 {
+		t.Fatalf("dedup ui pid = %v, want [101 202]", got)
+	}
+	got = tr.setUIPID(404, apply)
+	if len(got) != 2 || got[0] != 101 || got[1] != 404 || synced[1] != 404 {
+		t.Fatalf("updated ui pid = %v (synced=%v), want [101 404]", got, synced)
+	}
+
+	if shouldHandleTakeoverSignal(ports.TakeoverSignal{Reason: domain.RevokeHumanTakeover}, false) {
+		t.Fatal("idle passive human input must not trigger HandleTakeover")
+	}
+	if !shouldHandleTakeoverSignal(ports.TakeoverSignal{Reason: domain.RevokeHumanTakeover}, true) {
+		t.Fatal("active work passive human input must trigger HandleTakeover")
+	}
+	if !shouldHandleTakeoverSignal(ports.TakeoverSignal{Reason: domain.RevokeEscPause}, false) {
+		t.Fatal("Escape must always trigger HandleTakeover")
+	}
+	if !shouldHandleTakeoverSignal(ports.TakeoverSignal{Reason: domain.RevokeEscTerminate}, false) {
+		t.Fatal("Double Escape must always trigger HandleTakeover")
+	}
 }

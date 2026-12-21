@@ -4,11 +4,11 @@ description: >-
   Guides the user step-by-step in WordPress Admin to flush and verify SEO-friendly
   Permalinks and inspect Site Health HTTPS/SSL status without modifying server credentials.
   Use when the user asks to fix WordPress 404 permalinks or check HTTPS/SSL health.
-license: Apache-2.0
+license: LicenseRef-MITNC-1.0
 compatibility: WordPress 6.x Admin dashboard in any desktop browser on macOS, Windows, or Linux
 metadata:
   author: divemakeup-official
-  version: "1.0.1"
+  version: "1.0.2"
   category: web
   tags: "wordpress,permalink,ssl,https,seo,site-health"
 dive_desktop:

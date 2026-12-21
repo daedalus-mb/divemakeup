@@ -66,11 +66,16 @@ func run() int {
 	replayStyleFlag := fs.String("replay-style", "", "Optional turn_style override for --replay-turns (tutor_patient or concise_fast)")
 	versionFlag := fs.Bool("version", false, "Print Dive Makeup version and exit")
 	reapPGIDFlag := fs.Int("internal-reap-pgid", 0, "Internal parent-death guardian for managed local inference child")
+	restoreCursorsFlag := fs.Bool("restore-system-cursors", false, "Restore Windows system cursors via SPI_SETCURSORS and exit")
 	if err := fs.Parse(filterLaunchArgs(os.Args[1:])); err != nil {
 		if err == flag.ErrHelp {
 			return 0
 		}
 		return 2
+	}
+
+	if handled, code := handleRestoreSystemCursorsArgs(*restoreCursorsFlag, os.Stderr); handled {
+		return code
 	}
 
 	if *reapPGIDFlag > 0 {
@@ -233,6 +238,7 @@ func run() int {
 	}
 
 	orch, err := launcher.New(launcher.Config{
+		ConfigPath:             *configFlag,
 		RequireHealthyTakeover: true,
 		Logger:                 logger,
 	})

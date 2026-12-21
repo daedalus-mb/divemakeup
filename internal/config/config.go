@@ -474,26 +474,69 @@ const (
 	ActionMotionOff          ActionMotionMode = "off"
 )
 
+// Mouse takeover mode constants for UIConfig.MouseTakeoverMode.
+const (
+	MouseTakeoverCoexist = "coexist"
+	MouseTakeoverStrict  = "strict"
+)
+
 // UIConfig holds non-sensitive interface preferences, global hotkey bindings, and TCC restart flags.
 type UIConfig struct {
-	Language              string           `json:"language"`
-	Theme                 string           `json:"theme,omitempty"` // "light" (default), "dark", or "system"
-	ReduceMotion          bool             `json:"reduce_motion"`
-	ActionFeedbackMotion  ActionMotionMode `json:"action_feedback_motion,omitempty"`
-	OnboardingCompleted   bool             `json:"onboarding_completed"`
-	PendingTCCRestart     bool             `json:"pending_tcc_restart"`
-	TogglePTTHotkey       string           `json:"toggle_ptt_hotkey,omitempty"`
-	EmergencyStopHotkey   string           `json:"emergency_stop_hotkey,omitempty"`
-	GentleMouseDeadZonePx int              `json:"gentle_mouse_dead_zone_px,omitempty"`
-	LiveBarDock           LiveBarDock      `json:"live_bar_dock,omitempty"`
-	LiveBarAnchorX        float64          `json:"livebar_anchor_x,omitempty"`
-	LiveBarAnchorY        float64          `json:"livebar_anchor_y,omitempty"`
-	LiveBarAnchorSet      bool             `json:"livebar_anchor_set,omitempty"`
-	LiveBarAnchorEdge     string           `json:"livebar_anchor_edge,omitempty"`
-	LiveBarCollapsed      bool             `json:"livebar_collapsed,omitempty"`
-	EarconsEnabled        *bool            `json:"earcons_enabled,omitempty"`
-	CustomInstructions    string           `json:"custom_instructions,omitempty"`
-	ShowInMode            string           `json:"show_in_mode,omitempty"`
+	Language                      string           `json:"language"`
+	Theme                         string           `json:"theme,omitempty"` // "light" (default), "dark", or "system"
+	ReduceMotion                  bool             `json:"reduce_motion"`
+	ActionFeedbackMotion          ActionMotionMode `json:"action_feedback_motion,omitempty"`
+	OnboardingCompleted           bool             `json:"onboarding_completed"`
+	PendingTCCRestart             bool             `json:"pending_tcc_restart"`
+	TogglePTTHotkey               string           `json:"toggle_ptt_hotkey,omitempty"`
+	EmergencyStopHotkey           string           `json:"emergency_stop_hotkey,omitempty"`
+	MouseTakeoverMode             string           `json:"mouse_takeover_mode,omitempty"`
+	GentleMouseDeadZonePx         int              `json:"gentle_mouse_dead_zone_px,omitempty"`
+	LiveBarDock                   LiveBarDock      `json:"live_bar_dock,omitempty"`
+	LiveBarAnchorX                float64          `json:"livebar_anchor_x,omitempty"`
+	LiveBarAnchorY                float64          `json:"livebar_anchor_y,omitempty"`
+	LiveBarAnchorSet              bool             `json:"livebar_anchor_set,omitempty"`
+	LiveBarAnchorEdge             string           `json:"livebar_anchor_edge,omitempty"`
+	LiveBarCollapsed              bool             `json:"livebar_collapsed,omitempty"`
+	EarconsEnabled                *bool            `json:"earcons_enabled,omitempty"`
+	CustomInstructions            string           `json:"custom_instructions,omitempty"`
+	ShowInMode                    string           `json:"show_in_mode,omitempty"`
+	ExperimentalSystemFluidCursor bool             `json:"experimental_system_fluid_cursor,omitempty"`
+	SystemFluidCursorPreset       string           `json:"system_fluid_cursor_preset,omitempty"` // "skydive" (default), "mist", "obsidian"
+}
+
+// NormalizeMouseTakeoverMode normalizes empty or unrecognized modes to MouseTakeoverCoexist,
+// preserving MouseTakeoverStrict only when explicitly configured.
+func NormalizeMouseTakeoverMode(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), MouseTakeoverStrict) {
+		return MouseTakeoverStrict
+	}
+	return MouseTakeoverCoexist
+}
+
+// EffectiveMouseTakeoverMode returns the normalized mouse takeover mode ("coexist" by default).
+func (u UIConfig) EffectiveMouseTakeoverMode() string {
+	return NormalizeMouseTakeoverMode(u.MouseTakeoverMode)
+}
+
+// EffectiveExperimentalSystemFluidCursor reports whether the experimental Windows system
+// fluid cursor override is enabled for goos. It is hard-disabled on non-Windows platforms
+// and in Mac App Store / Microsoft Store builds.
+func (u UIConfig) EffectiveExperimentalSystemFluidCursor(goos string) bool {
+	return !buildflags.IsStoreBuild() && goos == "windows" && u.ExperimentalSystemFluidCursor
+}
+
+// EffectiveSystemFluidCursorPreset returns the normalized system fluid cursor preset
+// ("mist", "obsidian", or "skydive" by default).
+func (u UIConfig) EffectiveSystemFluidCursorPreset() string {
+	switch strings.ToLower(strings.TrimSpace(u.SystemFluidCursorPreset)) {
+	case "mist":
+		return "mist"
+	case "obsidian":
+		return "obsidian"
+	default:
+		return "skydive"
+	}
 }
 
 // EffectiveActionFeedbackMotion returns the normalized action feedback motion mode.
@@ -879,6 +922,7 @@ func DefaultConfig() Config {
 			ReduceMotion:        false,
 			OnboardingCompleted: false,
 			PendingTCCRestart:   false,
+			MouseTakeoverMode:   MouseTakeoverCoexist,
 		},
 	}
 }
@@ -1172,6 +1216,11 @@ func (c Config) Validate() error {
 	case "", "both", "menubar", "dock":
 	default:
 		return fmt.Errorf("%w: unsupported show_in_mode %q", ErrInvalidConfig, c.UI.ShowInMode)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.UI.SystemFluidCursorPreset)) {
+	case "", "skydive", "mist", "obsidian":
+	default:
+		return fmt.Errorf("%w: unsupported system_fluid_cursor_preset %q", ErrInvalidConfig, c.UI.SystemFluidCursorPreset)
 	}
 
 	if err := c.LocalLLM.Validate(); err != nil {

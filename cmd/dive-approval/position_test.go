@@ -104,7 +104,7 @@ func TestComputeSafeApprovalCorner_MultiMonitorNegativeCoords(t *testing.T) {
 		t.Fatalf("negative monitor center target: got %+v, want %+v", got, wantTL)
 	}
 
-	// Falls back to Bounds when WorkArea is empty/invalid.
+	// Falls back to Bounds when WorkArea is empty/invalid (and offsets topY below unified bar on <1440px narrow screens).
 	boundsOnly := []mygo.Display{
 		{
 			ID:      3,
@@ -113,7 +113,7 @@ func TestComputeSafeApprovalCorner_MultiMonitorNegativeCoords(t *testing.T) {
 		},
 	}
 	got = computeSafeApprovalCorner(460, 280, boundsOnly, 0, 0, false)
-	want := mygo.Point{X: -1256, Y: 24}
+	want := mygo.Point{X: -1256, Y: 112}
 	if got != want {
 		t.Fatalf("bounds fallback: got %+v, want %+v", got, want)
 	}
@@ -166,6 +166,12 @@ func TestApprovalWindowOptionsSafetyInvariants(t *testing.T) {
 	opts := ApprovalWindowOptions(m)
 	if !opts.ConsumeActivationClick {
 		t.Fatal("ApprovalWindowOptions must keep ConsumeActivationClick=true")
+	}
+	if !opts.Panel || !opts.AlwaysOnTop || opts.DisableFocus {
+		t.Fatalf("ApprovalWindowOptions must keep Panel=true, AlwaysOnTop=true, DisableFocus=false, got %+v", opts)
+	}
+	if !approvalContentProtection {
+		t.Fatal("default build must keep approvalContentProtection=true")
 	}
 	if opts.Position == nil {
 		t.Fatal("ApprovalWindowOptions must set explicit Position")

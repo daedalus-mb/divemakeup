@@ -173,15 +173,20 @@ type sessionUpdateEvent struct {
 	Session sessionConfigPayload `json:"session"`
 }
 
+type inputAudioTranscriptionConfig struct {
+	Model string `json:"model"`
+}
+
 type sessionConfigPayload struct {
-	Modalities        []string         `json:"modalities"`
-	Voice             string           `json:"voice,omitempty"`
-	Instructions      string           `json:"instructions,omitempty"`
-	InputAudioFormat  string           `json:"input_audio_format"`
-	OutputAudioFormat string           `json:"output_audio_format"`
-	TurnDetection     any              `json:"turn_detection"` // Explicitly nil => JSON null (Manual Push-to-Talk mode)
-	Tools             []toolDefinition `json:"tools"`
-	ToolChoice        string           `json:"tool_choice"`
+	Modalities              []string                       `json:"modalities"`
+	Voice                   string                         `json:"voice,omitempty"`
+	Instructions            string                         `json:"instructions,omitempty"`
+	InputAudioFormat        string                         `json:"input_audio_format"`
+	OutputAudioFormat       string                         `json:"output_audio_format"`
+	InputAudioTranscription *inputAudioTranscriptionConfig `json:"input_audio_transcription,omitempty"`
+	TurnDetection           any                            `json:"turn_detection"` // Explicitly nil => JSON null (Manual Push-to-Talk mode)
+	Tools                   []toolDefinition               `json:"tools"`
+	ToolChoice              string                         `json:"tool_choice"`
 }
 
 type toolFunctionDef struct {
@@ -260,14 +265,15 @@ func buildSessionUpdatePayload(eventID, voice, instructions string) ([]byte, err
 			Type:    "session.update",
 		},
 		Session: sessionConfigPayload{
-			Modalities:        []string{"text", "audio"},
-			Voice:             v,
-			Instructions:      effectiveBaseInstructions(instructions),
-			InputAudioFormat:  DocumentedAudioFormat,
-			OutputAudioFormat: DocumentedAudioFormat,
-			TurnDetection:     nil, // Strict Manual mode: no uncontrolled server VAD auto-triggers.
-			Tools:             []toolDefinition{annotateScreenToolDefinition()},
-			ToolChoice:        "auto",
+			Modalities:              []string{"text", "audio"},
+			Voice:                   v,
+			Instructions:            effectiveBaseInstructions(instructions),
+			InputAudioFormat:        DocumentedAudioFormat,
+			OutputAudioFormat:       DocumentedAudioFormat,
+			InputAudioTranscription: &inputAudioTranscriptionConfig{Model: "gummy-realtime-v1"},
+			TurnDetection:           nil, // Strict Manual mode: no uncontrolled server VAD auto-triggers.
+			Tools:                   []toolDefinition{annotateScreenToolDefinition()},
+			ToolChoice:              "auto",
 		},
 	}
 	return json.Marshal(evt)
@@ -450,6 +456,7 @@ type serverFunctionCall struct {
 type serverOutputItem struct {
 	ID        string              `json:"id"`
 	Type      string              `json:"type"`
+	Role      string              `json:"role"`
 	Status    string              `json:"status"`
 	CallID    string              `json:"call_id"`
 	Name      string              `json:"name"`

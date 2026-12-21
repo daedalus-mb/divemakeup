@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	mygoui "github.com/egoist/mygo/ui"
@@ -196,6 +197,7 @@ type mygoMicAdapter struct {
 	onError      func(error)
 	rmsMeter     *AtomicRMSMeter
 	onRMSNotify  func(epoch uint64)
+	onRawRMS     func(epoch uint64, rms float64)
 	curSessionID string
 	buf          []tutor.AudioFrame
 	streamSink   chan tutor.AudioFrame
@@ -305,9 +307,16 @@ func (a *mygoMicAdapter) ensureOpenedLocked() error {
 						}
 						a.mu.Lock()
 						notify, fn, ep := a.appendFrameLocked(capHandle, fr)
+						var rawFn func(uint64, float64)
+						if a.curSessionID != "" && !a.capExceeded {
+							rawFn = a.onRawRMS
+						}
 						a.mu.Unlock()
 						if notify && fn != nil {
 							fn(ep)
+						}
+						if rawFn != nil {
+							rawFn(fr.Epoch, fr.RMS)
 						}
 					default:
 						break drainAll
@@ -320,9 +329,16 @@ func (a *mygoMicAdapter) ensureOpenedLocked() error {
 				}
 				a.mu.Lock()
 				notify, fn, ep := a.appendFrameLocked(capHandle, fr)
+				var rawFn func(uint64, float64)
+				if a.curSessionID != "" && !a.capExceeded {
+					rawFn = a.onRawRMS
+				}
 				a.mu.Unlock()
 				if notify && fn != nil {
 					fn(ep)
+				}
+				if rawFn != nil {
+					rawFn(fr.Epoch, fr.RMS)
 				}
 			}
 		}
@@ -584,6 +600,27 @@ type DesktopApp struct {
 	handsFreeSeq             uint64
 	handsFreeMutedByLocalCmd atomic.Bool
 
+	// Opensky unified one-bar UX runtime state (v0.7.8 Wave-C).
+	silenceVAD                SilenceEndpointTracker
+	numberBadges              NumberBadgeStore
+	numberBadgeReqSeq         atomic.Uint64
+	numberBadgeTimerMu        sync.Mutex
+	numberBadgeTimer          *time.Timer
+	scrollFollowUp            ScrollFollowUpTracker
+	islandBusy                atomic.Bool
+	barDodging                atomic.Bool
+	lastSubmittedDraft        string
+	lastSubmittedDraftGen     uint64
+	islandOpenGen             atomic.Uint64
+	islandDoneTimerMu         sync.Mutex
+	islandDoneSeq             uint64
+	islandDoneTimer           *time.Timer
+	barDodgeMu                sync.Mutex
+	barDodgeGen               uint64
+	barDodgeTimer             *time.Timer
+	onCollapseIslandSheetFunc atomic.Value // func()
+	onBarDodgeClickFunc       atomic.Value // func(targetX, targetY float64)
+
 	guidedToScreen atomic.Bool
 	smokeErr       atomic.Value
 
@@ -615,6 +652,7 @@ type DesktopApp struct {
 	prefSaveMu           sync.Mutex
 	langSeq              atomic.Uint64
 	themeSeq             atomic.Uint64
+	mouseTakeoverSeq     atomic.Uint64
 	liveBarAnchorSeq     atomic.Uint64
 	routingPresetSeq     atomic.Uint64
 	voiceEnabledSeq      atomic.Uint64
@@ -668,8 +706,37 @@ type DesktopApp struct {
 	execTaskCancel                     context.CancelFunc
 	execTaskDone                       chan struct{}
 	execTaskJobID                      string
+	execTaskLastPrompt                 string
 	execTaskWg                         sync.WaitGroup
 	execTaskClientOverride             execTaskClient
+	execThinkingToken                  atomic.Uint64
+	execCancelWasVoice                 atomic.Bool
+	execCancelVoiceGen                 atomic.Uint64
+	execClarifyMu                      sync.Mutex
+	execClarifyGoal                    string
+	execClarifyQuestion                string
+	execClarifyAt                      time.Time
+	pendingConsentMu                   sync.Mutex
+	pendingConsentExec                 string
+	execTaskStatusMu                   sync.Mutex
+	execTaskRunning                    bool
+	execTaskStartedAt                  time.Time
+	execTaskLastStatus                 uiclient.ExecTaskStatus
+	execTaskTrayLabel                  string
+	execTaskTickCancel                 context.CancelFunc
+	execTaskDoneClearSeq               uint64
+	execTaskDoneTimer                  *time.Timer
+	execVoiceMu                        sync.Mutex
+	execVoiceEpoch                     uint64
+	execVoiceTurnID                    string
+	execVoiceText                      string
+	execVoiceTimer                     *time.Timer
+	execVoiceGen                       uint64
+	execVoiceCancelGen                 uint64
+	execVoiceThinkingToken             uint64
+	execVoiceSettleDelay               time.Duration
+	systemFluidMu                      sync.Mutex
+	systemFluidCtrl                    *SystemFluidCursorController
 	liveBarGlideSeq                    atomic.Uint64
 	startSkillWithCB                   func(skillName string, onStarted func(err error))
 	lastProgrammaticMoveNs             atomic.Int64
@@ -684,6 +751,9 @@ type DesktopApp struct {
 	onPrepareLiveCaptureProtectionFunc atomic.Value // func(active bool) bool synced before StartLiveSession capture probe
 	onLiveBarDockChangeFunc            atomic.Value // func(config.LiveBarDock) invoked on main thread when UI.LiveBarDock changes
 	onShowQuickInputWithDraftFunc      atomic.Value // func(string) invoked on main thread for opt-in short-utterance confirmation (v0.5.3)
+	onShowQuickInputForClarifyFunc     atomic.Value // func(question string) invoked on main thread to collect clarification reply (v0.7.8)
+	onOpenLocalVoiceFallbackFunc       atomic.Value // func() invoked on main thread when text-only provider needs local voice (v0.7.8)
+	onOpenLocalVoiceSetupFunc          atomic.Value // func() invoked on main thread to open Models -> Speech local voice setup (v0.7.8)
 	onVisualDodgeActionFunc            atomic.Value // func(string, domain.Point, []dsl.AnnotationCommand) invoked on main thread for LiveBar visual anti-occlusion (v0.5.3)
 	onRefreshTrayFunc                  atomic.Value // func() invoked when AI/busy/permission/shortcut state changes
 	onSyncQuickSettingsFunc            atomic.Value // func() invoked when config/keys/permissions/skills change
@@ -871,6 +941,9 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 				}, ep, curEpochFn, app.QuickInput.MicRMS)
 			}
 		}
+		micAdapter.onRawRMS = func(ep uint64, rms float64) {
+			app.handleRawMicRMS(ep, rms)
+		}
 	}
 
 	core := NewSessionCore(SessionCoreOptions{
@@ -931,6 +1004,10 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 				}
 				if stopped {
 					app.turnBusy.Store(false)
+					app.cancelPendingRealtimeVoiceExec()
+					if !app.isExecTaskActiveOrSubmitting() {
+						app.clearLastSubmittedDraftAndUI()
+					}
 					if shouldUpdateProt {
 						if app.Core != nil {
 							app.liveSharingActive.Store(app.Core.IsLiveSharingSessionActive())
@@ -1010,8 +1087,12 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 			},
 			OnPTTChanged: func(active bool, src PTTSource) {
 				if active {
+					if src == PTTSourceQuickInput || src == PTTSourceGlobalToggle {
+						app.silenceVAD.Start(time.Now())
+					}
 					app.playEarcon(EarconListening)
 				} else {
+					app.silenceVAD.Reset()
 					app.pttStateMu.Lock()
 					switch src {
 					case PTTSourceLiveBar:
@@ -1116,40 +1197,8 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 					app.triggerTrayRefresh()
 				}
 			},
-			OnUserTranscript: func(ep uint64, _ string, text string) {
-				trimmed := strings.TrimSpace(text)
-				if trimmed == "" || !app.isExecModeActive() {
-					return
-				}
-				if app.Core == nil || !app.Core.IsStandaloneSTTSession() {
-					return
-				}
-				if app.isExecTaskActiveOrSubmitting() {
-					if app.Logger != nil {
-						app.Logger.Debug("ignoring standalone STT transcript while controlled execution task is active", "epoch", ep)
-					}
-					return
-				}
-				if !app.turnBusy.CompareAndSwap(false, true) {
-					if app.Logger != nil {
-						app.Logger.Debug("ignoring standalone STT transcript while turn is busy", "epoch", ep)
-					}
-					return
-				}
-				app.setLiveBarOrbThinking()
-				app.triggerTrayRefresh()
-				go func(prompt string) {
-					if _, err := app.submitControlledExecTask(context.Background(), prompt); err != nil {
-						if !errors.Is(err, errExecTaskBusy) && !errors.Is(err, context.Canceled) {
-							app.turnBusy.Store(false)
-							app.resetLiveBarOrb()
-							app.triggerTrayRefresh()
-						}
-						if app.Logger != nil {
-							app.Logger.Warn("controlled execution task from standalone STT rejected", "epoch", ep, "err", err)
-						}
-					}
-				}(trimmed)
+			OnUserTranscript: func(ep uint64, turnID string, text string) {
+				app.handleUserTranscript(ep, turnID, text)
 			},
 			OnShortUtterance: func(transcript string) {
 				app.turnBusy.Store(false)
@@ -1169,8 +1218,13 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 					return
 				}
 				app.Dispatcher.Post(WindowRoleQuickInput, func() {
-					if app.QuickInput != nil && app.QuickInput.Draft != nil {
+					if app.QuickInput == nil {
+						return
+					}
+					if app.QuickInput.Draft != nil && strings.TrimSpace(app.QuickInput.Draft.Peek()) == "" {
 						app.QuickInput.Draft.Set(trimmed)
+					} else if app.QuickInput.StatusHint != nil {
+						app.QuickInput.StatusHint.Set(trimmed)
 					}
 				})
 			},
@@ -1442,15 +1496,35 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 					}
 				}
 			})
+			if pendingPrompt := app.takePendingConsentExec(); pendingPrompt != "" && app.isExecModeActive() {
+				go func(prompt string) {
+					if _, err := app.submitControlledExecTask(context.Background(), prompt); err != nil && !errors.Is(err, context.Canceled) {
+						app.turnBusy.Store(false)
+						app.resetLiveBarOrb()
+						app.triggerTrayRefresh()
+						if app.Logger != nil {
+							app.Logger.Warn("resume controlled execution after AI consent failed", "err", err)
+						}
+					}
+				}(pendingPrompt)
+				return
+			}
 			if err := app.Core.StartLiveSession(context.Background()); err != nil {
 				app.Logger.Warn("start live session after AI consent failed", "err", err)
 			}
 		})
 	}
 	lb.OnCancelAIConsent = func() {
+		app.clearPendingConsentExec()
+		app.turnBusy.Store(false)
+		app.resetLiveBarOrb()
+		app.clearPreExecutionThinkingVisual()
+		app.clearPreExecutionLiveBarThinking()
+		app.triggerTrayRefresh()
 		app.Logger.Info("user declined third-party AI data sharing consent; no remote data transmitted")
 	}
 	lb.OnInterrupt = func() {
+		app.clearLastSubmittedDraftAndUI()
 		rep := app.Core.InterruptReply(control.StopSourceLiveBarButton, "user clicked Interrupt in LiveBar")
 		app.Logger.Info("tutor reply interrupted", "epoch", rep.NewEpoch, "phase", rep.ResultPhase)
 	}
@@ -1459,6 +1533,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 	}
 	lb.OnStop = func() {
 		app.playEarcon(EarconStop)
+		app.clearLastSubmittedDraftAndUI()
 		app.propagateEmergencyStop("LiveBar Stop button")
 		app.cancelControlledExecTaskIfActive()
 		app.enqueueSessionAction(func() {
@@ -1595,6 +1670,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 			if fn, ok := app.onLiveBarDockChangeFunc.Load().(func(config.LiveBarDock)); ok && fn != nil {
 				fn(cfg.UI.EffectiveLiveBarDock())
 			}
+			app.syncSystemFluidCursor()
 			go refreshOnboardingProviderReady()
 			app.triggerQuickSettingsSync()
 			app.triggerTrayRefresh()
@@ -2839,8 +2915,13 @@ func (a *DesktopApp) SubmitSandboxPrompt(ctx context.Context, text string) (stri
 //   - Active offline sandbox -> Core.SubmitTextTurn (synthetic sandbox observation, zero inset);
 //   - Stopped session -> starts configured live session if BYOK provider is active, else offline sandbox (Pi P1-3).
 func (a *DesktopApp) SubmitActivePrompt(ctx context.Context, text string) (string, error) {
+	return a.submitActivePromptWithOrigin(ctx, text, "")
+}
+
+func (a *DesktopApp) submitActivePromptWithOrigin(ctx context.Context, text, quickInputDraft string) (string, error) {
 	if a.isExecModeActive() {
-		return a.submitControlledExecTask(ctx, text)
+		prompt, _ := a.consumeClarifyResumePrompt(text)
+		return a.submitControlledExecTaskWithOrigin(ctx, prompt, nil, quickInputDraft)
 	}
 	if _, active := a.Core.ActivePolicy(); active {
 		if a.Core.ActiveSandboxID() != "" {
@@ -2991,6 +3072,17 @@ func (a *DesktopApp) Close() {
 	a.stopOnce.Do(func() {
 		a.cancelCustomInstrTimer()
 		a.cancelOrbDoneTimer()
+		a.cancelIslandDoneTimer()
+		a.cancelBarDodgeTimer()
+		a.silenceVAD.Reset()
+		a.clearNumberBadges()
+		a.scrollFollowUp.Clear()
+		a.clearLastSubmittedDraft()
+		a.cancelPendingRealtimeVoiceExec()
+		a.clearPendingClarification()
+		a.clearPendingConsentExec()
+		a.stopExecTrayTimer("")
+		a.stopSystemFluidCursor()
 		a.cancelLiveBarGlide()
 		a.stopSkillRunLoop()
 		a.stopSkillRecordingLoop()
@@ -3340,6 +3432,10 @@ func localizeActionVisualBadge(lang Language, av *uiclient.ActionVisualFeedback)
 		return c.ActionBadgeScroll
 	case "focus_window":
 		return c.ActionBadgeFocus
+	case "open_url":
+		return v078For(lang).ActionBadgeOpenURL
+	case "open_app":
+		return v078For(lang).ActionBadgeOpenApp
 	case "hotkey":
 		if isSafeHotkeyBadge(av.BadgeText) {
 			return strings.TrimSpace(av.BadgeText)
@@ -3573,6 +3669,11 @@ func (a *DesktopApp) setExecStatus(enabled bool, tier string, permNeeded string,
 	normTier := normalizeKnownApprovalTier(tier)
 	normPerm := normalizeExactExecPermTarget(permNeeded)
 	a.execModeActive.Store(enabled)
+	if !enabled {
+		a.cancelPendingRealtimeVoiceExec()
+		a.clearPendingClarification()
+		a.clearPendingConsentExec()
+	}
 	if normTier != "" {
 		a.execTierAtomic.Store(normTier)
 	}
@@ -4193,6 +4294,9 @@ func (a *DesktopApp) applyExecTaskStatusForGen(gen uint64, st uiclient.ExecTaskS
 					}
 				}
 				if stage != "" {
+					if strings.EqualFold(strings.TrimSpace(st.State), "cancelled") && (a.execCancelWasVoice.Load() || (gen > 0 && a.execCancelVoiceGen.Load() == gen)) {
+						stage = v078For(lang).VoiceStoppedByCommand
+					}
 					a.LiveBar.SetTranscript(stage)
 				}
 			})
@@ -4204,7 +4308,13 @@ func (a *DesktopApp) applyExecTaskStatusForGen(gen uint64, st uiclient.ExecTaskS
 				}
 				lang := a.QuickInput.Lang.Get()
 				stage := formatExecTaskStage(lang, st)
-				if stage != "" {
+				if strings.EqualFold(strings.TrimSpace(st.State), "failed") {
+					// Avoid rendering duplicate gray reply drawer underneath the red ErrorText pill on failure.
+					a.QuickInput.UpdateStreamingReply("")
+				} else if stage != "" {
+					if strings.EqualFold(strings.TrimSpace(st.State), "cancelled") && (a.execCancelWasVoice.Load() || (gen > 0 && a.execCancelVoiceGen.Load() == gen)) {
+						stage = v078For(lang).VoiceStoppedByCommand
+					}
 					a.QuickInput.UpdateStreamingReply(stage)
 				}
 				if terminal && a.QuickInput.Busy != nil {
@@ -4214,9 +4324,113 @@ func (a *DesktopApp) applyExecTaskStatusForGen(gen uint64, st uiclient.ExecTaskS
 		}
 	}
 	if terminal && a.isExecTaskGenCurrent(gen, stJobID) {
+		a.execTaskMu.Lock()
+		if a.execTaskGen == gen && (stJobID == "" || a.execTaskJobID == stJobID) {
+			a.execTaskJobID = ""
+		}
+		a.execTaskMu.Unlock()
+		a.islandBusy.Store(false)
+		a.clearPreExecutionThinkingVisual()
+		stateLower := strings.ToLower(strings.TrimSpace(st.State))
+		if stateLower == "paused" {
+			a.cancelIslandDoneTimer()
+			if q := sanitizeDiagDetail(st.ClarifyQuestion); q != "" {
+				lang := a.currentLangSnapshot()
+				a.execTaskMu.Lock()
+				origGoal := strings.TrimSpace(a.execTaskLastPrompt)
+				a.execTaskMu.Unlock()
+				a.recordPendingClarification(origGoal, q)
+				a.endExecTrayTimer(v078For(lang).TrayExecClarifyShort, false)
+				hint := v078For(lang).ClarifyReplyHint
+				if a.Dispatcher != nil {
+					if a.LiveBar != nil {
+						a.Dispatcher.Post(WindowRoleLiveBar, func() {
+							if a.LiveBar != nil {
+								a.LiveBar.SetTranscript("❓ " + q)
+							}
+						})
+					}
+					if a.QuickInput != nil {
+						a.Dispatcher.Post(WindowRoleQuickInput, func() {
+							if a.QuickInput != nil {
+								if a.QuickInput.PlaceholderOverride != nil {
+									a.QuickInput.PlaceholderOverride.Set(hint)
+								}
+								if a.QuickInput.StatusHint != nil {
+									a.QuickInput.StatusHint.Set("❓ " + q)
+								}
+							}
+						})
+					}
+				}
+				if fn, ok := a.onShowQuickInputForClarifyFunc.Load().(func(string)); ok && fn != nil {
+					fn(q)
+				}
+			} else {
+				a.endExecTrayTimer("", false)
+			}
+		} else {
+			a.clearPendingClarification()
+			if stateLower == "completed" {
+				lang := a.currentLangSnapshot()
+				elapsed := a.currentExecTaskElapsed()
+				a.clearLastSubmittedDraft()
+				if a.Dispatcher != nil && a.QuickInput != nil {
+					a.Dispatcher.Post(WindowRoleQuickInput, func() {
+						if a.QuickInput == nil {
+							return
+						}
+						if a.QuickInput.LastSubmittedText != nil {
+							a.QuickInput.LastSubmittedText.Set("")
+						}
+						if a.QuickInput.ErrorText != nil {
+							a.QuickInput.ErrorText.Set("")
+						}
+						if a.QuickInput.StatusHint != nil {
+							a.QuickInput.StatusHint.Set(v078For(a.QuickInput.Lang.Get()).TaskDoneShort)
+						}
+					})
+				}
+				a.scheduleIslandDoneAutoCollapse(gen)
+				a.endExecTrayTimer(fmt.Sprintf(v078For(lang).TrayExecDoneFmt, math.Max(0.1, elapsed.Seconds())), true)
+			} else if stateLower == "failed" {
+				a.cancelIslandDoneTimer()
+				last := a.takeLastSubmittedDraftForGen(gen)
+				if a.Dispatcher != nil && a.QuickInput != nil {
+					a.Dispatcher.Post(WindowRoleQuickInput, func() {
+						if a.QuickInput == nil {
+							return
+						}
+						if a.QuickInput.LastSubmittedText != nil {
+							a.QuickInput.LastSubmittedText.Set("")
+						}
+						if a.QuickInput.Draft != nil && strings.TrimSpace(a.QuickInput.Draft.Peek()) == "" && last != "" {
+							a.QuickInput.Draft.Set(last)
+						}
+						if a.QuickInput.ErrorText != nil {
+							a.QuickInput.ErrorText.Set(formatExecTaskStage(a.QuickInput.Lang.Get(), st))
+						}
+					})
+				}
+				if last != "" {
+					if fn, ok := a.onOpenLocalVoiceFallbackFunc.Load().(func()); ok && fn != nil {
+						fn()
+					}
+				}
+				a.endExecTrayTimer("", false)
+			} else {
+				a.cancelIslandDoneTimer()
+				a.endExecTrayTimer("", false)
+			}
+		}
 		a.turnBusy.Store(false)
 		a.resetLiveBarOrb()
 		a.triggerTrayRefresh()
+	} else if !terminal && a.isExecTaskGenCurrent(gen, stJobID) {
+		if strings.EqualFold(strings.TrimSpace(st.State), "waiting_approval") || st.StepCount > 0 {
+			a.clearPreExecutionThinkingVisual()
+		}
+		a.updateExecTrayStatus(st)
 	}
 	return terminal
 }
@@ -4295,18 +4509,48 @@ func (a *DesktopApp) startExecTaskPoller(client execTaskClient, jobID string, ge
 }
 
 func (a *DesktopApp) submitControlledExecTask(ctx context.Context, text string) (string, error) {
+	return a.submitControlledExecTaskWithOrigin(ctx, text, nil, "")
+}
+
+func (a *DesktopApp) submitControlledExecTaskWithGuard(ctx context.Context, text string, guard func() bool) (string, error) {
+	return a.submitControlledExecTaskWithOrigin(ctx, text, guard, "")
+}
+
+func (a *DesktopApp) submitControlledExecTaskWithOrigin(ctx context.Context, text string, guard func() bool, quickInputDraft string) (string, error) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
+		a.clearPreExecutionThinkingVisual()
+		a.clearPreExecutionLiveBarThinking()
 		return "", errors.New("execution task prompt must not be empty")
 	}
 	client := a.activeExecTaskClient()
 	if client == nil {
+		a.clearPreExecutionThinkingVisual()
+		a.clearPreExecutionLiveBarThinking()
 		return "", errExecNoLauncher
 	}
 	if a.Core == nil {
+		a.clearPreExecutionThinkingVisual()
+		a.clearPreExecutionLiveBarThinking()
 		return "", errExecShareDisabled
 	}
 	cfg := a.Core.Config()
+	if missing := MissingThirdPartyAIConsents(cfg); len(missing) > 0 {
+		a.clearPreExecutionThinkingVisual()
+		a.clearPreExecutionLiveBarThinking()
+		a.setPendingConsentExec(trimmed)
+		if a.Dispatcher != nil && a.LiveBar != nil {
+			a.Dispatcher.Post(WindowRoleLiveBar, func() {
+				if a.LiveBar != nil {
+					a.LiveBar.SetAIConsentPending(missing)
+				}
+				if a.Settings != nil && a.Settings.OnShowLiveBar != nil {
+					a.Settings.OnShowLiveBar()
+				}
+			})
+		}
+		return "", ErrThirdPartyAIConsentRequired
+	}
 	var displayIDs []string
 	for _, id := range cfg.Share.AuthorizedDisplayIDs {
 		if id = strings.TrimSpace(id); id != "" {
@@ -4331,25 +4575,40 @@ func (a *DesktopApp) submitControlledExecTask(ctx context.Context, text string) 
 			if resolved := a.resolveDefaultPinnedDisplayID(callCtx); resolved != "" {
 				displayIDs = []string{resolved}
 			} else {
+				a.clearPreExecutionThinkingVisual()
+				a.clearPreExecutionLiveBarThinking()
 				return "", errExecShareDisabled
 			}
 		}
 		shareMode = domain.SharePinnedDisplay.String()
 	case domain.ShareExplicitDisplays:
 		if len(displayIDs) == 0 {
+			a.clearPreExecutionThinkingVisual()
+			a.clearPreExecutionLiveBarThinking()
 			return "", errExecShareDisabled
 		}
 		shareMode = domain.ShareExplicitDisplays.String()
 	default:
+		a.clearPreExecutionThinkingVisual()
+		a.clearPreExecutionLiveBarThinking()
 		return "", errExecShareDisabled
 	}
 
 	a.execTaskLifeMu.Lock()
 	if a.execTaskClosed {
 		a.execTaskLifeMu.Unlock()
+		a.clearPreExecutionThinkingVisual()
+		a.clearPreExecutionLiveBarThinking()
 		return "", context.Canceled
 	}
 	a.execTaskMu.Lock()
+	if !a.isExecModeActive() || (guard != nil && !guard()) {
+		a.execTaskMu.Unlock()
+		a.execTaskLifeMu.Unlock()
+		a.clearPreExecutionThinkingVisual()
+		a.clearPreExecutionLiveBarThinking()
+		return "", context.Canceled
+	}
 	if a.execTaskSubmitting || a.execTaskCancel != nil || a.execTaskJobID != "" {
 		a.execTaskMu.Unlock()
 		a.execTaskLifeMu.Unlock()
@@ -4358,12 +4617,32 @@ func (a *DesktopApp) submitControlledExecTask(ctx context.Context, text string) 
 	a.execTaskGen++
 	myGen := a.execTaskGen
 	submitCtx, submitCancel := context.WithCancel(callCtx)
+	a.execCancelWasVoice.Store(false)
+	a.execCancelVoiceGen.Store(0)
 	a.execTaskSubmitting = true
 	a.execTaskSubmitCancel = submitCancel
+	a.execTaskLastPrompt = trimmed
+	trimmedDraft := strings.TrimSpace(quickInputDraft)
+	if trimmedDraft != "" {
+		a.lastSubmittedDraft = trimmedDraft
+		a.lastSubmittedDraftGen = myGen
+	} else {
+		a.lastSubmittedDraft = ""
+		a.lastSubmittedDraftGen = 0
+	}
 	a.execTaskMu.Unlock()
 	a.execTaskLifeMu.Unlock()
+	if trimmedDraft == "" && a.Dispatcher != nil && a.QuickInput != nil {
+		a.Dispatcher.Post(WindowRoleQuickInput, func() {
+			if a.QuickInput != nil && a.QuickInput.LastSubmittedText != nil {
+				a.QuickInput.LastSubmittedText.Set("")
+			}
+		})
+	}
 
-	a.applyExecTaskStatusForGen(myGen, uiclient.ExecTaskStatus{State: "running"})
+	submitThinkingTok := a.showPreExecutionThinkingVisual(trimmed)
+	a.showPreExecutionLiveBarThinking()
+	a.beginExecTrayTimer()
 
 	st, err := client.RunExecTask(submitCtx, trimmed, shareMode, displayIDs, defaultExecTaskMaxSteps)
 
@@ -4376,7 +4655,10 @@ func (a *DesktopApp) submitControlledExecTask(ctx context.Context, text string) 
 	if stale || err != nil {
 		a.execTaskMu.Unlock()
 		submitCancel()
+		a.clearPreExecutionThinkingVisualIfToken(submitThinkingTok)
+		a.endExecTrayTimer("", false)
 		if stale {
+			a.clearPreExecutionLiveBarThinking()
 			if err == nil {
 				if lateJobID := strings.TrimSpace(st.JobID); lateJobID != "" {
 					go func(c execTaskClient, id string) {
@@ -4419,6 +4701,15 @@ func (a *DesktopApp) clearExecTaskUIState(showCancelled bool) {
 }
 
 func (a *DesktopApp) clearExecTaskUIStateForGen(gen uint64, showCancelled bool) {
+	a.execTaskMu.Lock()
+	if gen == 0 || a.lastSubmittedDraftGen == gen || a.execTaskGen == gen {
+		a.lastSubmittedDraft = ""
+		a.lastSubmittedDraftGen = 0
+	}
+	a.execTaskMu.Unlock()
+	a.clearPreExecutionThinkingVisual()
+	a.endExecTrayTimer("", false)
+	wasVoice := a.execCancelWasVoice.Swap(false) || (gen > 0 && a.execCancelVoiceGen.Load() == gen)
 	if a.Dispatcher != nil {
 		if a.LiveBar != nil {
 			a.Dispatcher.Post(WindowRoleLiveBar, func() {
@@ -4435,23 +4726,40 @@ func (a *DesktopApp) clearExecTaskUIStateForGen(gen uint64, showCancelled bool) 
 					a.LiveBar.Busy.Set(false)
 				}
 				if showCancelled {
-					a.LiveBar.SetTranscript(copyFor(a.LiveBar.Lang.Get()).ExecStageCancelled)
+					msg := copyFor(a.LiveBar.Lang.Get()).ExecStageCancelled
+					if wasVoice {
+						msg = v078For(a.LiveBar.Lang.Get()).VoiceStoppedByCommand
+					}
+					a.LiveBar.SetTranscript(msg)
+				} else if a.LiveBar.TranscriptText != nil && a.LiveBar.TranscriptText.Get() == v078For(a.LiveBar.Lang.Get()).ThinkingLiveBarStage {
+					a.LiveBar.SetTranscript("")
 				}
 			})
 		}
-		if a.QuickInput != nil && showCancelled {
+		if a.QuickInput != nil {
 			a.Dispatcher.Post(WindowRoleQuickInput, func() {
 				if a.QuickInput == nil || !a.isExecTaskGenCurrent(gen, "") {
 					return
 				}
-				a.QuickInput.UpdateStreamingReply(copyFor(a.QuickInput.Lang.Get()).ExecStageCancelled)
-				if a.QuickInput.Busy != nil {
-					a.QuickInput.Busy.Set(false)
+				if a.QuickInput.LastSubmittedText != nil {
+					a.QuickInput.LastSubmittedText.Set("")
+				}
+				if showCancelled {
+					msg := copyFor(a.QuickInput.Lang.Get()).ExecStageCancelled
+					if wasVoice {
+						msg = v078For(a.QuickInput.Lang.Get()).VoiceStoppedByCommand
+					}
+					a.QuickInput.UpdateStreamingReply(msg)
+					if a.QuickInput.Busy != nil {
+						a.QuickInput.Busy.Set(false)
+					}
 				}
 			})
 		}
 	}
 	if showCancelled && a.isExecTaskGenCurrent(gen, "") {
+		a.islandBusy.Store(false)
+		a.cancelIslandDoneTimer()
 		a.turnBusy.Store(false)
 		a.resetLiveBarOrb()
 		a.triggerTrayRefresh()
@@ -4459,14 +4767,18 @@ func (a *DesktopApp) clearExecTaskUIStateForGen(gen uint64, showCancelled bool) 
 }
 
 func (a *DesktopApp) cancelControlledExecTask() {
-	a.cancelControlledExecTaskInternal(true)
+	a.cancelControlledExecTaskInternal(true, false)
 }
 
 func (a *DesktopApp) cancelControlledExecTaskIfActive() {
-	a.cancelControlledExecTaskInternal(false)
+	a.cancelControlledExecTaskInternal(false, false)
 }
 
-func (a *DesktopApp) cancelControlledExecTaskInternal(alwaysNotify bool) {
+func (a *DesktopApp) cancelControlledExecTaskByVoice() {
+	a.cancelControlledExecTaskInternal(false, true)
+}
+
+func (a *DesktopApp) cancelControlledExecTaskInternal(alwaysNotify, byVoice bool) {
 	a.execTaskMu.Lock()
 	submitting := a.execTaskSubmitting
 	submitCancel := a.execTaskSubmitCancel
@@ -4477,11 +4789,19 @@ func (a *DesktopApp) cancelControlledExecTaskInternal(alwaysNotify bool) {
 	if hadTask || alwaysNotify {
 		a.execTaskGen++
 		myCancelGen = a.execTaskGen
+		a.execCancelWasVoice.Store(byVoice)
+		if byVoice {
+			a.execCancelVoiceGen.Store(myCancelGen)
+		} else {
+			a.execCancelVoiceGen.Store(0)
+		}
 		a.execTaskSubmitting = false
 		a.execTaskSubmitCancel = nil
 		a.execTaskCancel = nil
 		a.execTaskDone = nil
 		a.execTaskJobID = ""
+		a.lastSubmittedDraft = ""
+		a.lastSubmittedDraftGen = 0
 	}
 	a.execTaskMu.Unlock()
 	if submitCancel != nil {
@@ -4493,6 +4813,7 @@ func (a *DesktopApp) cancelControlledExecTaskInternal(alwaysNotify bool) {
 	if !hadTask && !alwaysNotify {
 		return
 	}
+	a.clearPendingClarification()
 	a.clearExecTaskUIStateForGen(myCancelGen, hadTask)
 	client := a.activeExecTaskClient()
 	if client == nil || !hadTask || jobID == "" {
@@ -4655,6 +4976,980 @@ func (a *DesktopApp) pollExecutionVisualOnce(ctx context.Context, bc *uiclient.B
 	return a.applyExecutionVisualStatus(ctx, st)
 }
 
+const (
+	takeoverToastTopY           = 76.0
+	preExecThinkingTopY         = 82.0
+	defaultExecVoiceSettleDelay = 650 * time.Millisecond
+	execClarifyExpiry           = 3 * time.Minute
+	execTrayDoneHoldDuration    = 2500 * time.Millisecond
+	maxVoiceStopRunes           = 24
+)
+
+var voiceEmergencyStopPhrases = map[string]struct{}{
+	// Simplified & Traditional Chinese
+	"停": {}, "停下": {}, "停一下": {}, "停吧": {}, "先停": {}, "先停一下": {},
+	"暂停": {}, "暫停": {}, "等等": {}, "等一下": {}, "别点": {}, "別點": {},
+	"别动": {}, "別動": {}, "算了停": {}, "算了": {}, "停止": {}, "停止操作": {},
+	"取消": {}, "中止": {},
+	// English
+	"stop": {}, "stop now": {}, "stop it": {}, "wait": {}, "wait a second": {},
+	"hold on": {}, "pause": {}, "cancel": {}, "abort": {}, "freeze": {},
+	"never mind stop": {},
+	// French
+	"arrête": {}, "arrete": {}, "arrêtez": {}, "arretez": {},
+	"attends": {}, "attendez": {}, "annule": {}, "annuler": {},
+	// German
+	"stopp": {}, "halt": {}, "warte": {}, "warten": {},
+	"abbrechen": {}, "abbruch": {},
+	// Spanish
+	"detente": {}, "detén": {}, "para": {}, "espera": {},
+	"pausa": {}, "cancelar": {}, "cancela": {}, "alto": {},
+	// Japanese
+	"止まって": {}, "とまって": {}, "ストップ": {}, "待って": {},
+	"まって": {}, "一時停止": {}, "キャンセル": {}, "やめて": {},
+	// Korean
+	"멈춰": {}, "멈춰요": {}, "잠깐": {}, "잠깐만": {},
+	"정지": {}, "일시정지": {}, "취소": {}, "그만": {},
+}
+
+func isVoiceEmergencyStopCommand(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	trimmed = strings.TrimFunc(trimmed, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsPunct(r)
+	})
+	if trimmed == "" {
+		return false
+	}
+	norm := strings.ToLower(strings.Join(strings.Fields(trimmed), " "))
+	if utf8.RuneCountInString(norm) > maxVoiceStopRunes {
+		return false
+	}
+	_, ok := voiceEmergencyStopPhrases[norm]
+	return ok
+}
+
+func (a *DesktopApp) hasPendingRealtimeVoiceExec() bool {
+	if a == nil {
+		return false
+	}
+	a.execVoiceMu.Lock()
+	pending := strings.TrimSpace(a.execVoiceText) != "" || a.execVoiceTimer != nil
+	a.execVoiceMu.Unlock()
+	return pending
+}
+
+func (a *DesktopApp) hasBrokerClient() bool {
+	if a == nil {
+		return false
+	}
+	a.ipcMu.Lock()
+	ok := a.brokerClient != nil
+	a.ipcMu.Unlock()
+	return ok
+}
+
+func (a *DesktopApp) currentExecVoiceCancelGen() uint64 {
+	if a == nil {
+		return 0
+	}
+	a.execVoiceMu.Lock()
+	g := a.execVoiceCancelGen
+	a.execVoiceMu.Unlock()
+	return g
+}
+
+func (a *DesktopApp) setPendingConsentExec(prompt string) {
+	if a == nil {
+		return
+	}
+	a.pendingConsentMu.Lock()
+	a.pendingConsentExec = strings.TrimSpace(prompt)
+	a.pendingConsentMu.Unlock()
+}
+
+func (a *DesktopApp) takePendingConsentExec() string {
+	if a == nil {
+		return ""
+	}
+	a.pendingConsentMu.Lock()
+	p := a.pendingConsentExec
+	a.pendingConsentExec = ""
+	a.pendingConsentMu.Unlock()
+	return p
+}
+
+func (a *DesktopApp) clearPendingConsentExec() {
+	if a == nil {
+		return
+	}
+	a.pendingConsentMu.Lock()
+	a.pendingConsentExec = ""
+	a.pendingConsentMu.Unlock()
+}
+
+func (a *DesktopApp) recordPendingClarification(origGoal, question string) {
+	if a == nil {
+		return
+	}
+	q := strings.TrimSpace(question)
+	if q == "" {
+		return
+	}
+	a.execClarifyMu.Lock()
+	a.execClarifyGoal = strings.TrimSpace(origGoal)
+	a.execClarifyQuestion = q
+	a.execClarifyAt = time.Now()
+	a.execClarifyMu.Unlock()
+}
+
+func (a *DesktopApp) clearClarifyQuickInputHints(question string) {
+	if a == nil || a.Dispatcher == nil || a.QuickInput == nil {
+		return
+	}
+	clarifyHint := "❓ " + question
+	a.Dispatcher.Post(WindowRoleQuickInput, func() {
+		if a.QuickInput == nil {
+			return
+		}
+		if a.QuickInput.PlaceholderOverride != nil {
+			a.QuickInput.PlaceholderOverride.Set("")
+		}
+		if a.QuickInput.StatusHint != nil {
+			cur := a.QuickInput.StatusHint.Get()
+			if strings.HasPrefix(cur, "❓") || (question != "" && cur == clarifyHint) {
+				a.QuickInput.StatusHint.Set("")
+			}
+		}
+	})
+}
+
+func (a *DesktopApp) clearPendingClarification() {
+	if a == nil {
+		return
+	}
+	a.execClarifyMu.Lock()
+	had := a.execClarifyQuestion != ""
+	question := a.execClarifyQuestion
+	a.execClarifyGoal = ""
+	a.execClarifyQuestion = ""
+	a.execClarifyAt = time.Time{}
+	a.execClarifyMu.Unlock()
+	if had {
+		a.clearClarifyQuickInputHints(question)
+	}
+}
+
+func (a *DesktopApp) consumeClarifyResumePrompt(userAnswer string) (string, bool) {
+	ans := strings.TrimSpace(userAnswer)
+	if a == nil || ans == "" {
+		return ans, false
+	}
+	a.execClarifyMu.Lock()
+	origGoal := a.execClarifyGoal
+	question := a.execClarifyQuestion
+	askedAt := a.execClarifyAt
+	a.execClarifyGoal = ""
+	a.execClarifyQuestion = ""
+	a.execClarifyAt = time.Time{}
+	a.execClarifyMu.Unlock()
+	if question == "" {
+		return ans, false
+	}
+	a.clearClarifyQuickInputHints(question)
+	if !askedAt.IsZero() && time.Since(askedAt) > execClarifyExpiry {
+		return ans, false
+	}
+	composed := fmt.Sprintf(
+		"Original goal: %s\nAssistant asked for clarification: %s\nUser answered: %s\nContinue and complete the original goal based on the user's answer.",
+		origGoal, question, ans,
+	)
+	return composed, true
+}
+
+func (a *DesktopApp) showPreExecutionThinkingVisual(_ string) uint64 {
+	if a == nil || a.OverlayManager == nil {
+		return 0
+	}
+	dispID, geom, _, bound := a.resolveExecutionDisplay(&uiclient.ActionVisualFeedback{})
+	if !bound {
+		return 0
+	}
+	y := math.Min(preExecThinkingTopY, math.Max(28.0, geom.LogicalSize.Height*0.14))
+	if a.islandHandoff.IsActive() {
+		barBottom := 104.0
+		if _, anchorY, _, ok := a.islandHandoff.PeekAnchor(); ok {
+			_, ih := 0, islandSheetBarHeight+islandSheetPadV
+			if a.QuickInput != nil {
+				_, ih = a.QuickInput.DesiredSizePeek()
+			}
+			barBottom = anchorY + float64(ih)
+		} else if a.QuickInput != nil {
+			_, ih := a.QuickInput.DesiredSizePeek()
+			barBottom = 16.0 + float64(ih)
+		}
+		y = math.Max(148.0, barBottom+44.0)
+		maxY := geom.LogicalSize.Height - 40.0
+		if maxY > 48.0 && y > maxY {
+			y = maxY
+		}
+	}
+	anchor := domain.Point{X: geom.LogicalSize.Width / 2, Y: y}
+	// Pass max(1, current broker epoch) so real broker ActionVisual events (Epoch >= 1) ALWAYS
+	// preempt this thinking indicator and glide smoothly into the target coordinate.
+	a.execVisualMu.Lock()
+	ep := a.execVisualBrokerEpoch
+	a.execVisualMu.Unlock()
+	if ep == 0 {
+		ep = 1
+	}
+	lang := a.currentLangSnapshot()
+	tok := a.OverlayManager.ApplyExecutionVisual(ep, dispID, &ActionFeedbackVisual{
+		Phase:     "thinking",
+		Target:    anchor,
+		PillAlpha: 1.0,
+		BadgeText: v078For(lang).ThinkingOverlayBadge,
+		Lang:      lang,
+	})
+	if tok != 0 {
+		for {
+			cur := a.execThinkingToken.Load()
+			if tok <= cur || a.execThinkingToken.CompareAndSwap(cur, tok) {
+				break
+			}
+		}
+	}
+	return tok
+}
+
+func (a *DesktopApp) clearPreExecutionThinkingVisual() {
+	if a == nil || a.OverlayManager == nil {
+		return
+	}
+	if tok := a.execThinkingToken.Swap(0); tok != 0 {
+		a.OverlayManager.ClearExecutionVisualIfToken(tok)
+	}
+}
+
+func (a *DesktopApp) clearPreExecutionThinkingVisualIfToken(tok uint64) {
+	if a == nil || tok == 0 {
+		return
+	}
+	a.execThinkingToken.CompareAndSwap(tok, 0)
+	if a.OverlayManager != nil {
+		a.OverlayManager.ClearExecutionVisualIfToken(tok)
+	}
+}
+
+func (a *DesktopApp) showPreExecutionLiveBarThinking() {
+	if a == nil || a.Dispatcher == nil || a.LiveBar == nil {
+		return
+	}
+	a.cancelOrbDoneTimer()
+	a.Dispatcher.Post(WindowRoleLiveBar, func() {
+		if a.LiveBar == nil {
+			return
+		}
+		stage := v078For(a.LiveBar.Lang.Get()).ThinkingLiveBarStage
+		if a.LiveBar.Speaking != nil {
+			a.LiveBar.Speaking.Set(false)
+		}
+		if a.LiveBar.Busy != nil {
+			a.LiveBar.Busy.Set(true)
+		}
+		if a.LiveBar.OrbOverride != nil {
+			a.LiveBar.OrbOverride.Set(OrbThinking)
+		}
+		if a.LiveBar.ExecTaskActive != nil {
+			a.LiveBar.ExecTaskActive.Set(true)
+		}
+		if a.LiveBar.ExecTaskStage != nil {
+			a.LiveBar.ExecTaskStage.Set(stage)
+		}
+		a.LiveBar.SetTranscript(stage)
+	})
+}
+
+func (a *DesktopApp) clearPreExecutionLiveBarThinking() {
+	if a == nil || a.Dispatcher == nil || a.LiveBar == nil {
+		return
+	}
+	if a.isExecTaskActiveOrSubmitting() {
+		return
+	}
+	a.Dispatcher.Post(WindowRoleLiveBar, func() {
+		if a.LiveBar == nil || a.isExecTaskActiveOrSubmitting() {
+			return
+		}
+		if a.LiveBar.ExecTaskActive != nil {
+			a.LiveBar.ExecTaskActive.Set(false)
+		}
+		if a.LiveBar.ExecTaskStage != nil {
+			a.LiveBar.ExecTaskStage.Set("")
+		}
+		if a.LiveBar.Busy != nil {
+			a.LiveBar.Busy.Set(false)
+		}
+		stage := v078For(a.LiveBar.Lang.Get()).ThinkingLiveBarStage
+		if a.LiveBar.TranscriptText != nil && a.LiveBar.TranscriptText.Get() == stage {
+			a.LiveBar.SetTranscript("")
+		}
+	})
+}
+
+func (a *DesktopApp) postVoiceStoppedFeedback() {
+	if a == nil || a.Dispatcher == nil {
+		return
+	}
+	if a.LiveBar != nil {
+		a.Dispatcher.Post(WindowRoleLiveBar, func() {
+			if a.LiveBar == nil {
+				return
+			}
+			msg := v078For(a.LiveBar.Lang.Get()).VoiceStoppedByCommand
+			if a.LiveBar.ExecTaskActive != nil {
+				a.LiveBar.ExecTaskActive.Set(false)
+			}
+			if a.LiveBar.ExecTaskStage != nil {
+				a.LiveBar.ExecTaskStage.Set("")
+			}
+			if a.LiveBar.Busy != nil {
+				a.LiveBar.Busy.Set(false)
+			}
+			a.LiveBar.SetTranscript(msg)
+		})
+	}
+	if a.QuickInput != nil {
+		a.Dispatcher.Post(WindowRoleQuickInput, func() {
+			if a.QuickInput == nil {
+				return
+			}
+			msg := v078For(a.QuickInput.Lang.Get()).VoiceStoppedByCommand
+			if a.QuickInput.Busy != nil {
+				a.QuickInput.Busy.Set(false)
+			}
+			if a.QuickInput.StatusHint != nil {
+				a.QuickInput.StatusHint.Set(msg)
+			}
+		})
+	}
+}
+
+func formatExecElapsedMMSS(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	sec := int(d.Seconds())
+	return fmt.Sprintf("%02d:%02d", sec/60, sec%60)
+}
+
+func formatTrayExecLabel(lang Language, st uiclient.ExecTaskStatus, elapsed time.Duration) string {
+	v := v078For(lang)
+	switch strings.ToLower(strings.TrimSpace(st.State)) {
+	case "running":
+		if st.StepCount > 0 {
+			if st.MaxSteps > 0 {
+				return fmt.Sprintf("▶ %s %s (%d/%d)", formatExecElapsedMMSS(elapsed), v.TrayExecActing, st.StepCount, st.MaxSteps)
+			}
+			return fmt.Sprintf("▶ %s %s (%d)", formatExecElapsedMMSS(elapsed), v.TrayExecActing, st.StepCount)
+		}
+		return fmt.Sprintf("▶ %s %s", formatExecElapsedMMSS(elapsed), v.TrayExecPlanning)
+	case "awaiting_approval":
+		return fmt.Sprintf("▶ %s %s", formatExecElapsedMMSS(elapsed), v.TrayExecAwaiting)
+	case "paused":
+		if strings.TrimSpace(st.ClarifyQuestion) != "" {
+			return v.TrayExecClarifyShort
+		}
+		return ""
+	case "completed":
+		return fmt.Sprintf(v.TrayExecDoneFmt, math.Max(0.1, elapsed.Seconds()))
+	default:
+		return ""
+	}
+}
+
+func (a *DesktopApp) currentExecTaskElapsed() time.Duration {
+	if a == nil {
+		return 0
+	}
+	a.execTaskStatusMu.Lock()
+	started := a.execTaskStartedAt
+	a.execTaskStatusMu.Unlock()
+	if started.IsZero() {
+		return 0
+	}
+	return time.Since(started)
+}
+
+func (a *DesktopApp) beginExecTrayTimer() {
+	if a == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.execTaskStatusMu.Lock()
+	prevCancel := a.execTaskTickCancel
+	prevTimer := a.execTaskDoneTimer
+	a.execTaskDoneTimer = nil
+	a.execTaskDoneClearSeq++
+	a.execTaskRunning = true
+	a.execTaskStartedAt = time.Now()
+	a.execTaskLastStatus = uiclient.ExecTaskStatus{State: "running"}
+	a.execTaskTrayLabel = formatTrayExecLabel(a.currentLangSnapshot(), a.execTaskLastStatus, 0)
+	a.execTaskTickCancel = cancel
+	a.execTaskStatusMu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
+	if prevTimer != nil {
+		prevTimer.Stop()
+	}
+	a.triggerTrayRefresh()
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				a.execTaskStatusMu.Lock()
+				if !a.execTaskRunning {
+					a.execTaskStatusMu.Unlock()
+					return
+				}
+				elapsed := time.Since(a.execTaskStartedAt)
+				st := a.execTaskLastStatus
+				a.execTaskTrayLabel = formatTrayExecLabel(a.currentLangSnapshot(), st, elapsed)
+				a.execTaskStatusMu.Unlock()
+				a.triggerTrayRefresh()
+			}
+		}
+	}()
+}
+
+func (a *DesktopApp) updateExecTrayStatus(st uiclient.ExecTaskStatus) {
+	if a == nil {
+		return
+	}
+	a.execTaskStatusMu.Lock()
+	if !a.execTaskRunning {
+		a.execTaskStatusMu.Unlock()
+		return
+	}
+	a.execTaskLastStatus = st
+	elapsed := time.Since(a.execTaskStartedAt)
+	a.execTaskTrayLabel = formatTrayExecLabel(a.currentLangSnapshot(), st, elapsed)
+	a.execTaskStatusMu.Unlock()
+	a.triggerTrayRefresh()
+}
+
+func (a *DesktopApp) endExecTrayTimer(finalLabel string, holdClear bool) {
+	if a == nil {
+		return
+	}
+	a.execTaskStatusMu.Lock()
+	prevCancel := a.execTaskTickCancel
+	a.execTaskTickCancel = nil
+	prevTimer := a.execTaskDoneTimer
+	a.execTaskDoneTimer = nil
+	a.execTaskDoneClearSeq++
+	mySeq := a.execTaskDoneClearSeq
+	a.execTaskRunning = false
+	a.execTaskTrayLabel = strings.TrimSpace(finalLabel)
+	if holdClear && a.execTaskTrayLabel != "" {
+		a.execTaskDoneTimer = time.AfterFunc(execTrayDoneHoldDuration, func() {
+			a.execTaskStatusMu.Lock()
+			if a.execTaskDoneClearSeq == mySeq && !a.execTaskRunning {
+				a.execTaskTrayLabel = ""
+				a.execTaskDoneTimer = nil
+			}
+			a.execTaskStatusMu.Unlock()
+			a.triggerTrayRefresh()
+		})
+	}
+	a.execTaskStatusMu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
+	if prevTimer != nil {
+		prevTimer.Stop()
+	}
+	a.triggerTrayRefresh()
+}
+
+func (a *DesktopApp) stopExecTrayTimer(finalLabel string) {
+	a.endExecTrayTimer(finalLabel, false)
+}
+
+func (a *DesktopApp) handleTextOnlyVoiceFallback() {
+	if a == nil {
+		return
+	}
+	if a.Dispatcher != nil && a.QuickInput != nil {
+		a.Dispatcher.Post(WindowRoleQuickInput, func() {
+			if a.QuickInput == nil {
+				return
+			}
+			v := v078For(a.QuickInput.Lang.Get())
+			if a.QuickInput.ErrorText != nil {
+				a.QuickInput.ErrorText.Set("")
+			}
+			if a.QuickInput.StatusHint != nil {
+				a.QuickInput.StatusHint.Set(v.LocalVoiceFallbackHint)
+			}
+			if a.QuickInput.ActionHintLabel != nil {
+				a.QuickInput.ActionHintLabel.Set(v.LocalVoiceFallbackBtn)
+			}
+		})
+	}
+	if fn, ok := a.onOpenLocalVoiceFallbackFunc.Load().(func()); ok && fn != nil {
+		fn()
+	}
+}
+
+func shouldRunSystemFluidCursor(cfg config.Config, goos string) bool {
+	if !cfg.UI.EffectiveExperimentalSystemFluidCursor(goos) {
+		return false
+	}
+	effMotion := resolveEffectiveActionMotion(cfg.UI.EffectiveActionFeedbackMotion(), cfg.UI.ReduceMotion)
+	return effMotion == "full" && !cfg.UI.ReduceMotion
+}
+
+func (a *DesktopApp) syncSystemFluidCursor() {
+	if a == nil || a.Core == nil || a.OverlayManager == nil {
+		return
+	}
+	cfg := a.Core.Config()
+	preset := cfg.UI.EffectiveSystemFluidCursorPreset()
+	if !shouldRunSystemFluidCursor(cfg, runtime.GOOS) {
+		a.stopSystemFluidCursor()
+		return
+	}
+	obs, ok := a.Core.observer.(*observe.Observer)
+	if !ok || obs == nil {
+		a.stopSystemFluidCursor()
+		return
+	}
+	a.systemFluidMu.Lock()
+	if a.systemFluidCtrl != nil {
+		a.systemFluidCtrl.SetPreset(preset)
+		a.systemFluidMu.Unlock()
+		return
+	}
+	var lastSampleMu sync.Mutex
+	var lastSampleDispID string
+	ctrl := NewSystemFluidCursorController(SystemFluidCursorOptions{
+		Overlay: a.OverlayManager,
+		Preset:  preset,
+		Sampler: func() (domain.Point, bool, string, bool, bool) {
+			s, ok := obs.SampleSystemCursor()
+			if !ok {
+				return domain.Point{}, false, "", true, false
+			}
+			yield := s.YieldToNative || a.isExecTaskActiveOrSubmitting()
+			if yield || !s.Visible || !s.Position.Valid() {
+				return domain.Point{}, s.Visible, s.Shape, yield, true
+			}
+			id, geom, meta, bound := a.resolveExecutionDisplay(&uiclient.ActionVisualFeedback{
+				TargetX: s.Position.X,
+				TargetY: s.Position.Y,
+			})
+			lastSampleMu.Lock()
+			if bound {
+				lastSampleDispID = id
+			} else {
+				lastSampleDispID = ""
+			}
+			lastSampleMu.Unlock()
+			if !bound {
+				return s.Position, s.Visible, s.Shape, false, true
+			}
+			return projectDesktopPointToOverlay(s.Position, geom, meta, runtime.GOOS), s.Visible, s.Shape, false, true
+		},
+		DisplayIDFn: func(overlayPt domain.Point) string {
+			lastSampleMu.Lock()
+			id := lastSampleDispID
+			lastSampleMu.Unlock()
+			if id != "" {
+				return id
+			}
+			resolvedID, _, _, bound := a.resolveExecutionDisplay(&uiclient.ActionVisualFeedback{
+				TargetX: overlayPt.X,
+				TargetY: overlayPt.Y,
+			})
+			if bound {
+				return resolvedID
+			}
+			return ""
+		},
+	})
+	a.systemFluidCtrl = ctrl
+	ctrl.Start()
+	a.systemFluidMu.Unlock()
+}
+
+func (a *DesktopApp) stopSystemFluidCursor() {
+	if a == nil {
+		return
+	}
+	a.systemFluidMu.Lock()
+	ctrl := a.systemFluidCtrl
+	a.systemFluidCtrl = nil
+	a.systemFluidMu.Unlock()
+	if ctrl != nil {
+		ctrl.Stop()
+	}
+}
+
+func takeoverToastAnchor(geom tutor.OverlayGeometry) domain.Point {
+	y := math.Min(takeoverToastTopY, math.Max(16.0, geom.LogicalSize.Height*0.14))
+	return domain.Point{X: geom.LogicalSize.Width / 2, Y: y}
+}
+
+func isASCIIAlnumRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+}
+
+func mergeUserTranscriptChunk(prev, next string) string {
+	p := strings.TrimSpace(prev)
+	n := strings.TrimSpace(next)
+	if p == "" {
+		return n
+	}
+	if n == "" || n == p || strings.HasSuffix(p, n) {
+		return p
+	}
+	if strings.HasPrefix(n, p) {
+		return n
+	}
+	if strings.HasPrefix(p, n) {
+		return p
+	}
+	pr := []rune(p)
+	nr := []rune(n)
+	maxOv := min(len(pr), len(nr))
+	for k := maxOv; k >= 3; k-- {
+		match := true
+		for i := 0; i < k; i++ {
+			if pr[len(pr)-k+i] != nr[i] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return p + string(nr[k:])
+		}
+	}
+	last := pr[len(pr)-1]
+	first := nr[0]
+	if unicode.IsSpace(last) || unicode.IsSpace(first) {
+		return p + n
+	}
+	if last <= unicode.MaxASCII && first <= unicode.MaxASCII &&
+		(isASCIIAlnumRune(last) || strings.ContainsRune(",.;:!?", last)) &&
+		isASCIIAlnumRune(first) {
+		return p + " " + n
+	}
+	return p + n
+}
+
+func (a *DesktopApp) handleUserTranscript(ep uint64, turnID, text string) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return
+	}
+	// Task 3: Zero-latency local voice emergency stop runs BEFORE busy/active-task early returns
+	// so users can shout "停" / "stop" mid-execution at any time.
+	if isVoiceEmergencyStopCommand(trimmed) {
+		if a.isExecTaskActiveOrSubmitting() || a.hasPendingRealtimeVoiceExec() || a.hasBrokerClient() {
+			a.cancelPendingRealtimeVoiceExec()
+			a.clearLastSubmittedDraftAndUI()
+			a.clearPendingClarification()
+			a.propagateEmergencyStop("voice_stop_command")
+			a.cancelControlledExecTaskByVoice()
+			if a.Core != nil {
+				a.Core.InterruptReply(control.StopSourceNewPTT, "voice_stop_command")
+			}
+			a.turnBusy.Store(false)
+			a.resetLiveBarOrb()
+			a.postVoiceStoppedFeedback()
+			a.triggerTrayRefresh()
+			return
+		}
+	}
+	if !a.isExecModeActive() {
+		return
+	}
+	if resolved, handledLocal, hint := a.resolveFollowUpOrBadgePrompt(trimmed); handledLocal {
+		if hint != "" && a.Dispatcher != nil && a.QuickInput != nil {
+			a.Dispatcher.Post(WindowRoleQuickInput, func() {
+				if a.QuickInput != nil && a.QuickInput.StatusHint != nil {
+					a.QuickInput.StatusHint.Set(hint)
+				}
+			})
+		}
+		return
+	} else {
+		trimmed = resolved
+	}
+	isStandalone := a.Core != nil && a.Core.IsStandaloneSTTSession()
+	isBatchFinal := a.Core != nil && a.Core.IsBatchFinalUserTranscriptSession()
+	if isStandalone || isBatchFinal {
+		if a.isExecTaskActiveOrSubmitting() {
+			if a.Logger != nil {
+				a.Logger.Debug("ignoring final voice transcript while controlled execution task is active", "epoch", ep)
+			}
+			return
+		}
+		voiceCancelGen := a.currentExecVoiceCancelGen()
+		if isStandalone {
+			if !a.turnBusy.CompareAndSwap(false, true) {
+				if a.Logger != nil {
+					a.Logger.Debug("ignoring standalone STT transcript while turn is busy", "epoch", ep)
+				}
+				return
+			}
+		} else {
+			if _, active := a.Core.ActivePolicy(); active {
+				a.Core.InterruptReply(control.StopSourceNewPTT, "controlled_exec_voice_routing")
+			}
+			a.turnBusy.Store(true)
+		}
+		prompt, _ := a.consumeClarifyResumePrompt(trimmed)
+		a.clearLastSubmittedDraftAndUI()
+		promptTok := a.showPreExecutionThinkingVisual(prompt)
+		a.showPreExecutionLiveBarThinking()
+		a.triggerTrayRefresh()
+		go func(promptText string, cancelGen uint64, thinkTok uint64) {
+			guard := func() bool {
+				return a.isExecModeActive() && a.currentExecVoiceCancelGen() == cancelGen
+			}
+			if _, err := a.submitControlledExecTaskWithGuard(context.Background(), promptText, guard); err != nil {
+				if !errors.Is(err, errExecTaskBusy) && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrThirdPartyAIConsentRequired) {
+					a.turnBusy.Store(false)
+					a.resetLiveBarOrb()
+					a.clearPreExecutionThinkingVisualIfToken(thinkTok)
+					a.clearPreExecutionLiveBarThinking()
+					appLog := a.Logger
+					a.triggerTrayRefresh()
+					if appLog != nil {
+						appLog.Warn("controlled execution task from final voice transcript rejected", "epoch", ep, "err", err)
+					}
+					return
+				}
+				if errors.Is(err, context.Canceled) {
+					a.turnBusy.Store(false)
+					a.resetLiveBarOrb()
+					a.clearPreExecutionThinkingVisualIfToken(thinkTok)
+					a.clearPreExecutionLiveBarThinking()
+					a.triggerTrayRefresh()
+					return
+				}
+				if a.Logger != nil {
+					a.Logger.Warn("controlled execution task from final voice transcript rejected", "epoch", ep, "err", err)
+				}
+			}
+		}(prompt, voiceCancelGen, promptTok)
+		return
+	}
+	a.queueRealtimeVoiceExecTranscript(ep, turnID, trimmed)
+}
+
+func (a *DesktopApp) queueRealtimeVoiceExecTranscript(ep uint64, turnID, trimmed string) {
+	if a == nil || trimmed == "" || !a.isExecModeActive() {
+		return
+	}
+	if a.isExecTaskActiveOrSubmitting() {
+		if a.Logger != nil {
+			a.Logger.Debug("ignoring realtime voice transcript while controlled execution task is active", "epoch", ep)
+		}
+		return
+	}
+	var (
+		flushPrompt        string
+		flushEpoch         uint64
+		flushCancelGen     uint64
+		flushVoiceTok      uint64
+		discardVoiceTok    uint64
+		shouldShowThinking bool
+	)
+	a.execVoiceMu.Lock()
+	if ep < a.execVoiceEpoch {
+		a.execVoiceMu.Unlock()
+		return
+	}
+	if ep > a.execVoiceEpoch {
+		discardVoiceTok = a.execVoiceThinkingToken
+		a.execVoiceThinkingToken = 0
+		a.execVoiceText = ""
+		a.execVoiceEpoch = ep
+		a.execVoiceTurnID = turnID
+	} else if turnID != "" && a.execVoiceTurnID != "" && turnID != a.execVoiceTurnID {
+		// Codex P2-1: Flush the prior non-empty turn immediately instead of silently dropping it.
+		if prev := strings.TrimSpace(a.execVoiceText); prev != "" {
+			flushPrompt = prev
+			flushEpoch = a.execVoiceEpoch
+			flushCancelGen = a.execVoiceCancelGen
+			flushVoiceTok = a.execVoiceThinkingToken
+		} else {
+			discardVoiceTok = a.execVoiceThinkingToken
+		}
+		a.execVoiceThinkingToken = 0
+		a.execVoiceText = ""
+		a.execVoiceTurnID = turnID
+	} else if a.execVoiceTurnID == "" && turnID != "" {
+		a.execVoiceTurnID = turnID
+	}
+	wasEmpty := strings.TrimSpace(a.execVoiceText) == ""
+	a.execVoiceText = mergeUserTranscriptChunk(a.execVoiceText, trimmed)
+	if wasEmpty {
+		shouldShowThinking = true
+	}
+	a.execVoiceGen++
+	gen := a.execVoiceGen
+	epoch := a.execVoiceEpoch
+	cancelGen := a.execVoiceCancelGen
+	delay := a.execVoiceSettleDelay
+	if delay <= 0 {
+		delay = defaultExecVoiceSettleDelay
+	}
+	prevTimer := a.execVoiceTimer
+	a.execVoiceTimer = time.AfterFunc(delay, func() {
+		a.flushRealtimeVoiceExecTask(gen, epoch, cancelGen)
+	})
+	a.execVoiceMu.Unlock()
+	if prevTimer != nil {
+		prevTimer.Stop()
+	}
+	if shouldShowThinking {
+		if !a.isExecTaskActiveOrSubmitting() {
+			tok := a.showPreExecutionThinkingVisual(trimmed)
+			stillPending := false
+			a.execVoiceMu.Lock()
+			if a.execVoiceGen == gen && a.execVoiceCancelGen == cancelGen && a.execVoiceEpoch == epoch && strings.TrimSpace(a.execVoiceText) != "" {
+				a.execVoiceThinkingToken = tok
+				stillPending = true
+			}
+			a.execVoiceMu.Unlock()
+			if stillPending {
+				a.showPreExecutionLiveBarThinking()
+			} else {
+				a.clearPreExecutionThinkingVisualIfToken(tok)
+			}
+			if discardVoiceTok != 0 && tok == 0 {
+				a.clearPreExecutionThinkingVisualIfToken(discardVoiceTok)
+			}
+		} else if discardVoiceTok != 0 {
+			a.clearPreExecutionThinkingVisualIfToken(discardVoiceTok)
+		}
+	} else if discardVoiceTok != 0 {
+		a.clearPreExecutionThinkingVisualIfToken(discardVoiceTok)
+	}
+	if flushPrompt != "" {
+		go a.dispatchRealtimeVoicePrompt(flushPrompt, flushEpoch, flushCancelGen, flushVoiceTok)
+	}
+}
+
+func (a *DesktopApp) cancelPendingRealtimeVoiceExec() {
+	if a == nil {
+		return
+	}
+	a.execVoiceMu.Lock()
+	a.execVoiceGen++
+	a.execVoiceCancelGen++
+	a.execVoiceText = ""
+	a.execVoiceTurnID = ""
+	voiceTok := a.execVoiceThinkingToken
+	a.execVoiceThinkingToken = 0
+	prevTimer := a.execVoiceTimer
+	a.execVoiceTimer = nil
+	a.execVoiceMu.Unlock()
+	if prevTimer != nil {
+		prevTimer.Stop()
+	}
+	a.clearPreExecutionThinkingVisualIfToken(voiceTok)
+	a.clearPreExecutionLiveBarThinking()
+}
+
+func (a *DesktopApp) flushRealtimeVoiceExecTask(gen, epoch, cancelGen uint64) {
+	a.execVoiceMu.Lock()
+	if gen != a.execVoiceGen || cancelGen != a.execVoiceCancelGen {
+		a.execVoiceMu.Unlock()
+		return
+	}
+	prompt := strings.TrimSpace(a.execVoiceText)
+	voiceTok := a.execVoiceThinkingToken
+	a.execVoiceThinkingToken = 0
+	a.execVoiceText = ""
+	a.execVoiceTurnID = ""
+	a.execVoiceTimer = nil
+	a.execVoiceMu.Unlock()
+
+	a.dispatchRealtimeVoicePrompt(prompt, epoch, cancelGen, voiceTok)
+}
+
+func (a *DesktopApp) dispatchRealtimeVoicePrompt(prompt string, epoch, cancelGen, voiceTok uint64) {
+	if prompt == "" || !a.isExecModeActive() || a.isExecTaskActiveOrSubmitting() || a.currentExecVoiceCancelGen() != cancelGen {
+		a.clearPreExecutionThinkingVisualIfToken(voiceTok)
+		a.clearPreExecutionLiveBarThinking()
+		return
+	}
+	if a.Core != nil && (a.Core.IsStandaloneSTTSession() || a.Core.IsBatchFinalUserTranscriptSession()) {
+		a.clearPreExecutionThinkingVisualIfToken(voiceTok)
+		a.clearPreExecutionLiveBarThinking()
+		return
+	}
+	if epoch > 0 && a.Epochs != nil && a.Epochs.Current() > epoch {
+		a.clearPreExecutionThinkingVisualIfToken(voiceTok)
+		a.clearPreExecutionLiveBarThinking()
+		return
+	}
+	if a.Core != nil {
+		if _, active := a.Core.ActivePolicy(); active {
+			a.Core.InterruptReply(control.StopSourceNewPTT, "controlled_exec_voice_routing")
+		}
+	}
+	finalPrompt, _ := a.consumeClarifyResumePrompt(prompt)
+	if resolved, handledLocal, hint := a.resolveFollowUpOrBadgePrompt(finalPrompt); handledLocal {
+		a.clearPreExecutionThinkingVisualIfToken(voiceTok)
+		a.clearPreExecutionLiveBarThinking()
+		if hint != "" && a.Dispatcher != nil && a.QuickInput != nil {
+			a.Dispatcher.Post(WindowRoleQuickInput, func() {
+				if a.QuickInput != nil && a.QuickInput.StatusHint != nil {
+					a.QuickInput.StatusHint.Set(hint)
+				}
+			})
+		}
+		return
+	} else {
+		finalPrompt = resolved
+	}
+	a.clearLastSubmittedDraftAndUI()
+	a.turnBusy.Store(true)
+	dispatchTok := a.showPreExecutionThinkingVisual(finalPrompt)
+	a.showPreExecutionLiveBarThinking()
+	a.triggerTrayRefresh()
+	go func(promptText string, taskEpoch uint64, guardCancelGen uint64, thinkTok uint64) {
+		guard := func() bool {
+			return a.isExecModeActive() && a.currentExecVoiceCancelGen() == guardCancelGen
+		}
+		if _, err := a.submitControlledExecTaskWithGuard(context.Background(), promptText, guard); err != nil {
+			if !errors.Is(err, errExecTaskBusy) && !errors.Is(err, ErrThirdPartyAIConsentRequired) {
+				a.turnBusy.Store(false)
+				a.resetLiveBarOrb()
+				a.clearPreExecutionThinkingVisualIfToken(thinkTok)
+				a.clearPreExecutionLiveBarThinking()
+				a.triggerTrayRefresh()
+			}
+			if a.Logger != nil && !errors.Is(err, context.Canceled) {
+				a.Logger.Warn("controlled execution task from realtime voice rejected", "epoch", taskEpoch, "err", err)
+			}
+		}
+	}(finalPrompt, epoch, cancelGen, dispatchTok)
+}
+
 func (a *DesktopApp) applyExecutionVisualStatus(ctx context.Context, st uiclient.BrokerStatus) bool {
 	if a.OverlayManager == nil || ctx.Err() != nil {
 		return false
@@ -4689,6 +5984,14 @@ func (a *DesktopApp) applyExecutionVisualStatus(ctx context.Context, st uiclient
 		a.OverlayManager.ClearExecutionVisual()
 		return true
 	}
+	if av.Phase == "executing" {
+		switch av.ActionKind {
+		case "click", "double_click", "right_click", "drag":
+			if fn, ok := a.onBarDodgeClickFunc.Load().(func(float64, float64)); ok && fn != nil {
+				fn(av.TargetX, av.TargetY)
+			}
+		}
+	}
 
 	targetDispID, geom, meta, bound := a.resolveExecutionDisplay(av)
 	var (
@@ -4708,7 +6011,7 @@ func (a *DesktopApp) applyExecutionVisualStatus(ctx context.Context, st uiclient
 		}
 		switch {
 		case av.Phase == "takeover" && av.TargetX == 0 && av.TargetY == 0:
-			targetPt = domain.Point{X: geom.LogicalSize.Width / 2, Y: geom.LogicalSize.Height / 2}
+			targetPt = takeoverToastAnchor(geom)
 		case av.TargetX == 0 && av.TargetY == 0 && targetRect != nil:
 			targetPt = domain.Point{X: targetRect.X + targetRect.Width/2, Y: targetRect.Y + targetRect.Height/2}
 		case av.TargetX == 0 && av.TargetY == 0:
@@ -4769,6 +6072,9 @@ func (a *DesktopApp) applyExecutionVisualStatus(ctx context.Context, st uiclient
 }
 
 func (a *DesktopApp) propagateEmergencyStop(detail string) {
+	a.cancelPendingRealtimeVoiceExec()
+	a.clearPendingClarification()
+	a.clearPendingConsentExec()
 	// Synchronously bump clearGen, reset seq, cancel pending TTL timer, and clear overlay
 	// at 0ms — WITHOUT stopping the poller while brokerClient remains connected.
 	a.execVisualMu.Lock()
@@ -5232,6 +6538,7 @@ func (a *DesktopApp) cancelQuickInputPTT() {
 	if a == nil {
 		return
 	}
+	a.silenceVAD.Reset()
 	a.pttStateMu.Lock()
 	a.quickInputPTTSeq++
 	a.quickInputOpening = false
@@ -5246,6 +6553,436 @@ func (a *DesktopApp) cancelQuickInputPTT() {
 		// Strictly abort ONLY QuickInput-owned mic leases; never kill LiveBar / GlobalToggle / HandsFree!
 		a.Core.AbortMicIfOwnedBy(PTTSourceQuickInput)
 	}
+}
+
+func (a *DesktopApp) handleCancelUnifiedMic() {
+	if a == nil {
+		return
+	}
+	a.silenceVAD.Reset()
+	a.cancelPendingRealtimeVoiceExec()
+	a.pttStateMu.Lock()
+	a.quickInputPTTSeq++
+	a.quickInputOpening = false
+	a.quickInputToken = 0
+	qiCancel := a.quickInputAutoCancel
+	a.quickInputAutoCancel = nil
+	a.togglePTTSeq++
+	a.toggleOpening = false
+	a.toggleToken = 0
+	tgCancel := a.toggleAutoCancel
+	a.toggleAutoCancel = nil
+	a.pttStateMu.Unlock()
+	if qiCancel != nil {
+		qiCancel()
+	}
+	if tgCancel != nil {
+		tgCancel()
+	}
+	if a.Core != nil {
+		a.Core.AbortMicIfOwnedBy(PTTSourceQuickInput)
+		a.Core.AbortMicIfOwnedBy(PTTSourceGlobalToggle)
+	}
+}
+
+func (a *DesktopApp) handleRawMicRMS(ep uint64, rms float64) {
+	if a == nil || a.Core == nil || !a.silenceVAD.IsActive() {
+		return
+	}
+	lease := a.Core.PTTLeaseSnapshot()
+	if !lease.Active || (ep != 0 && lease.Epoch != ep) {
+		return
+	}
+	if lease.Source != PTTSourceQuickInput && lease.Source != PTTSourceGlobalToggle {
+		return
+	}
+	if !a.Core.ShouldClientAutoEndpoint() {
+		return
+	}
+	switch a.silenceVAD.Observe(rms, time.Now()) {
+	case EndpointActionCommit:
+		a.pttStateMu.Lock()
+		var tok uint64
+		src := lease.Source
+		if src == PTTSourceQuickInput && a.quickInputToken != 0 && a.quickInputToken == lease.Token {
+			tok = a.quickInputToken
+			a.quickInputToken = 0
+		} else if src == PTTSourceGlobalToggle && a.toggleToken != 0 && a.toggleToken == lease.Token {
+			tok = a.toggleToken
+			a.toggleToken = 0
+		}
+		a.pttStateMu.Unlock()
+		if tok != 0 {
+			go func(s PTTSource, t uint64) {
+				_, _, _ = a.Core.CommitPTT(context.Background(), s, t)
+			}(src, tok)
+		}
+	case EndpointActionIdleTimeout:
+		a.handleCancelUnifiedMic()
+		if a.Dispatcher != nil && a.QuickInput != nil {
+			a.Dispatcher.Post(WindowRoleQuickInput, func() {
+				if a.QuickInput == nil {
+					return
+				}
+				if a.QuickInput.Listening != nil {
+					a.QuickInput.Listening.Set(false)
+				}
+				if a.QuickInput.MicRMS != nil {
+					a.QuickInput.MicRMS.Set(0)
+				}
+			})
+		}
+	}
+}
+
+func (a *DesktopApp) shouldKeepIslandOpenOnBlur() bool {
+	if a == nil {
+		return false
+	}
+	return a.barDodging.Load() || a.islandBusy.Load() || a.turnBusy.Load() || a.isExecTaskActiveOrSubmitting()
+}
+
+func (a *DesktopApp) setLastSubmittedDraft(s string) {
+	if a == nil {
+		return
+	}
+	a.execTaskMu.Lock()
+	a.lastSubmittedDraft = strings.TrimSpace(s)
+	if a.lastSubmittedDraft != "" {
+		a.lastSubmittedDraftGen = a.execTaskGen
+	} else {
+		a.lastSubmittedDraftGen = 0
+	}
+	a.execTaskMu.Unlock()
+}
+
+func (a *DesktopApp) takeLastSubmittedDraftForGen(gen uint64) string {
+	if a == nil {
+		return ""
+	}
+	a.execTaskMu.Lock()
+	defer a.execTaskMu.Unlock()
+	if a.lastSubmittedDraftGen == gen && a.lastSubmittedDraft != "" {
+		out := a.lastSubmittedDraft
+		a.lastSubmittedDraft = ""
+		a.lastSubmittedDraftGen = 0
+		return out
+	}
+	if a.lastSubmittedDraftGen == gen {
+		a.lastSubmittedDraft = ""
+		a.lastSubmittedDraftGen = 0
+	}
+	return ""
+}
+
+func (a *DesktopApp) clearLastSubmittedDraft() {
+	if a == nil {
+		return
+	}
+	a.execTaskMu.Lock()
+	a.lastSubmittedDraft = ""
+	a.lastSubmittedDraftGen = 0
+	a.execTaskMu.Unlock()
+}
+
+func (a *DesktopApp) clearLastSubmittedDraftAndUI() {
+	if a == nil {
+		return
+	}
+	a.clearLastSubmittedDraft()
+	if a.Dispatcher != nil && a.QuickInput != nil {
+		a.Dispatcher.Post(WindowRoleQuickInput, func() {
+			if a.QuickInput != nil && a.QuickInput.LastSubmittedText != nil {
+				a.QuickInput.LastSubmittedText.Set("")
+			}
+		})
+	}
+}
+
+func (a *DesktopApp) cancelIslandDoneTimer() {
+	if a == nil {
+		return
+	}
+	a.islandDoneTimerMu.Lock()
+	a.islandDoneSeq++
+	tm := a.islandDoneTimer
+	a.islandDoneTimer = nil
+	a.islandDoneTimerMu.Unlock()
+	if tm != nil {
+		tm.Stop()
+	}
+}
+
+func (a *DesktopApp) scheduleIslandDoneAutoCollapse(expectedGen uint64) {
+	if a == nil {
+		return
+	}
+	capturedOpenGen := a.islandOpenGen.Load()
+	a.islandDoneTimerMu.Lock()
+	a.islandDoneSeq++
+	mySeq := a.islandDoneSeq
+	prev := a.islandDoneTimer
+	var tm *time.Timer
+	tm = time.AfterFunc(2*time.Second, func() {
+		a.islandDoneTimerMu.Lock()
+		if a.islandDoneSeq != mySeq {
+			a.islandDoneTimerMu.Unlock()
+			return
+		}
+		a.islandDoneTimer = nil
+		a.islandDoneTimerMu.Unlock()
+		if a.islandOpenGen.Load() != capturedOpenGen {
+			return
+		}
+		if a.isExecTaskActiveOrSubmitting() || a.turnBusy.Load() || a.islandBusy.Load() {
+			return
+		}
+		if expectedGen != 0 && !a.isExecTaskGenCurrent(expectedGen, "") {
+			return
+		}
+		if fn, ok := a.onCollapseIslandSheetFunc.Load().(func()); ok && fn != nil {
+			fn()
+		}
+	})
+	a.islandDoneTimer = tm
+	a.islandDoneTimerMu.Unlock()
+	if prev != nil {
+		prev.Stop()
+	}
+}
+
+func (a *DesktopApp) cancelBarDodgeTimer() {
+	if a == nil {
+		return
+	}
+	a.barDodgeMu.Lock()
+	a.barDodgeGen++
+	tm := a.barDodgeTimer
+	a.barDodgeTimer = nil
+	a.barDodgeMu.Unlock()
+	if tm != nil {
+		tm.Stop()
+	}
+	a.barDodging.Store(false)
+}
+
+func (a *DesktopApp) stopNumberBadgeTimerLocked() {
+	if a.numberBadgeTimer != nil {
+		a.numberBadgeTimer.Stop()
+		a.numberBadgeTimer = nil
+	}
+}
+
+func (a *DesktopApp) scheduleNumberBadgeExpiryLocked(gen uint64) {
+	a.stopNumberBadgeTimerLocked()
+	var tm *time.Timer
+	tm = time.AfterFunc(NumberBadgeTTL, func() {
+		a.numberBadgeTimerMu.Lock()
+		if a.numberBadgeTimer == tm {
+			a.numberBadgeTimer = nil
+		}
+		cleared := a.numberBadges.ClearIfGen(gen)
+		if cleared && a.OverlayManager != nil {
+			a.OverlayManager.ClearNumberedBadges()
+		}
+		a.numberBadgeTimerMu.Unlock()
+	})
+	a.numberBadgeTimer = tm
+}
+
+func (a *DesktopApp) handleShowNumberBadges() bool {
+	if a == nil || a.Core == nil || a.OverlayManager == nil {
+		return false
+	}
+	a.numberBadgeTimerMu.Lock()
+	reqSeq := a.numberBadgeReqSeq.Add(1)
+	a.stopNumberBadgeTimerLocked()
+	a.numberBadges.Clear()
+	a.OverlayManager.ClearNumberedBadges()
+	a.numberBadgeTimerMu.Unlock()
+
+	if a.QuickInput != nil && a.QuickInput.StatusHint != nil {
+		lang := LangZH
+		if a.QuickInput.Lang != nil {
+			lang = a.QuickInput.Lang.Get()
+		}
+		a.QuickInput.StatusHint.Set(v078For(lang).NumberBadgesScanningHint)
+	}
+
+	go func(seq uint64) {
+		ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+		defer cancel()
+		win, snap, err := a.Core.QueryActiveWindowElements(ctx)
+		if a.numberBadgeReqSeq.Load() != seq {
+			return
+		}
+		postQuickInput := func(fn func()) {
+			if a.QuickInput == nil {
+				return
+			}
+			if a.Dispatcher != nil {
+				a.Dispatcher.Post(WindowRoleQuickInput, func() {
+					if a.QuickInput == nil || a.numberBadgeReqSeq.Load() != seq {
+						return
+					}
+					fn()
+				})
+			}
+		}
+		if err != nil {
+			postQuickInput(func() {
+				lang := LangZH
+				if a.QuickInput.Lang != nil {
+					lang = a.QuickInput.Lang.Get()
+				}
+				if a.QuickInput.StatusHint != nil {
+					a.QuickInput.StatusHint.Set("")
+				}
+				if a.QuickInput.ErrorText != nil {
+					a.QuickInput.ErrorText.Set(v078For(lang).NumberBadgesEmptyHint)
+				}
+			})
+			return
+		}
+		dispID, geom, meta, bound := a.resolveExecutionDisplay(&uiclient.ActionVisualFeedback{
+			TargetX: win.Bounds.X + win.Bounds.Width/2,
+			TargetY: win.Bounds.Y + win.Bounds.Height/2,
+		})
+		if !bound {
+			dispID = a.primaryOverlayDisplayID()
+			if g, ok := a.OverlayManager.DisplayOverlayGeometry(dispID); ok {
+				geom = g
+			}
+			a.sandboxMu.RLock()
+			metas := a.displayMetas
+			a.sandboxMu.RUnlock()
+			meta = lookupDisplayMeta(metas, dispID, geom)
+		}
+		targets, badges := BuildNumberedTargets(snap.Elements, win.Bounds, meta.Origin, geom.OverlayInset, geom.LogicalSize, MaxNumberBadges)
+		if len(targets) == 0 {
+			postQuickInput(func() {
+				lang := LangZH
+				if a.QuickInput.Lang != nil {
+					lang = a.QuickInput.Lang.Get()
+				}
+				if a.QuickInput.StatusHint != nil {
+					a.QuickInput.StatusHint.Set(v078For(lang).NumberBadgesEmptyHint)
+				}
+			})
+			return
+		}
+		a.numberBadgeTimerMu.Lock()
+		if a.numberBadgeReqSeq.Load() != seq {
+			a.numberBadgeTimerMu.Unlock()
+			return
+		}
+		gen := a.numberBadges.SetForWindow(dispID, win.WindowID, win.PID, targets, time.Now())
+		a.scheduleNumberBadgeExpiryLocked(gen)
+		a.OverlayManager.SetNumberedBadges(dispID, badges)
+		a.numberBadgeTimerMu.Unlock()
+
+		count := len(targets)
+		postQuickInput(func() {
+			lang := LangZH
+			if a.QuickInput.Lang != nil {
+				lang = a.QuickInput.Lang.Get()
+			}
+			if a.QuickInput.StatusHint != nil {
+				a.QuickInput.StatusHint.Set(fmt.Sprintf(v078For(lang).NumberBadgesShownFmt, count))
+			}
+		})
+	}(reqSeq)
+	return true
+}
+
+func (a *DesktopApp) clearNumberBadges() {
+	if a == nil {
+		return
+	}
+	a.numberBadgeTimerMu.Lock()
+	a.numberBadgeReqSeq.Add(1)
+	a.stopNumberBadgeTimerLocked()
+	a.numberBadges.Clear()
+	if a.OverlayManager != nil {
+		a.OverlayManager.ClearNumberedBadges()
+	}
+	a.numberBadgeTimerMu.Unlock()
+}
+
+func (a *DesktopApp) resolveFollowUpOrBadgePrompt(raw string) (resolved string, handledLocal bool, hint string) {
+	if a == nil {
+		return raw, false, ""
+	}
+	now := time.Now()
+	lang := a.currentLangSnapshot()
+	if idx, mode, ok := ParseNumberClickCommand(raw); ok {
+		target, total, winID, winPID, found := a.numberBadges.LookupWithMeta(idx, now)
+		if total == 0 {
+			// Fail closed: never leak "click N" / "点击 N" to the cloud LLM when badges are empty or expired.
+			return "", true, v078For(lang).NumberBadgesExpiredOrEmptyHint
+		}
+		if !found {
+			return "", true, fmt.Sprintf(v078For(lang).NumberBadgeNotFoundFmt, idx, total)
+		}
+		if (winID != "" || winPID > 0) && a.Core != nil {
+			checkCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+			curWin, err := a.Core.QueryActiveWindowIdentity(checkCtx)
+			cancel()
+			if err == nil {
+				winSwitched := (winID != "" && curWin.WindowID != "" && curWin.WindowID != winID) ||
+					(winPID > 0 && curWin.PID > 0 && curWin.PID != winPID)
+				if winSwitched {
+					a.clearNumberBadges()
+					return "", true, v078For(lang).NumberBadgesWindowChangedHint
+				}
+			}
+		}
+		a.clearNumberBadges()
+		if a.isExecModeActive() {
+			return FormatFastClickGoal(target, mode), false, ""
+		}
+		if a.OverlayManager != nil {
+			dispID, geom, meta, bound := a.resolveExecutionDisplay(&uiclient.ActionVisualFeedback{
+				TargetX: target.Center.X,
+				TargetY: target.Center.Y,
+			})
+			if !bound {
+				dispID = a.primaryOverlayDisplayID()
+				if g, ok := a.OverlayManager.DisplayOverlayGeometry(dispID); ok {
+					geom = g
+				}
+				a.sandboxMu.RLock()
+				metas := a.displayMetas
+				a.sandboxMu.RUnlock()
+				meta = lookupDisplayMeta(metas, dispID, geom)
+			}
+			rx := target.Bounds.X - meta.Origin.X - geom.OverlayInset.X
+			ry := target.Bounds.Y - meta.Origin.Y - geom.OverlayInset.Y
+			ep := a.Epochs.Current()
+			dRev, tRev := a.OverlayManager.CurrentRevisions()
+			_ = a.OverlayManager.ApplyBatch(ep, dRev, tRev, []tutor.OverlayBatchItem{
+				{
+					DisplayID: dispID,
+					Command: dsl.AnnotationCommand{
+						Op:     dsl.AnnotRect,
+						ID:     fmt.Sprintf("badge-target-%d", idx),
+						Color:  "#2563EB",
+						Points: []domain.Point{{X: rx, Y: ry}, {X: rx + target.Bounds.Width, Y: ry + target.Bounds.Height}},
+					},
+				},
+			})
+		}
+		return "", true, ""
+	}
+	if nextPrompt, matched, hasDir := a.scrollFollowUp.ResolveFollowUp(raw, now); matched {
+		if !hasDir {
+			return "", true, v078For(lang).ScrollFollowUpNoDirHint
+		}
+		a.scrollFollowUp.RecordFromCommand(nextPrompt, now)
+		return nextPrompt, false, ""
+	}
+	a.scrollFollowUp.RecordFromCommand(raw, now)
+	return raw, false, ""
 }
 
 func (a *DesktopApp) handleLiveBarTogglePTT(lb *LiveBarState, listening bool) {
@@ -5299,7 +7036,9 @@ func (a *DesktopApp) handleLiveBarTogglePTT(lb *LiveBarState, listening bool) {
 					}
 					return a.Core.StartLiveSession(runCtx)
 				}); err != nil {
-					if !errors.Is(err, context.Canceled) && a.Logger != nil {
+					if errors.Is(err, tutor.ErrAudioInputNotSupported) {
+						a.handleTextOnlyVoiceFallback()
+					} else if !errors.Is(err, context.Canceled) && a.Logger != nil {
 						a.Logger.Warn("auto-start live session from LiveBar PTT failed", "err", err)
 					}
 					a.pttStateMu.Lock()
@@ -5333,6 +7072,9 @@ func (a *DesktopApp) handleLiveBarTogglePTT(lb *LiveBarState, listening bool) {
 			if err != nil {
 				clearAutoCancel()
 				a.pttStateMu.Unlock()
+				if errors.Is(err, tutor.ErrAudioInputNotSupported) {
+					a.handleTextOnlyVoiceFallback()
+				}
 				postClearListeningIfInactive(seq)
 				return
 			}
@@ -5439,6 +7181,10 @@ func (a *DesktopApp) handleInputHide() {
 	if a == nil {
 		return
 	}
+	if a.barDodging.Load() {
+		return
+	}
+	a.silenceVAD.Reset()
 	a.islandHandoff.active.Store(false)
 	leaseSource := PTTSourceNone
 	if a.Core != nil {
@@ -5463,6 +7209,7 @@ func (a *DesktopApp) handleQuickInputToggleMic() {
 	if a == nil || a.Core == nil {
 		return
 	}
+	a.cancelIslandDoneTimer()
 	lease := a.Core.PTTLeaseSnapshot()
 	a.pttStateMu.Lock()
 	if a.quickInputOpening {
@@ -5547,6 +7294,13 @@ func (a *DesktopApp) handleQuickInputToggleMic() {
 				}
 				return a.Core.StartLiveSession(runCtx)
 			}); err != nil {
+				if errors.Is(err, tutor.ErrAudioInputNotSupported) {
+					a.handleTextOnlyVoiceFallback()
+					a.pttStateMu.Lock()
+					clearAutoCancel()
+					a.pttStateMu.Unlock()
+					return
+				}
 				if !errors.Is(err, context.Canceled) && a.Logger != nil {
 					a.Logger.Warn("auto-start live session from QuickInput PTT failed", "err", err)
 				}
@@ -5580,6 +7334,10 @@ func (a *DesktopApp) handleQuickInputToggleMic() {
 		if err != nil {
 			clearAutoCancel()
 			a.pttStateMu.Unlock()
+			if errors.Is(err, tutor.ErrAudioInputNotSupported) {
+				a.handleTextOnlyVoiceFallback()
+				return
+			}
 			postQIError(seq, err)
 			return
 		}
@@ -5600,9 +7358,7 @@ func (a *DesktopApp) handleTogglePTTHotkey(showLiveBar func(), openPrompt func()
 	if a == nil || a.Core == nil {
 		return
 	}
-	if showLiveBar != nil {
-		showLiveBar()
-	}
+	a.cancelIslandDoneTimer()
 	if a.onboardingVisible.Load() && a.Dispatcher != nil {
 		a.Dispatcher.Post(WindowRoleOnboarding, func() {
 			if a.Onboarding != nil && a.Onboarding.ShortcutVerified != nil {
@@ -5612,32 +7368,79 @@ func (a *DesktopApp) handleTogglePTTHotkey(showLiveBar func(), openPrompt func()
 	}
 	// In text-only mode (MicEnabled == false), route summon hotkey directly to focusable prompt sheet.
 	if !a.Core.Config().Audio.MicEnabled {
+		if showLiveBar != nil {
+			showLiveBar()
+		}
 		if openPrompt != nil {
 			openPrompt()
 		}
 		return
 	}
-	// Codex P1-3: Track pending async mic open under pttStateMu so a second hotkey press
-	// while opening cleanly cancels the open instead of spawning a duplicate BeginPTT.
+	// Codex P1-3 + Opensky Unified One-Bar Summon:
+	// Track pending async mic open under pttStateMu so a second hotkey press commits active
+	// QuickInput/GlobalToggle voice immediately or cancels a pending open cleanly.
 	a.pttStateMu.Lock()
+	if a.quickInputOpening {
+		a.quickInputPTTSeq++
+		a.quickInputOpening = false
+		qiCancel := a.quickInputAutoCancel
+		a.quickInputAutoCancel = nil
+		a.pttStateMu.Unlock()
+		a.silenceVAD.Reset()
+		if qiCancel != nil {
+			qiCancel()
+		}
+		return
+	}
 	if a.toggleOpening {
 		a.togglePTTSeq++
 		a.toggleOpening = false
 		autoCancel := a.toggleAutoCancel
 		a.toggleAutoCancel = nil
 		a.pttStateMu.Unlock()
+		a.silenceVAD.Reset()
 		if autoCancel != nil {
 			autoCancel()
 		}
 		return
 	}
+	if qiTok := a.quickInputToken; qiTok != 0 && a.islandHandoff.IsActive() {
+		a.quickInputToken = 0
+		a.pttStateMu.Unlock()
+		a.silenceVAD.Reset()
+		go func(t uint64) {
+			_, _, _ = a.Core.CommitPTT(context.Background(), PTTSourceQuickInput, t)
+		}(qiTok)
+		return
+	}
 	if tok := a.toggleToken; tok != 0 {
 		a.toggleToken = 0
 		a.pttStateMu.Unlock()
+		a.silenceVAD.Reset()
 		go func(t uint64) {
 			_, _, _ = a.Core.CommitPTT(context.Background(), PTTSourceGlobalToggle, t)
 		}(tok)
 		return
+	}
+	busy := a.islandBusy.Load() || a.isExecTaskActiveOrSubmitting()
+	if busy {
+		a.pttStateMu.Unlock()
+		if openPrompt != nil {
+			openPrompt()
+		} else if showLiveBar != nil {
+			showLiveBar()
+		}
+		return
+	}
+	// Unified summon: open QuickInput focused & ready to type, and simultaneously start listening.
+	if openPrompt != nil {
+		a.pttStateMu.Unlock()
+		openPrompt()
+		a.pttStateMu.Lock()
+	} else if showLiveBar != nil {
+		a.pttStateMu.Unlock()
+		showLiveBar()
+		a.pttStateMu.Lock()
 	}
 	autoCtx, autoCancel := context.WithCancel(context.Background())
 	prevAutoCancel := a.toggleAutoCancel
@@ -5668,7 +7471,9 @@ func (a *DesktopApp) handleTogglePTTHotkey(showLiveBar func(), openPrompt func()
 				}
 				return a.Core.StartLiveSession(runCtx)
 			}); err != nil {
-				if !errors.Is(err, context.Canceled) && a.Logger != nil {
+				if errors.Is(err, tutor.ErrAudioInputNotSupported) {
+					a.handleTextOnlyVoiceFallback()
+				} else if !errors.Is(err, context.Canceled) && a.Logger != nil {
 					a.Logger.Warn("auto-start live session from global toggle PTT failed", "err", err)
 				}
 				a.pttStateMu.Lock()
@@ -5700,6 +7505,9 @@ func (a *DesktopApp) handleTogglePTTHotkey(showLiveBar func(), openPrompt func()
 		if err != nil {
 			clearAutoCancel()
 			a.pttStateMu.Unlock()
+			if errors.Is(err, tutor.ErrAudioInputNotSupported) {
+				a.handleTextOnlyVoiceFallback()
+			}
 			return
 		}
 		if a.togglePTTSeq != seq || !a.toggleOpening || ctx.Err() != nil {
@@ -7011,7 +8819,12 @@ func (a *DesktopApp) currentTrayState(lang Language) TrayState {
 	busy := a.turnBusy.Load() || (a.Core != nil && a.Core.PTTLeaseSnapshot().Active)
 	shortcut := formatShortcutDisplayLabel(cfg.UI.EffectiveTogglePTTHotkey())
 	liveVisible := a.liveBarVisible.Load()
-	return deriveTrayState(lang, cfg, hasActiveKey, perms, busy, shortcut, &liveVisible)
+	st := deriveTrayState(lang, cfg, hasActiveKey, perms, busy, shortcut, &liveVisible)
+	a.execTaskStatusMu.Lock()
+	st.ExecTaskRunning = a.execTaskRunning
+	st.ExecTaskPhaseLabel = a.execTaskTrayLabel
+	a.execTaskStatusMu.Unlock()
+	return st
 }
 
 func (a *DesktopApp) handleLocalMute() {
@@ -7903,6 +9716,9 @@ func (a *DesktopApp) Run() error {
 			a.triggerTrayRefresh()
 		})
 		liveWin.OnBlur(func() {
+			if a.barDodging.Load() {
+				return
+			}
 			a.LiveBar.CancelActiveDrag()
 			ignoreBlur := a.islandHandoff.ShouldIgnoreLiveBarBlur()
 			a.Dispatcher.Post(WindowRoleLiveBar, func() {
@@ -7910,6 +9726,9 @@ func (a *DesktopApp) Run() error {
 			})
 		})
 		liveWin.OnHide(func() {
+			if a.barDodging.Load() {
+				return
+			}
 			a.LiveBar.CancelActiveDrag()
 			a.cancelLiveBarGlide()
 			ignoreHide := a.islandHandoff.ShouldIgnoreLiveBarBlur()
@@ -7953,7 +9772,7 @@ func (a *DesktopApp) Run() error {
 					cx, cy, _ := SnapLiveBarAnchorWithInset(targetX, anchorY, float64(lw), float64(lh), wa, liveBarSnapEdgeInsetPx)
 					setLiveBarPos(int(cx), int(cy))
 				}
-				liveWin.Show()
+				liveWin.ShowInactive()
 				a.liveBarVisible.Store(true)
 				a.triggerTrayRefresh()
 			}
@@ -7963,6 +9782,8 @@ func (a *DesktopApp) Run() error {
 			closeIslandSheetWithMode(false)
 		}
 		openIslandSheetWithOptions := func(initialMode IslandSheetMode, clearTransient bool) {
+			a.islandOpenGen.Add(1)
+			a.cancelIslandDoneTimer()
 			wasActive := a.islandHandoff.IsActive()
 			if !wasActive {
 				a.cancelLiveBarGlide()
@@ -7994,6 +9815,9 @@ func (a *DesktopApp) Run() error {
 				if initialMode == IslandModeSettings && a.QuickInput.QuickSettings != nil && a.QuickInput.QuickSettings.Page != nil {
 					a.QuickInput.QuickSettings.Page.Set(QSRoot)
 				}
+				if initialMode == IslandModePrompt {
+					a.QuickInput.FocusInput()
+				}
 			})
 			if initialMode == IslandModeSettings {
 				a.triggerQuickSettingsSync()
@@ -8019,11 +9843,99 @@ func (a *DesktopApp) Run() error {
 				positionIslandFlushWithLiveBar(w, h)
 			}
 		}
+		inputWin.OnFocus(func() {
+			a.cancelIslandDoneTimer()
+		})
 		inputWin.OnBlur(func() {
-			if a.islandHandoff.ShouldIgnoreInputBlur(quitting.Load()) {
+			if a.islandHandoff.ShouldIgnoreInputBlur(quitting.Load()) || a.shouldKeepIslandOpenOnBlur() {
 				return
 			}
 			closeIslandSheet()
+		})
+		a.onCollapseIslandSheetFunc.Store(func() {
+			myOpenGen := a.islandOpenGen.Load()
+			mygo.RunOnMain(func() {
+				if quitting.Load() || !a.islandHandoff.IsActive() || a.islandOpenGen.Load() != myOpenGen {
+					return
+				}
+				if a.isExecTaskActiveOrSubmitting() || a.turnBusy.Load() || a.islandBusy.Load() {
+					return
+				}
+				if a.QuickInput != nil {
+					if a.QuickInput.Draft != nil && strings.TrimSpace(a.QuickInput.Draft.Peek()) != "" {
+						return
+					}
+					if a.QuickInput.Listening != nil && a.QuickInput.Listening.Peek() {
+						return
+					}
+					if a.QuickInput.ErrorText != nil && strings.TrimSpace(a.QuickInput.ErrorText.Peek()) != "" {
+						return
+					}
+					if a.QuickInput.Mode != nil && a.QuickInput.Mode.Peek() == IslandModeSettings {
+						return
+					}
+				}
+				closeIslandSheet()
+			})
+		})
+		a.onBarDodgeClickFunc.Store(func(tx, ty float64) {
+			mygo.RunOnMain(func() {
+				if quitting.Load() {
+					return
+				}
+				var win *mygo.Window
+				if a.islandHandoff.IsActive() && inputWin != nil {
+					win = inputWin
+				} else if a.liveBarVisible.Load() && liveWin != nil {
+					win = liveWin
+				}
+				if win == nil {
+					return
+				}
+				wx, wy := win.Position()
+				ww, wh := win.Size()
+				if !ShouldDodgeBarForPoint(tx, ty, wx, wy, ww, wh, BarClickDodgeMarginPx) {
+					return
+				}
+				a.barDodgeMu.Lock()
+				a.barDodgeGen++
+				myGen := a.barDodgeGen
+				prev := a.barDodgeTimer
+				a.barDodgeMu.Unlock()
+				if prev != nil {
+					prev.Stop()
+				}
+				a.barDodging.Store(true)
+				win.Hide()
+				var tm *time.Timer
+				tm = time.AfterFunc(BarClickDodgeDuration, func() {
+					mygo.RunOnMain(func() {
+						a.barDodgeMu.Lock()
+						if a.barDodgeGen != myGen {
+							a.barDodgeMu.Unlock()
+							return
+						}
+						a.barDodgeTimer = nil
+						a.barDodgeMu.Unlock()
+						a.barDodging.Store(false)
+						if quitting.Load() {
+							return
+						}
+						if win == inputWin && a.islandHandoff.IsActive() {
+							win.ShowInactive()
+						} else if win == liveWin && !a.islandHandoff.IsActive() && a.liveBarVisible.Load() {
+							win.ShowInactive()
+						}
+					})
+				})
+				a.barDodgeMu.Lock()
+				if a.barDodgeGen == myGen {
+					a.barDodgeTimer = tm
+				} else {
+					tm.Stop()
+				}
+				a.barDodgeMu.Unlock()
+			})
 		})
 		inputWin.OnHide(func() {
 			a.handleInputHide()
@@ -8459,8 +10371,10 @@ func (a *DesktopApp) Run() error {
 		}
 
 		rebuildOverlaysOnMain()
+		a.syncSystemFluidCursor()
 		_ = mygo.Screen.OnDisplaysChanged(func() {
 			rebuildOverlaysOnMain()
+			a.syncSystemFluidCursor()
 		})
 
 		var refreshPermissionsUI func(explicitRecheck bool)
@@ -8767,6 +10681,7 @@ func (a *DesktopApp) Run() error {
 			case control.ActionRetrySession, control.ActionResumeWhenSafe:
 				a.enqueueSessionAction(func() { _ = a.Core.StartLiveSession(context.Background()) })
 			case control.ActionEndSession:
+				a.clearLastSubmittedDraftAndUI()
 				a.propagateEmergencyStop("Issue Banner End Session")
 				a.cancelControlledExecTaskIfActive()
 				a.enqueueSessionAction(func() {
@@ -8796,9 +10711,13 @@ func (a *DesktopApp) Run() error {
 			},
 			OnStartLive: func() { a.enqueueSessionAction(func() { _ = a.Core.StartLiveSession(context.Background()) }) },
 			OnTogglePTT: runTogglePTT,
-			OnInterrupt: func() { a.Core.InterruptReply(control.StopSourceTrayInterrupt, "tray interrupt") },
+			OnInterrupt: func() {
+				a.clearLastSubmittedDraftAndUI()
+				a.Core.InterruptReply(control.StopSourceTrayInterrupt, "tray interrupt")
+			},
 			OnStopSession: func() {
 				a.playEarcon(EarconStop)
+				a.clearLastSubmittedDraftAndUI()
 				a.propagateEmergencyStop("Tray Stop Session")
 				a.cancelControlledExecTaskIfActive()
 				a.enqueueSessionAction(func() {
@@ -8976,19 +10895,126 @@ func (a *DesktopApp) Run() error {
 			}
 			applyResolvedLanguage(lang, lang, true)
 		}
-		a.LiveBar.OnOpenIslandSheet = openIslandSheet
+		a.LiveBar.OnOpenIslandSheet = func(initialMode IslandSheetMode) {
+			wasActive := a.islandHandoff.IsActive()
+			openIslandSheet(initialMode)
+			if initialMode == IslandModePrompt && !wasActive && a.Core.Config().Audio.MicEnabled &&
+				!a.isExecTaskActiveOrSubmitting() && !a.islandBusy.Load() &&
+				!a.Core.PTTLeaseSnapshot().Active &&
+				(a.QuickInput.Draft == nil || strings.TrimSpace(a.QuickInput.Draft.Peek()) == "") {
+				a.handleQuickInputToggleMic()
+			}
+		}
 		a.LiveBar.OnOpenInput = func() {
-			openIslandSheet(IslandModePrompt)
+			a.LiveBar.OnOpenIslandSheet(IslandModePrompt)
 		}
 		a.onShowQuickInputWithDraftFunc.Store(func(draft string) {
 			mygo.RunOnMain(func() {
+				clearTransient := true
+				if a.QuickInput != nil && a.QuickInput.Draft != nil && strings.TrimSpace(a.QuickInput.Draft.Peek()) != "" {
+					clearTransient = false
+				}
 				a.Dispatcher.Post(WindowRoleQuickInput, func() {
+					if a.QuickInput == nil {
+						return
+					}
 					a.QuickInput.ErrorText.Set("")
-					a.QuickInput.Draft.Set(draft)
+					if a.QuickInput.Draft != nil && strings.TrimSpace(a.QuickInput.Draft.Peek()) == "" {
+						a.QuickInput.Draft.Set(draft)
+					} else if a.QuickInput.StatusHint != nil && strings.TrimSpace(draft) != "" {
+						a.QuickInput.StatusHint.Set(draft)
+					}
 				})
-				openIslandSheet(IslandModePrompt)
+				openIslandSheetWithOptions(IslandModePrompt, clearTransient)
 			})
 		})
+		a.onShowQuickInputForClarifyFunc.Store(func(question string) {
+			mygo.RunOnMain(func() {
+				a.Dispatcher.Post(WindowRoleQuickInput, func() {
+					lang := a.QuickInput.Lang.Get()
+					if a.QuickInput.ErrorText != nil {
+						a.QuickInput.ErrorText.Set("")
+					}
+					if a.QuickInput.Busy != nil {
+						a.QuickInput.Busy.Set(false)
+					}
+					if a.QuickInput.PlaceholderOverride != nil {
+						a.QuickInput.PlaceholderOverride.Set(v078For(lang).ClarifyReplyHint)
+					}
+					if a.QuickInput.StatusHint != nil {
+						a.QuickInput.StatusHint.Set("❓ " + question)
+					}
+				})
+				openIslandSheetWithOptions(IslandModePrompt, false)
+			})
+		})
+		a.onOpenLocalVoiceFallbackFunc.Store(func() {
+			mygo.RunOnMain(func() {
+				openIslandSheetWithOptions(IslandModePrompt, false)
+			})
+		})
+		a.onOpenLocalVoiceSetupFunc.Store(func() {
+			mygo.RunOnMain(func() {
+				if a.Settings != nil && a.Settings.ModelsSub != nil {
+					a.Settings.ModelsSub.Set(ModelsSubSpeech)
+				}
+				if a.Settings != nil && a.Settings.V030 != nil {
+					if a.Settings.V030.STTEnabled != nil {
+						a.Settings.V030.STTEnabled.Set(true)
+					}
+					if a.Settings.V030.STTProvider != nil && (a.Settings.V030.STTProvider.Peek() == "" || a.Settings.V030.STTProvider.Peek() == string(config.SpeechSTTNone)) {
+						a.Settings.V030.STTProvider.Set(string(config.SpeechSTTLocalWhisper))
+					}
+				}
+				if a.QuickInput != nil && a.QuickInput.StatusHint != nil {
+					a.QuickInput.StatusHint.Set(v078For(a.QuickInput.Lang.Get()).LocalVoiceEnablingHint)
+				}
+				if a.QuickInput != nil && a.QuickInput.ActionHintLabel != nil {
+					a.QuickInput.ActionHintLabel.Set("")
+				}
+			})
+			go func() {
+				_, err := a.Core.SaveConfigPatch(func(c *config.Config) {
+					c.Speech.STTEnabled = true
+					if c.Speech.STTProvider == "" || c.Speech.STTProvider == config.SpeechSTTNone {
+						c.Speech.STTProvider = config.SpeechSTTLocalWhisper
+					}
+				})
+				saved := a.Core.Config()
+				a.triggerQuickSettingsSync()
+				a.triggerTrayRefresh()
+				if err != nil {
+					a.Dispatcher.Post(WindowRoleQuickInput, func() {
+						if a.QuickInput != nil && a.QuickInput.ErrorText != nil {
+							iss := control.ClassifyError(err)
+							a.QuickInput.ErrorText.Set(iss.Title(string(a.QuickInput.Lang.Get())))
+						}
+					})
+					return
+				}
+				if strings.TrimSpace(saved.Speech.STTBaseURL) != "" {
+					a.Dispatcher.Post(WindowRoleQuickInput, func() {
+						if a.QuickInput != nil && a.QuickInput.StatusHint != nil {
+							a.QuickInput.StatusHint.Set(v078For(a.QuickInput.Lang.Get()).LocalVoiceEnabledHint)
+						}
+					})
+					return
+				}
+				a.Dispatcher.Post(WindowRoleQuickInput, func() {
+					if a.QuickInput != nil && a.QuickInput.StatusHint != nil {
+						a.QuickInput.StatusHint.Set(v078For(a.QuickInput.Lang.Get()).LocalVoiceNeedModelHint)
+					}
+				})
+				mygo.RunOnMain(func() {
+					openControlCenter(TabModels)
+				})
+			}()
+		})
+		a.QuickInput.OnActionHint = func() {
+			if fn, ok := a.onOpenLocalVoiceSetupFunc.Load().(func()); ok && fn != nil {
+				fn()
+			}
+		}
 		a.LiveBar.OnOpenSetting = openSettings
 		a.LiveBar.OnOpenPermissions = func() {
 			openControlCenter(TabScreenPerms)
@@ -9151,6 +11177,47 @@ func (a *DesktopApp) Run() error {
 		a.QuickInput.OnRetryEnableExec = retryEnableExec
 		a.QuickInput.OnDismissExecPerm = a.clearExecPermNeeded
 		a.Settings.OnApplyExecSettings = a.applyExecutionPolicy
+		a.Settings.OnMouseTakeoverModeChange = func(mode string) {
+			if a.Core == nil {
+				return
+			}
+			prev := a.Core.Config().UI.EffectiveMouseTakeoverMode()
+			norm := config.NormalizeMouseTakeoverMode(mode)
+			seq := a.mouseTakeoverSeq.Add(1)
+			go func(mySeq uint64, prevMode, nextMode string) {
+				a.prefSaveMu.Lock()
+				defer a.prefSaveMu.Unlock()
+				if a.mouseTakeoverSeq.Load() != mySeq {
+					return
+				}
+				if _, err := a.Core.SaveConfigPatch(func(c *config.Config) {
+					c.UI.MouseTakeoverMode = nextMode
+				}); err != nil {
+					if a.Logger != nil {
+						a.Logger.Warn("persist mouse takeover mode failed", "err", err)
+					}
+					if a.mouseTakeoverSeq.Load() != mySeq {
+						return
+					}
+					if a.Dispatcher != nil && a.Settings != nil {
+						a.Dispatcher.Post(WindowRoleSettings, func() {
+							if a.Settings == nil || a.mouseTakeoverSeq.Load() != mySeq {
+								return
+							}
+							if a.Settings.MouseTakeoverMode != nil {
+								a.Settings.MouseTakeoverMode.Set(prevMode)
+							}
+							if a.Settings.FeedbackError != nil {
+								a.Settings.FeedbackError.Set(true)
+							}
+							if a.Settings.FeedbackText != nil {
+								a.Settings.FeedbackText.Set(err.Error())
+							}
+						})
+					}
+				}
+			}(seq, prev, norm)
+		}
 		a.Settings.OnOpenExecPermSettings = openExecPermSettings
 		a.Settings.OnRetryEnableExec = retryEnableExec
 		a.LiveBar.OnConfirmEnableExec = func() {
@@ -9412,6 +11479,7 @@ func (a *DesktopApp) Run() error {
 				}
 				// Codex P1-16 & Audit P1-1: Stop active screen sharing AND exit cleanly if parent dive-launcher dies unexpectedly
 				// so `dive` never stays behind as a macOS orphan process.
+				a.clearLastSubmittedDraftAndUI()
 				a.Core.StopSession(control.StopSourceDisconnect, "dive-launcher control connection closed")
 				a.syncLauncherConnected(false)
 				a.setExecStatus(false, a.currentExecTier(), "", "")
@@ -9428,6 +11496,7 @@ func (a *DesktopApp) Run() error {
 		}
 		a.QuickInput.OnStop = func() {
 			a.playEarcon(EarconStop)
+			a.clearLastSubmittedDraftAndUI()
 			a.propagateEmergencyStop("IslandSheet Stop button")
 			a.cancelControlledExecTaskIfActive()
 			a.enqueueSessionAction(func() {
@@ -9435,7 +11504,12 @@ func (a *DesktopApp) Run() error {
 				a.triggerTrayRefresh()
 			})
 		}
+		a.QuickInput.OnDraftNonEmpty = func() {
+			a.cancelIslandDoneTimer()
+			a.cancelPendingRealtimeVoiceExec()
+		}
 		a.QuickInput.OnToggleMic = a.handleQuickInputToggleMic
+		a.QuickInput.OnCancelMic = a.handleCancelUnifiedMic
 		a.QuickInput.OnLocalCommand = func(cmd LocalCommandAction) bool {
 			switch cmd {
 			case LocalCmdNextStep:
@@ -9469,11 +11543,21 @@ func (a *DesktopApp) Run() error {
 				}
 				return true
 			case LocalCmdClearMarks:
+				a.clearNumberBadges()
 				if a.OverlayManager != nil {
 					a.OverlayManager.NotifyNewTurnStarted()
 				}
 				return true
+			case LocalCmdShowNumbers:
+				return a.handleShowNumberBadges()
+			case LocalCmdHideNumbers:
+				a.clearNumberBadges()
+				if a.QuickInput != nil && a.QuickInput.StatusHint != nil {
+					a.QuickInput.StatusHint.Set(v078For(a.QuickInput.Lang.Get()).NumberBadgeClearedHint)
+				}
+				return true
 			case LocalCmdPause:
+				a.clearLastSubmittedDraftAndUI()
 				a.Core.InterruptReply(control.StopSourceLiveBarButton, "local command pause")
 				return true
 			case LocalCmdResume:
@@ -9559,6 +11643,7 @@ func (a *DesktopApp) Run() error {
 				return true
 			case LocalCmdStop:
 				a.playEarcon(EarconStop)
+				a.clearLastSubmittedDraftAndUI()
 				a.propagateEmergencyStop("LocalCommand Stop")
 				a.cancelControlledExecTaskIfActive()
 				a.enqueueSessionAction(func() {
@@ -9571,18 +11656,34 @@ func (a *DesktopApp) Run() error {
 			}
 		}
 		a.QuickInput.OnSubmit = func(text string) {
+			a.cancelIslandDoneTimer()
 			a.QuickInput.ErrorText.Set("")
+			resolved, handledLocal, hint := a.resolveFollowUpOrBadgePrompt(text)
+			if handledLocal {
+				if a.QuickInput.LastSubmittedText != nil {
+					a.QuickInput.LastSubmittedText.Set("")
+				}
+				if hint != "" && a.QuickInput.StatusHint != nil {
+					a.QuickInput.StatusHint.Set(hint)
+				}
+				return
+			}
+			a.islandBusy.Store(true)
 			a.turnBusy.Store(true)
 			a.triggerTrayRefresh()
 			a.setLiveBarOrbThinking()
 			if a.QuickInput.Busy != nil {
 				a.QuickInput.Busy.Set(true)
 			}
-			if a.QuickInput.Mode != nil {
+			if a.isExecModeActive() {
+				// Opensky BAR-3: immediately yield keyboard focus back to the previous foreground app
+				// before observing/acting, while keeping non-focusable LiveBar visible at top-center with Stop.
+				closeIslandSheet()
+			} else if a.QuickInput.Mode != nil {
 				a.QuickInput.Mode.Set(IslandModeReply)
 			}
-			go func(prompt string) {
-				turnID, err := a.SubmitActivePrompt(context.Background(), prompt)
+			go func(origPrompt, execPrompt string) {
+				turnID, err := a.submitActivePromptWithOrigin(context.Background(), execPrompt, origPrompt)
 				if err != nil {
 					if errors.Is(err, errExecTaskBusy) {
 						a.Logger.Warn("prompt submission rejected: controlled execution task busy", "epoch", a.Epochs.Current())
@@ -9592,10 +11693,28 @@ func (a *DesktopApp) Run() error {
 						})
 						return
 					}
+					if errors.Is(err, ErrThirdPartyAIConsentRequired) {
+						a.islandBusy.Store(false)
+						a.turnBusy.Store(false)
+						a.resetLiveBarOrb()
+						a.triggerTrayRefresh()
+						a.Dispatcher.Post(WindowRoleQuickInput, func() {
+							if a.QuickInput.Busy != nil {
+								a.QuickInput.Busy.Set(false)
+							}
+							if a.QuickInput.ErrorText != nil {
+								a.QuickInput.ErrorText.Set("")
+							}
+							closeIslandSheet()
+						})
+						return
+					}
 					if errors.Is(err, context.Canceled) && a.isExecModeActive() {
+						a.islandBusy.Store(false)
 						a.Logger.Info("controlled execution submission cancelled", "epoch", a.Epochs.Current())
 						return
 					}
+					a.islandBusy.Store(false)
 					a.turnBusy.Store(false)
 					a.triggerTrayRefresh()
 					a.resetLiveBarOrb()
@@ -9606,7 +11725,9 @@ func (a *DesktopApp) Run() error {
 						if a.QuickInput.Busy != nil {
 							a.QuickInput.Busy.Set(false)
 						}
-						a.QuickInput.Draft.Set(prompt)
+						if a.QuickInput.Draft != nil && strings.TrimSpace(a.QuickInput.Draft.Peek()) == "" {
+							a.QuickInput.Draft.Set(origPrompt)
+						}
 						switch {
 						case errors.Is(err, errExecNoLauncher):
 							a.QuickInput.ErrorText.Set(copyFor(a.QuickInput.Lang.Get()).ExecErrNoLauncher)
@@ -9620,8 +11741,8 @@ func (a *DesktopApp) Run() error {
 					})
 					return
 				}
-				a.Logger.Info("turn submitted", "epoch", a.Epochs.Current(), "turn", turnID, "len", len(prompt))
-			}(text)
+				a.Logger.Info("turn submitted", "epoch", a.Epochs.Current(), "turn", turnID, "len", len(execPrompt))
+			}(text, resolved)
 		}
 
 		// Sync & wire 8-row instant-apply QuickSettings drawer (ZERO Save button).
@@ -9920,13 +12041,16 @@ func (a *DesktopApp) Run() error {
 						if a.OverlayManager != nil {
 							a.OverlayManager.SetActionMotionMode(actual)
 						}
+						a.syncSystemFluidCursor()
 						a.Dispatcher.Post(WindowRoleQuickInput, func() {
 							if a.actionMotionSeq.Load() != mySeq || a.QuickInput == nil || a.QuickInput.QuickSettings == nil || a.QuickInput.QuickSettings.ActionMotionMode == nil {
 								return
 							}
 							a.QuickInput.QuickSettings.ActionMotionMode.Set(actual)
 						})
+						return
 					}
+					a.syncSystemFluidCursor()
 				}(seq, mode)
 			}
 			qs.OnLangChange = func(lang Language) {
@@ -10310,6 +12434,7 @@ func (a *DesktopApp) Run() error {
 		)
 		runEmergencyStop := func() {
 			a.playEarcon(EarconStop)
+			a.clearLastSubmittedDraftAndUI()
 			a.propagateEmergencyStop("Global Emergency Stop Shortcut")
 			a.cancelControlledExecTaskIfActive()
 			go func() {

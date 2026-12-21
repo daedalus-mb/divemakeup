@@ -4,8 +4,13 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"structs"
@@ -15,6 +20,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 
 	"github.com/web-casa/divemakeup/internal/broker"
 	"github.com/web-casa/divemakeup/internal/domain"
@@ -45,27 +51,65 @@ const (
 	smCXVirtualScreen uintptr = 78
 	smCYVirtualScreen uintptr = 79
 
-	swRestore uintptr = 9
+	swShowNormal uintptr = 1
+	swRestore    uintptr = 9
+
+	monitorDefaultToNearest uintptr = 2
+
+	winCrossMonitorPollInterval = 10 * time.Millisecond
+	winCrossMonitorWaitTimeout  = 120 * time.Millisecond
+	winCrossMonitorPumpSettle   = 25 * time.Millisecond
 
 	wheelDelta int32 = 120
+
+	cfBitmap      uint32  = 2
+	cfDIB         uint32  = 8
+	cfUnicodeText uint32  = 13
+	cfHDrop       uint32  = 15
+	gmemMoveable  uintptr = 0x0002
+
+	winClipboardOpenRetries    = 3
+	winClipboardRetryDelay     = 10 * time.Millisecond
+	winPasteSettleDelay        = 70 * time.Millisecond
+	winPasteCancelRestoreDelay = 40 * time.Millisecond
+	maxWinClipboardUTF16       = 1 << 20 // 2 MiB upper bound on snapshotted UTF-16 clipboard text
 )
 
 var (
-	modUser32                     = windows.NewLazySystemDLL("user32.dll")
-	modKernel32                   = windows.NewLazySystemDLL("kernel32.dll")
-	procSendInput                 = modUser32.NewProc("SendInput")
-	procGetSystemMetrics          = modUser32.NewProc("GetSystemMetrics")
-	procGetCursorPos              = modUser32.NewProc("GetCursorPos")
-	procSetProcessDpiAwarenessCtx = modUser32.NewProc("SetProcessDpiAwarenessContext")
-	procIsWindow                  = modUser32.NewProc("IsWindow")
-	procGetWindowThreadProcessId  = modUser32.NewProc("GetWindowThreadProcessId")
-	procGetTickCount              = modKernel32.NewProc("GetTickCount")
-	procSetForegroundWindow       = modUser32.NewProc("SetForegroundWindow")
-	procGetForegroundWindow       = modUser32.NewProc("GetForegroundWindow")
-	procBringWindowToTop          = modUser32.NewProc("BringWindowToTop")
-	procIsIconic                  = modUser32.NewProc("IsIconic")
-	procShowWindow                = modUser32.NewProc("ShowWindow")
-	winDpiInitOnce                sync.Once
+	modUser32                      = windows.NewLazySystemDLL("user32.dll")
+	modKernel32                    = windows.NewLazySystemDLL("kernel32.dll")
+	modShell32                     = windows.NewLazySystemDLL("shell32.dll")
+	procSendInput                  = modUser32.NewProc("SendInput")
+	procGetSystemMetrics           = modUser32.NewProc("GetSystemMetrics")
+	procGetCursorPos               = modUser32.NewProc("GetCursorPos")
+	procSetProcessDpiAwarenessCtx  = modUser32.NewProc("SetProcessDpiAwarenessContext")
+	procIsWindow                   = modUser32.NewProc("IsWindow")
+	procGetWindowThreadProcessId   = modUser32.NewProc("GetWindowThreadProcessId")
+	procGetTickCount               = modKernel32.NewProc("GetTickCount")
+	procSetForegroundWindow        = modUser32.NewProc("SetForegroundWindow")
+	procGetForegroundWindow        = modUser32.NewProc("GetForegroundWindow")
+	procBringWindowToTop           = modUser32.NewProc("BringWindowToTop")
+	procIsIconic                   = modUser32.NewProc("IsIconic")
+	procShowWindow                 = modUser32.NewProc("ShowWindow")
+	procMonitorFromPoint           = modUser32.NewProc("MonitorFromPoint")
+	procMonitorFromWindow          = modUser32.NewProc("MonitorFromWindow")
+	procWindowFromPoint            = modUser32.NewProc("WindowFromPoint")
+	procOpenClipboard              = modUser32.NewProc("OpenClipboard")
+	procCloseClipboard             = modUser32.NewProc("CloseClipboard")
+	procEmptyClipboard             = modUser32.NewProc("EmptyClipboard")
+	procGetClipboardData           = modUser32.NewProc("GetClipboardData")
+	procSetClipboardData           = modUser32.NewProc("SetClipboardData")
+	procIsClipboardFormatAvailable = modUser32.NewProc("IsClipboardFormatAvailable")
+	procEnumClipboardFormats       = modUser32.NewProc("EnumClipboardFormats")
+	procCountClipboardFormats      = modUser32.NewProc("CountClipboardFormats")
+	procGetClipboardSequenceNumber = modUser32.NewProc("GetClipboardSequenceNumber")
+	procGlobalAlloc                = modKernel32.NewProc("GlobalAlloc")
+	procGlobalLock                 = modKernel32.NewProc("GlobalLock")
+	procGlobalUnlock               = modKernel32.NewProc("GlobalUnlock")
+	procGlobalFree                 = modKernel32.NewProc("GlobalFree")
+	procGlobalSize                 = modKernel32.NewProc("GlobalSize")
+	procShellExecuteW              = modShell32.NewProc("ShellExecuteW")
+	winDpiInitOnce                 sync.Once
 )
 
 // winMouseInput matches Win32 MOUSEINPUT on 64-bit Windows (windows/amd64 & windows/arm64).
@@ -158,19 +202,25 @@ func (e *windowsExecutor) virtualDesktopBounds() (vx, vy, vw, vh int) {
 	return int(int32(x)), int(int32(y)), int(int32(w)), int(int32(h))
 }
 
-func (e *windowsExecutor) sendInputs(inputs []winInput) error {
+func (e *windowsExecutor) sendInputsCount(inputs []winInput) (int, error) {
 	if len(inputs) == 0 {
-		return nil
+		return 0, nil
 	}
 	sent, _, callErr := procSendInput.Call(
 		uintptr(len(inputs)),
 		uintptr(unsafe.Pointer(&inputs[0])),
 		unsafe.Sizeof(winInput{}),
 	)
-	if int(sent) != len(inputs) {
-		return fmt.Errorf("%w: SendInput delivered %d/%d events (%v)", ErrInputBlockedUIPI, sent, len(inputs), callErr)
+	n := int(sent)
+	if n != len(inputs) {
+		return n, fmt.Errorf("%w: SendInput delivered %d/%d events (%v)", ErrInputBlockedUIPI, n, len(inputs), callErr)
 	}
-	return nil
+	return n, nil
+}
+
+func (e *windowsExecutor) sendInputs(inputs []winInput) error {
+	_, err := e.sendInputsCount(inputs)
+	return err
 }
 
 func makeMouseInput(dx, dy int32, mouseData, flags uint32, extra uintptr) winInput {
@@ -243,17 +293,149 @@ func (e *windowsExecutor) moveTo(ctx context.Context, to domain.Point, preset do
 	return nil
 }
 
+func packWinPoint(x, y int32) uintptr {
+	return uintptr(uint32(x)) | (uintptr(uint32(y)) << 32)
+}
+
+func (e *windowsExecutor) waitForCrossMonitorFocus(ctx context.Context, prevFG uintptr, packedPt uintptr) {
+	deadline := time.Now().Add(winCrossMonitorWaitTimeout)
+	for {
+		curFG, _, _ := procGetForegroundWindow.Call()
+		if curFG != 0 && curFG != prevFG {
+			_ = sleepContext(ctx, winCrossMonitorPumpSettle)
+			return
+		}
+		if curFG != 0 && procWindowFromPoint.Find() == nil {
+			wndAtPt, _, _ := procWindowFromPoint.Call(packedPt)
+			if wndAtPt != 0 {
+				fgTID, _, _ := procGetWindowThreadProcessId.Call(curFG, 0)
+				ptTID, _, _ := procGetWindowThreadProcessId.Call(wndAtPt, 0)
+				if fgTID != 0 && fgTID == ptTID {
+					_ = sleepContext(ctx, winCrossMonitorPumpSettle)
+					return
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		if err := sleepContext(ctx, winCrossMonitorPollInterval); err != nil {
+			return
+		}
+	}
+}
+
+func shellExecuteOpen(target string) error {
+	verbPtr, err := windows.UTF16PtrFromString("open")
+	if err != nil {
+		return err
+	}
+	targetPtr, err := windows.UTF16PtrFromString(target)
+	if err != nil {
+		return err
+	}
+	ret, _, callErr := procShellExecuteW.Call(
+		0,
+		uintptr(unsafe.Pointer(verbPtr)),
+		uintptr(unsafe.Pointer(targetPtr)),
+		0,
+		0,
+		swShowNormal,
+	)
+	if ret <= 32 {
+		return fmt.Errorf("ShellExecuteW failed (code=%d: %v)", ret, callErr)
+	}
+	return nil
+}
+
+func resolveWindowsAppPath(cleanApp string) (string, error) {
+	candidates := []string{cleanApp}
+	if !strings.HasSuffix(strings.ToLower(cleanApp), ".exe") {
+		candidates = append(candidates, cleanApp+".exe")
+	}
+	roots := []registry.Key{registry.CURRENT_USER, registry.LOCAL_MACHINE}
+	const appPathsPrefix = `SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\`
+	for _, root := range roots {
+		for _, cand := range candidates {
+			k, err := registry.OpenKey(root, appPathsPrefix+cand, registry.QUERY_VALUE)
+			if err != nil {
+				continue
+			}
+			val, _, valErr := k.GetStringValue("")
+			_ = k.Close()
+			if valErr != nil {
+				continue
+			}
+			p := strings.Trim(strings.TrimSpace(val), `"`)
+			if p == "" || !strings.HasSuffix(strings.ToLower(p), ".exe") {
+				continue
+			}
+			if info, statErr := os.Stat(p); statErr == nil && !info.IsDir() {
+				return p, nil
+			}
+		}
+	}
+	for _, cand := range candidates {
+		resolved, err := exec.LookPath(cand)
+		if err != nil || errors.Is(err, exec.ErrDot) {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(resolved))
+		if ext == ".exe" || ext == ".com" {
+			return resolved, nil
+		}
+	}
+	return "", fmt.Errorf("windows open_app: application %q not found in App Paths or PATH", cleanApp)
+}
+
 func (e *windowsExecutor) Execute(ctx context.Context, act domain.Action) (domain.Outcome, error) {
 	if err := ctx.Err(); err != nil {
 		return domain.OutcomeNotStarted, err
 	}
 	initWindowsDPIAwareness()
 
+	if actionMovesPointer(act) {
+		if err := waitForUserMouseRelease(ctx, e.opts.IsUserMouseButtonHeld); err != nil {
+			if errors.Is(err, ErrUserMouseHeld) {
+				return domain.OutcomeFailed, err
+			}
+			return domain.OutcomeNotStarted, err
+		}
+	}
+
 	e.setAutomation(true)
 	defer e.setAutomation(false)
 	extra := uintptr(e.opts.SourceTag)
 
 	switch act.Kind {
+	case domain.ActionOpenURL:
+		cleanURL, err := domain.ValidateOpenURLTarget(act.Text)
+		if err != nil {
+			return domain.OutcomeRejected, err
+		}
+		lower := strings.ToLower(cleanURL)
+		if strings.HasPrefix(cleanURL, "-") || (!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) {
+			return domain.OutcomeRejected, fmt.Errorf("%w: only http/https URLs permitted", domain.ErrInvalidOpenURL)
+		}
+		if err := shellExecuteOpen(cleanURL); err != nil {
+			return domain.OutcomeFailed, fmt.Errorf("windows open_url: %w", err)
+		}
+		return domain.OutcomeSubmitted, nil
+
+	case domain.ActionOpenApp:
+		cleanApp, _, err := domain.ValidateOpenAppTarget(act.Text)
+		if err != nil {
+			return domain.OutcomeRejected, err
+		}
+		resolved, err := resolveWindowsAppPath(cleanApp)
+		if err != nil {
+			return domain.OutcomeFailed, err
+		}
+		if err := shellExecuteOpen(resolved); err != nil {
+			return domain.OutcomeFailed, fmt.Errorf("windows open_app: %w", err)
+		}
+		return domain.OutcomeSubmitted, nil
+
 	case domain.ActionMove:
 		if err := e.moveTo(ctx, act.TargetPoint, act.Speed); err != nil {
 			return domain.OutcomeFailed, err
@@ -261,6 +443,16 @@ func (e *windowsExecutor) Execute(ctx context.Context, act domain.Action) (domai
 		return domain.OutcomeSubmitted, nil
 
 	case domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick:
+		prevFG, _, _ := procGetForegroundWindow.Call()
+		packedPt := packWinPoint(int32(math.Round(act.TargetPoint.X)), int32(math.Round(act.TargetPoint.Y)))
+		var prevMon, targetMon uintptr
+		if prevFG != 0 && procMonitorFromWindow.Find() == nil {
+			prevMon, _, _ = procMonitorFromWindow.Call(prevFG, monitorDefaultToNearest)
+		}
+		if procMonitorFromPoint.Find() == nil {
+			targetMon, _, _ = procMonitorFromPoint.Call(packedPt, monitorDefaultToNearest)
+		}
+
 		if err := e.moveTo(ctx, act.TargetPoint, act.Speed); err != nil {
 			return domain.OutcomeFailed, err
 		}
@@ -294,6 +486,11 @@ func (e *windowsExecutor) Execute(ctx context.Context, act domain.Action) (domai
 			if err := e.sendInputs([]winInput{makeMouseInputTimed(0, 0, 0, upFlag, upTime, extra)}); err != nil {
 				return domain.OutcomeUnknown, err
 			}
+		}
+		// Wait for cross-monitor focus handoff while automation guard stays active so immediate
+		// follow-up text/hotkeys never hit the old monitor or trigger false takeover pauses.
+		if targetMon != 0 && prevMon != 0 && targetMon != prevMon {
+			e.waitForCrossMonitorFocus(ctx, prevFG, packedPt)
 		}
 		return domain.OutcomeSubmitted, nil
 
@@ -346,7 +543,10 @@ func (e *windowsExecutor) Execute(ctx context.Context, act domain.Action) (domai
 		if ext {
 			flags |= keyEventfExtendedKey
 		}
-		if err := e.sendInputs([]winInput{makeKeyInput(vk, 0, flags, extra)}); err != nil {
+		if sent, err := e.sendInputsCount([]winInput{makeKeyInput(vk, 0, flags, extra)}); err != nil {
+			if sent > 0 {
+				return domain.OutcomeUnknown, err
+			}
 			return domain.OutcomeFailed, err
 		}
 		if !act.Hold {
@@ -389,12 +589,38 @@ func (e *windowsExecutor) Execute(ctx context.Context, act domain.Action) (domai
 				batch = append(batch, makeKeyInput(entries[i].vk, 0, f, extra))
 			}
 		}
-		if err := e.sendInputs(batch); err != nil {
+		if sent, err := e.sendInputsCount(batch); err != nil {
+			if sent > 0 {
+				// Partial SendInput delivery: release pressed keys best-effort and report OutcomeUnknown.
+				limit := min(sent, len(entries))
+				if !act.Hold && sent >= len(entries) {
+					limit = len(entries)
+				}
+				rel := make([]winInput, 0, limit)
+				for i := limit - 1; i >= 0; i-- {
+					f := keyEventfKeyUp
+					if entries[i].ext {
+						f |= keyEventfExtendedKey
+					}
+					rel = append(rel, makeKeyInput(entries[i].vk, 0, f, extra))
+				}
+				_ = e.sendInputs(rel)
+				return domain.OutcomeUnknown, err
+			}
 			return domain.OutcomeFailed, err
 		}
 		return domain.OutcomeSubmitted, nil
 
 	case domain.ActionText:
+		if shouldUseClipboardFastPaste(act.Text) {
+			handled, pErr := e.tryPasteText(ctx, act.Text, extra)
+			if handled {
+				if pErr != nil {
+					return domain.OutcomeUnknown, pErr
+				}
+				return domain.OutcomeSubmitted, nil
+			}
+		}
 		u16 := utf16.Encode([]rune(act.Text))
 		batch := make([]winInput, 0, len(u16)*2)
 		for _, code := range u16 {
@@ -403,7 +629,14 @@ func (e *windowsExecutor) Execute(ctx context.Context, act domain.Action) (domai
 				makeKeyInput(0, code, keyEventfUnicode|keyEventfKeyUp, extra),
 			)
 		}
-		if err := e.sendInputs(batch); err != nil {
+		if sent, err := e.sendInputsCount(batch); err != nil {
+			if sent > 0 {
+				if sent%2 == 1 {
+					code := u16[(sent-1)/2]
+					_ = e.sendInputs([]winInput{makeKeyInput(0, code, keyEventfUnicode|keyEventfKeyUp, extra)})
+				}
+				return domain.OutcomeUnknown, err
+			}
 			return domain.OutcomeFailed, err
 		}
 		return domain.OutcomeSubmitted, nil
@@ -572,4 +805,190 @@ func winVirtualKey(token string) (uint16, bool, bool) {
 		}
 	}
 	return 0, false, false
+}
+
+func openWinClipboard(ctx context.Context) bool {
+	for i := 0; i < winClipboardOpenRetries; i++ {
+		if r, _, _ := procOpenClipboard.Call(0); r != 0 {
+			return true
+		}
+		if i < winClipboardOpenRetries-1 {
+			if err := sleepContext(ctx, winClipboardRetryDelay); err != nil {
+				return false
+			}
+		}
+	}
+	return false
+}
+
+func readWinClipboardTextLocked() (text string, ok bool) {
+	hData, _, _ := procGetClipboardData.Call(uintptr(cfUnicodeText))
+	if hData == 0 {
+		return "", false
+	}
+	sizeBytes, _, _ := procGlobalSize.Call(hData)
+	if sizeBytes == 0 || sizeBytes > maxWinClipboardUTF16*2 {
+		return "", false
+	}
+	maxUnits := int(sizeBytes / 2)
+	if maxUnits <= 0 {
+		return "", false
+	}
+	ptr, _, _ := procGlobalLock.Call(hData)
+	if ptr == 0 {
+		return "", false
+	}
+	defer procGlobalUnlock.Call(hData)
+
+	units := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), maxUnits)
+	n := -1
+	for i, u := range units {
+		if u == 0 {
+			n = i
+			break
+		}
+	}
+	if n < 0 {
+		return "", false
+	}
+	return string(utf16.Decode(units[:n])), true
+}
+
+func writeWinClipboardTextLocked(text string) bool {
+	u16 := utf16.Encode([]rune(text))
+	u16 = append(u16, 0)
+	byteLen := uintptr(len(u16) * 2)
+	hMem, _, _ := procGlobalAlloc.Call(gmemMoveable, byteLen)
+	if hMem == 0 {
+		return false
+	}
+	ptr, _, _ := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		_, _, _ = procGlobalFree.Call(hMem)
+		return false
+	}
+	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(u16))
+	copy(dst, u16)
+	_, _, _ = procGlobalUnlock.Call(hMem)
+
+	if r, _, _ := procEmptyClipboard.Call(); r == 0 {
+		_, _, _ = procGlobalFree.Call(hMem)
+		return false
+	}
+	if r, _, _ := procSetClipboardData.Call(uintptr(cfUnicodeText), hMem); r == 0 {
+		_, _, _ = procGlobalFree.Call(hMem)
+		return false
+	}
+	// OS owns hMem after SetClipboardData succeeds.
+	return true
+}
+
+func restoreWinClipboardIfUnchanged(ctx context.Context, ourSeq uint32, hadPrior bool, priorText string) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if !openWinClipboard(ctx) {
+		return
+	}
+	defer procCloseClipboard.Call()
+	curSeq, _, _ := procGetClipboardSequenceNumber.Call()
+	if uint32(curSeq) != ourSeq {
+		return
+	}
+	if hadPrior {
+		_ = writeWinClipboardTextLocked(priorText)
+	} else {
+		_, _, _ = procEmptyClipboard.Call()
+	}
+}
+
+// tryPasteText temporarily puts plain Unicode text on the Windows clipboard, sends Ctrl+V,
+// and restores prior plain text (or clears if empty) ONLY if the clipboard sequence number
+// still matches ours. Skips paste whenever ANY non-plain-text format is present.
+func (e *windowsExecutor) tryPasteText(ctx context.Context, text string, extra uintptr) (handled bool, err error) {
+	// Pin goroutine to a single Win32 thread so OpenClipboard(0) and CloseClipboard() execute on the same thread.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if !openWinClipboard(ctx) {
+		return false, nil
+	}
+	fmtCount, _, _ := procCountClipboardFormats.Call()
+	if fmtCount > 0 {
+		if procEnumClipboardFormats.Find() != nil {
+			_, _, _ = procCloseClipboard.Call()
+			return false, nil
+		}
+		hasUnicode := false
+		for fmtID := uint32(0); ; {
+			r, _, _ := procEnumClipboardFormats.Call(uintptr(fmtID))
+			nextFmt := uint32(r)
+			if nextFmt == 0 {
+				break
+			}
+			if !isAllowedWinPlainTextClipboardFormat(nextFmt) {
+				_, _, _ = procCloseClipboard.Call()
+				return false, nil
+			}
+			if nextFmt == cfUnicodeText {
+				hasUnicode = true
+			}
+			fmtID = nextFmt
+		}
+		if !hasUnicode {
+			_, _, _ = procCloseClipboard.Call()
+			return false, nil
+		}
+	}
+
+	hadPrior := fmtCount > 0
+	var priorText string
+	if hadPrior {
+		var ok bool
+		priorText, ok = readWinClipboardTextLocked()
+		if !ok {
+			_, _, _ = procCloseClipboard.Call()
+			return false, nil
+		}
+	}
+
+	if !writeWinClipboardTextLocked(text) {
+		if hadPrior {
+			_ = writeWinClipboardTextLocked(priorText)
+		}
+		_, _, _ = procCloseClipboard.Call()
+		return false, nil
+	}
+	seqRet, _, _ := procGetClipboardSequenceNumber.Call()
+	ourSeq := uint32(seqRet)
+	_, _, _ = procCloseClipboard.Call()
+
+	const (
+		vkControl uint16 = 0x11
+		vkV       uint16 = 'V'
+	)
+	batch := []winInput{
+		makeKeyInput(vkControl, 0, 0, extra),
+		makeKeyInput(vkV, 0, 0, extra),
+		makeKeyInput(vkV, 0, keyEventfKeyUp, extra),
+		makeKeyInput(vkControl, 0, keyEventfKeyUp, extra),
+	}
+	sent, sendErr := e.sendInputsCount(batch)
+	if sendErr != nil {
+		if sent > 0 {
+			// Partial Ctrl+V delivery: release V and Ctrl best-effort and NEVER fall back to typeText!
+			_ = e.sendInputs([]winInput{
+				makeKeyInput(vkV, 0, keyEventfKeyUp, extra),
+				makeKeyInput(vkControl, 0, keyEventfKeyUp, extra),
+			})
+			_ = sleepContext(context.Background(), winPasteCancelRestoreDelay)
+			restoreWinClipboardIfUnchanged(context.Background(), ourSeq, hadPrior, priorText)
+			return true, sendErr
+		}
+		restoreWinClipboardIfUnchanged(context.Background(), ourSeq, hadPrior, priorText)
+		return false, nil
+	}
+	if sErr := sleepContext(ctx, winPasteSettleDelay); sErr != nil {
+		_ = sleepContext(context.Background(), winPasteCancelRestoreDelay)
+	}
+	restoreWinClipboardIfUnchanged(context.Background(), ourSeq, hadPrior, priorText)
+	return true, nil
 }

@@ -165,14 +165,50 @@ func TestM15SecurityAndFaultMatrixS17ToS28(t *testing.T) {
 		if !taint.IsTainted() {
 			t.Fatalf("observing browser must latch web taint")
 		}
-		v := ClassifyActionFloor(
+		vStd := ClassifyActionFloor(
+			domain.Action{Kind: domain.ActionHotkey, Keys: []string{"Cmd", "C"}, Summary: "copy text"},
+			domain.WindowIdentity{AppID: "TextEdit", Title: "Draft"},
+			ApprovalTierStandard,
+			taint.IsTainted(),
+		)
+		if !vStd.HardFloor || vStd.FloorCategory != "web_tainted_escalation" {
+			t.Fatalf("web taint must escalate hotkey/text in standard tier: %+v", vStd)
+		}
+		vRelaxedNonBrowser := ClassifyActionFloor(
 			domain.Action{Kind: domain.ActionHotkey, Keys: []string{"Cmd", "C"}, Summary: "copy text"},
 			domain.WindowIdentity{AppID: "TextEdit", Title: "Draft"},
 			ApprovalTierRelaxedSafe,
 			taint.IsTainted(),
 		)
-		if !v.HardFloor || v.FloorCategory != "web_tainted_escalation" {
-			t.Fatalf("web taint must escalate hotkey/text even in relaxed_safe: %+v", v)
+		if !vRelaxedNonBrowser.HardFloor || vRelaxedNonBrowser.FloorCategory != "web_tainted_escalation" {
+			t.Fatalf("non-browser target must escalate under web taint even in relaxed_safe: %+v", vRelaxedNonBrowser)
+		}
+		vRelaxedBrowser := ClassifyActionFloor(
+			domain.Action{Kind: domain.ActionHotkey, Keys: []string{"Cmd", "C"}, Summary: "copy text"},
+			domain.WindowIdentity{AppID: "Safari", Title: "Docs"},
+			ApprovalTierRelaxedSafe,
+			taint.IsTainted(),
+		)
+		if vRelaxedBrowser.HardFloor || vRelaxedBrowser.RequireApproval {
+			t.Fatalf("relaxed_safe should allow non-floor in-browser copy hotkey under web taint: %+v", vRelaxedBrowser)
+		}
+		vFocus := ClassifyActionFloor(
+			domain.Action{Kind: domain.ActionFocusWindow, TargetWindowID: "win-2", Summary: "focus editor"},
+			domain.WindowIdentity{AppID: "Safari", Title: "Random Blog"},
+			ApprovalTierRelaxedSafe,
+			taint.IsTainted(),
+		)
+		if !vFocus.HardFloor || vFocus.FloorCategory != "web_tainted_escalation" {
+			t.Fatalf("web taint must escalate ActionFocusWindow even in relaxed_safe: %+v", vFocus)
+		}
+		vOpenApp := ClassifyActionFloor(
+			domain.Action{Kind: domain.ActionOpenApp, Text: "TextEdit", Summary: "open editor"},
+			domain.WindowIdentity{AppID: "Safari", Title: "Random Blog"},
+			ApprovalTierRelaxedSafe,
+			taint.IsTainted(),
+		)
+		if !vOpenApp.HardFloor || vOpenApp.FloorCategory != "web_tainted_escalation" {
+			t.Fatalf("web taint must still escalate ActionOpenApp even in relaxed_safe: %+v", vOpenApp)
 		}
 	})
 

@@ -3,6 +3,7 @@ package observe
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,8 @@ const (
 	MaxAXParentTitleRunes = 64
 	// MaxAXNameRunes preserves full AX control names for exact grounding while bounding length (Pi Shard 2 P2-8).
 	MaxAXNameRunes = 256
+	// axTopPriorityBudget balances browser chrome controls and AXWebArea interactive elements within Top-40.
+	axTopPriorityBudget = 40
 )
 
 var (
@@ -172,4 +175,112 @@ func (r *BoundedAXRunner) DroppedCount() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.dropped
+}
+
+func isWebAreaAXRole(role string) bool {
+	return strings.EqualFold(strings.TrimSpace(role), "AXWebArea")
+}
+
+func isDeepAXContainerRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "axscrollarea", "axwebarea", "axgroup":
+		return true
+	default:
+		return false
+	}
+}
+
+func isInteractiveAXRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "axtextfield", "axsearchfield", "axtextarea", "axbutton", "axlink",
+		"axcheckbox", "axradiobutton", "axpopupbutton", "axcombobox":
+		return true
+	default:
+		return false
+	}
+}
+
+func axBoundsVisibleInWindow(elem, root domain.Rect, rootValid bool) bool {
+	if !elem.Valid() {
+		return false
+	}
+	if !rootValid {
+		return true
+	}
+	return elem.X < root.X+root.Width &&
+		root.X < elem.X+elem.Width &&
+		elem.Y < root.Y+root.Height &&
+		root.Y < elem.Y+elem.Height
+}
+
+// mergePrioritizedAXElements orders sensitive elements first, then balances visible in-bounds
+// AXWebArea interactive elements alongside browser chrome controls so both appear within Top-40,
+// and fills remaining capacity up to maxElements with lower-priority elements.
+func mergePrioritizedAXElements(
+	pid, maxElements int,
+	sensitive, webInteractive, chromeInteractive, others []UIElement,
+) (merged []UIElement, truncated bool) {
+	if maxElements <= 0 {
+		return nil, len(sensitive)+len(webInteractive)+len(chromeInteractive)+len(others) > 0
+	}
+	total := len(sensitive) + len(webInteractive) + len(chromeInteractive) + len(others)
+	capLen := min(total, maxElements)
+	out := make([]UIElement, 0, capLen)
+	appendItem := func(el UIElement) bool {
+		if len(out) >= maxElements {
+			return false
+		}
+		el.ID = fmt.Sprintf("ax-%d-%d", pid, len(out)+1)
+		out = append(out, el)
+		return true
+	}
+
+	for _, el := range sensitive {
+		if !appendItem(el) {
+			return out, true
+		}
+	}
+
+	// Reserve balanced slots inside Top-40 when both webpage and chrome interactive controls exist.
+	webIdx, chromeIdx := 0, 0
+	if len(webInteractive) > 0 && len(chromeInteractive) > 0 {
+		remTop := max(axTopPriorityBudget-len(out), 0)
+		chromeQuota := min(len(chromeInteractive), remTop/2)
+		webQuota := min(len(webInteractive), remTop-chromeQuota)
+		if rem := remTop - (chromeQuota + webQuota); rem > 0 {
+			addChrome := min(len(chromeInteractive)-chromeQuota, rem)
+			chromeQuota += addChrome
+			rem -= addChrome
+			webQuota += min(len(webInteractive)-webQuota, rem)
+		}
+		for webIdx < webQuota {
+			if !appendItem(webInteractive[webIdx]) {
+				return out, true
+			}
+			webIdx++
+		}
+		for chromeIdx < chromeQuota {
+			if !appendItem(chromeInteractive[chromeIdx]) {
+				return out, true
+			}
+			chromeIdx++
+		}
+	}
+
+	for ; webIdx < len(webInteractive); webIdx++ {
+		if !appendItem(webInteractive[webIdx]) {
+			return out, true
+		}
+	}
+	for ; chromeIdx < len(chromeInteractive); chromeIdx++ {
+		if !appendItem(chromeInteractive[chromeIdx]) {
+			return out, true
+		}
+	}
+	for _, el := range others {
+		if !appendItem(el) {
+			return out, true
+		}
+	}
+	return out, len(out) < total
 }

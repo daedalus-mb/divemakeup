@@ -6,9 +6,17 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/web-casa/divemakeup/internal/broker"
 	"github.com/web-casa/divemakeup/internal/domain"
+)
+
+const (
+	mouseHeldPollInterval = 25 * time.Millisecond
+	mouseHeldMaxWait      = 1500 * time.Millisecond
 )
 
 var (
@@ -20,6 +28,9 @@ var (
 
 	// ErrReleaseOnly indicates a supervisor release-only executor was asked to perform general Execute.
 	ErrReleaseOnly = errors.New("executor: release-only recovery executor forbids Execute")
+
+	// ErrUserMouseHeld indicates a physical mouse button stayed held past the deferral deadline.
+	ErrUserMouseHeld = errors.New("executor: user mouse button is actively held; deferring pointer action")
 )
 
 // Options configures the broker-exclusive OS input executor.
@@ -28,6 +39,9 @@ type Options struct {
 	SourceTag uint64
 	// OnAutomationState toggles takeover.Watcher.SetAutomationActive around OS event submission.
 	OnAutomationState func(active bool)
+	// IsUserMouseButtonHeld optionally reports whether a physical mouse button is currently held
+	// so pointer injection politely waits for release before borrowing the cursor.
+	IsUserMouseButtonHeld func() bool
 	// StepIntervalOverride allows deterministic tests to customize movement step intervals.
 	StepIntervalOverride time.Duration
 }
@@ -178,5 +192,150 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 		return ctx.Err()
 	case <-t.C:
 		return nil
+	}
+}
+
+func waitForUserMouseRelease(ctx context.Context, isHeld func() bool) error {
+	return waitForUserMouseReleaseWithTimeout(ctx, isHeld, mouseHeldMaxWait)
+}
+
+func waitForUserMouseReleaseWithTimeout(ctx context.Context, isHeld func() bool, maxWait time.Duration) error {
+	if isHeld == nil || !isHeld() {
+		return ctx.Err()
+	}
+	deadline := time.Now().Add(maxWait)
+	for isHeld() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			return ErrUserMouseHeld
+		}
+		if err := sleepContext(ctx, mouseHeldPollInterval); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+// chunkUTF16PreserveSurrogates encodes text into UTF-16 slices of at most maxUnits code units
+// without ever splitting a surrogate pair across adjacent chunks.
+func chunkUTF16PreserveSurrogates(text string, maxUnits int) [][]uint16 {
+	if text == "" || maxUnits < 2 {
+		return nil
+	}
+	var chunks [][]uint16
+	var cur []uint16
+	for _, r := range text {
+		rLen := utf16.RuneLen(r)
+		if rLen <= 0 {
+			r = unicode.ReplacementChar
+			rLen = 1
+		}
+		if len(cur)+rLen > maxUnits && len(cur) > 0 {
+			chunks = append(chunks, cur)
+			cur = nil
+		}
+		if rLen == 2 {
+			r1, r2 := utf16.EncodeRune(r)
+			cur = append(cur, uint16(r1), uint16(r2))
+		} else {
+			cur = append(cur, uint16(r))
+		}
+	}
+	if len(cur) > 0 {
+		chunks = append(chunks, cur)
+	}
+	return chunks
+}
+
+func actionMovesPointer(act domain.Action) bool {
+	switch act.Kind {
+	case domain.ActionMove, domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick, domain.ActionDrag:
+		return true
+	case domain.ActionScroll:
+		return act.TargetPoint.X != 0 || act.TargetPoint.Y != 0
+	default:
+		return false
+	}
+}
+
+func shouldUseClipboardFastPaste(text string) bool {
+	if text == "" || strings.ContainsRune(text, 0) {
+		return false
+	}
+	if strings.Contains(text, "://") {
+		return true
+	}
+	if utf8.RuneCountInString(text) > 10 {
+		return true
+	}
+	for _, r := range text {
+		if r > 127 {
+			return true
+		}
+	}
+	return false
+}
+
+func isDiscretePressableAXRole(role string) bool {
+	switch strings.TrimSpace(role) {
+	case "AXButton", "AXLink", "AXMenuItem", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXTab":
+		return true
+	default:
+		return false
+	}
+}
+
+func isEditableOrContainerStopAXRole(role string) bool {
+	switch strings.TrimSpace(role) {
+	case "AXTextField", "AXTextArea", "AXSecureTextField", "AXComboBox", "AXWindow", "AXWebArea":
+		return true
+	default:
+		return false
+	}
+}
+
+func axRectContainsWithMargin(r domain.Rect, x, y, margin float64) bool {
+	if !r.Valid() || !isFinite(x) || !isFinite(y) || !isFinite(margin) || margin < 0 {
+		return false
+	}
+	return x >= r.X-margin && x <= r.X+r.Width+margin &&
+		y >= r.Y-margin && y <= r.Y+r.Height+margin
+}
+
+func isPlainTextPasteboardType(ut string) bool {
+	switch strings.TrimSpace(ut) {
+	case "public.utf8-plain-text", "NSStringPboardType":
+		return true
+	default:
+		return false
+	}
+}
+
+const (
+	kAXErrorCannotComplete       int32 = -25204
+	kAXErrorAttributeUnsupported int32 = -25205
+	kAXErrorActionUnsupported    int32 = -25206
+	kAXErrorAPIDisabled          int32 = -25211
+	kAXErrorNoValue              int32 = -25212
+)
+
+func isFallbackSafeAXPressError(code int32) bool {
+	switch code {
+	case kAXErrorActionUnsupported, kAXErrorAttributeUnsupported,
+		kAXErrorAPIDisabled, kAXErrorNoValue, kAXErrorCannotComplete:
+		return true
+	default:
+		return false
+	}
+}
+
+func isAllowedWinPlainTextClipboardFormat(fmtID uint32) bool {
+	switch fmtID {
+	case 1, 7, 13, 16: // CF_TEXT, CF_OEMTEXT, CF_UNICODETEXT, CF_LOCALE
+		return true
+	default:
+		return false
 	}
 }

@@ -2,7 +2,7 @@ package ui
 
 // AppVersion is the semantic release version displayed in About and diagnostics.
 // Release builds can override it via -ldflags "-X github.com/web-casa/divemakeup/internal/ui.AppVersion=...".
-var AppVersion = "0.7.6"
+var AppVersion = "0.7.8"
 
 const (
 	// OfficialWebsiteURL is the canonical Dive Makeup product website.
@@ -11,6 +11,6 @@ const (
 	PrivacyPolicyURL = "https://dive.makeup/privacy"
 	// SupportURL is the public Dive Makeup support and troubleshooting page.
 	SupportURL = "https://dive.makeup/support"
-	// GitHubRepoURL is the public Apache-2.0 source repository.
+	// GitHubRepoURL is the public MITNC-1.0 source repository.
 	GitHubRepoURL = "https://github.com/web-casa/divemakeup"
 )

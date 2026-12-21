@@ -24,6 +24,8 @@ const (
 	LocalCmdSwitchDisplay
 	LocalCmdOpenSandbox
 	LocalCmdStop
+	LocalCmdShowNumbers
+	LocalCmdHideNumbers
 )
 
 // String returns a stable identifier for logging and diagnostics.
@@ -55,6 +57,10 @@ func (a LocalCommandAction) String() string {
 		return "open_sandbox"
 	case LocalCmdStop:
 		return "stop"
+	case LocalCmdShowNumbers:
+		return "show_numbers"
+	case LocalCmdHideNumbers:
+		return "hide_numbers"
 	default:
 		return "none"
 	}
@@ -220,6 +226,22 @@ var localCommandLookup = map[string]LocalCommandAction{
 	"停下":             LocalCmdStop,
 	"结束引导":           LocalCmdStop,
 	"全部停止":           LocalCmdStop,
+
+	// Show / hide numbered badges
+	"show numbers":   LocalCmdShowNumbers,
+	"number buttons": LocalCmdShowNumbers,
+	"show labels":    LocalCmdShowNumbers,
+	"显示编号":           LocalCmdShowNumbers,
+	"显示数字":           LocalCmdShowNumbers,
+	"标出编号":           LocalCmdShowNumbers,
+	"按钮编号":           LocalCmdShowNumbers,
+	"顯示編號":           LocalCmdShowNumbers,
+	"顯示數字":           LocalCmdShowNumbers,
+	"hide numbers":   LocalCmdHideNumbers,
+	"隐藏编号":           LocalCmdHideNumbers,
+	"关闭编号":           LocalCmdHideNumbers,
+	"隱藏編號":           LocalCmdHideNumbers,
+	"關閉編號":           LocalCmdHideNumbers,
 }
 
 func normalizeLocalCommandInput(raw string) string {
@@ -288,6 +310,8 @@ var localCommandConfirmEN = map[LocalCommandAction]string{
 	LocalCmdSwitchDisplay: "Switched display",
 	LocalCmdOpenSandbox:   "Opened practice sandbox",
 	LocalCmdStop:          "Stopped immediately",
+	LocalCmdShowNumbers:   "Showing numbered controls",
+	LocalCmdHideNumbers:   "Numbers hidden",
 }
 
 var localCommandConfirmZH = map[LocalCommandAction]string{
@@ -304,6 +328,8 @@ var localCommandConfirmZH = map[LocalCommandAction]string{
 	LocalCmdSwitchDisplay: "已切换引导屏幕",
 	LocalCmdOpenSandbox:   "已打开练习沙盒",
 	LocalCmdStop:          "已立即停止",
+	LocalCmdShowNumbers:   "已显示控件编号",
+	LocalCmdHideNumbers:   "已隐藏编号",
 }
 
 var localCommandConfirmZHTW = map[LocalCommandAction]string{
@@ -320,6 +346,8 @@ var localCommandConfirmZHTW = map[LocalCommandAction]string{
 	LocalCmdSwitchDisplay: "已切換引導螢幕",
 	LocalCmdOpenSandbox:   "已開啟練習沙盒",
 	LocalCmdStop:          "已立即停止",
+	LocalCmdShowNumbers:   "已顯示控制項編號",
+	LocalCmdHideNumbers:   "已隱藏編號",
 }
 
 var localCommandConfirmJA = map[LocalCommandAction]string{
@@ -336,6 +364,8 @@ var localCommandConfirmJA = map[LocalCommandAction]string{
 	LocalCmdSwitchDisplay: "表示ディスプレイを切り替えました",
 	LocalCmdOpenSandbox:   "練習サンドボックスを開きました",
 	LocalCmdStop:          "すぐに停止しました",
+	LocalCmdShowNumbers:   "コントロール番号を表示しました",
+	LocalCmdHideNumbers:   "番号を非表示にしました",
 }
 
 var localCommandConfirmDE = map[LocalCommandAction]string{
@@ -352,6 +382,8 @@ var localCommandConfirmDE = map[LocalCommandAction]string{
 	LocalCmdSwitchDisplay: "Bildschirm gewechselt",
 	LocalCmdOpenSandbox:   "Übungs-Sandbox geöffnet",
 	LocalCmdStop:          "Sofort gestoppt",
+	LocalCmdShowNumbers:   "Nummern werden angezeigt",
+	LocalCmdHideNumbers:   "Nummern ausgeblendet",
 }
 
 var localCommandConfirmKO = map[LocalCommandAction]string{
@@ -368,6 +400,8 @@ var localCommandConfirmKO = map[LocalCommandAction]string{
 	LocalCmdSwitchDisplay: "디스플레이를 전환했습니다",
 	LocalCmdOpenSandbox:   "연습 샌드박스를 열었습니다",
 	LocalCmdStop:          "즉시 중지했습니다",
+	LocalCmdShowNumbers:   "컨트롤 번호를 표시했습니다",
+	LocalCmdHideNumbers:   "번호를 숨겼습니다",
 }
 
 var localCommandConfirmES = map[LocalCommandAction]string{
@@ -384,6 +418,8 @@ var localCommandConfirmES = map[LocalCommandAction]string{
 	LocalCmdSwitchDisplay: "Pantalla cambiada",
 	LocalCmdOpenSandbox:   "Sandbox de práctica abierto",
 	LocalCmdStop:          "Detenido de inmediato",
+	LocalCmdShowNumbers:   "Mostrando números en pantalla",
+	LocalCmdHideNumbers:   "Números ocultos",
 }
 
 var localCommandConfirmFR = map[LocalCommandAction]string{
@@ -400,9 +436,11 @@ var localCommandConfirmFR = map[LocalCommandAction]string{
 	LocalCmdSwitchDisplay: "Écran changé",
 	LocalCmdOpenSandbox:   "Bac à sable ouvert",
 	LocalCmdStop:          "Arrêté immédiatement",
+	LocalCmdShowNumbers:   "Numéros affichés",
+	LocalCmdHideNumbers:   "Numéros masqués",
 }
 
-// LocalCommandCheatSheet returns the ordered list of all 13 M1-safe local commands for
+// LocalCommandCheatSheet returns the ordered list of all 15 M1-safe local commands for
 // display inside Quick Settings ("More -> What you can say").
 // Non-EN/ZH locales display matched EN/ZH trigger phrases alongside native descriptions.
 func LocalCommandCheatSheet(lang Language) []LocalCommandHelpItem {
@@ -422,6 +460,8 @@ func LocalCommandCheatSheet(lang Language) []LocalCommandHelpItem {
 			{Action: LocalCmdSwitchDisplay, Phrase: "切换屏幕", Description: "在多个显示器间切换引导目标", Category: "快捷"},
 			{Action: LocalCmdOpenSandbox, Phrase: "打开沙盒", Description: "打开离线练习沙盒窗口", Category: "快捷"},
 			{Action: LocalCmdStop, Phrase: "停止", Description: "紧急停止当前任务并清空标注", Category: "控制"},
+			{Action: LocalCmdShowNumbers, Phrase: "显示编号", Description: "为当前窗口的可点击控件标出数字编号", Category: "标注"},
+			{Action: LocalCmdHideNumbers, Phrase: "隐藏编号", Description: "关闭并清除屏幕上的所有数字编号", Category: "标注"},
 		}
 	case LangZHTW:
 		return []LocalCommandHelpItem{
@@ -438,6 +478,8 @@ func LocalCommandCheatSheet(lang Language) []LocalCommandHelpItem {
 			{Action: LocalCmdSwitchDisplay, Phrase: "切换屏幕 / switch display", Description: "在多個顯示器間切換引導目標", Category: "快捷"},
 			{Action: LocalCmdOpenSandbox, Phrase: "打开沙盒 / open sandbox", Description: "開啟離線練習沙盒視窗", Category: "快捷"},
 			{Action: LocalCmdStop, Phrase: "停止 / stop", Description: "緊急停止目前任務並清空標註", Category: "控制"},
+			{Action: LocalCmdShowNumbers, Phrase: "显示编号 / show numbers", Description: "為目前視窗的可點擊控制項標出數字編號", Category: "標註"},
+			{Action: LocalCmdHideNumbers, Phrase: "隐藏编号 / hide numbers", Description: "關閉並清除螢幕上的所有數字編號", Category: "標註"},
 		}
 	case LangJA:
 		return []LocalCommandHelpItem{
@@ -454,6 +496,8 @@ func LocalCommandCheatSheet(lang Language) []LocalCommandHelpItem {
 			{Action: LocalCmdSwitchDisplay, Phrase: "switch display", Description: "ガイド対象のディスプレイを切り替える", Category: "クイック"},
 			{Action: LocalCmdOpenSandbox, Phrase: "open sandbox", Description: "オフライン練習サンドボックスを開く", Category: "クイック"},
 			{Action: LocalCmdStop, Phrase: "stop", Description: "即座に停止してマークを消去する", Category: "制御"},
+			{Action: LocalCmdShowNumbers, Phrase: "show numbers", Description: "操作可能な要素に番号を表示する", Category: "マーク"},
+			{Action: LocalCmdHideNumbers, Phrase: "hide numbers", Description: "画面上の番号を非表示にして消去する", Category: "マーク"},
 		}
 	case LangDE:
 		return []LocalCommandHelpItem{
@@ -470,6 +514,8 @@ func LocalCommandCheatSheet(lang Language) []LocalCommandHelpItem {
 			{Action: LocalCmdSwitchDisplay, Phrase: "switch display", Description: "Zielbildschirm für die Anleitung wechseln", Category: "Schnell"},
 			{Action: LocalCmdOpenSandbox, Phrase: "open sandbox", Description: "Offline-Übungs-Sandbox öffnen", Category: "Schnell"},
 			{Action: LocalCmdStop, Phrase: "stop", Description: "Sofort stoppen und Markierungen löschen", Category: "Steuerung"},
+			{Action: LocalCmdShowNumbers, Phrase: "show numbers", Description: "Klickbare Elemente im Fenster nummerieren", Category: "Marken"},
+			{Action: LocalCmdHideNumbers, Phrase: "hide numbers", Description: "Alle Nummern auf dem Bildschirm ausblenden", Category: "Marken"},
 		}
 	case LangKO:
 		return []LocalCommandHelpItem{
@@ -486,6 +532,8 @@ func LocalCommandCheatSheet(lang Language) []LocalCommandHelpItem {
 			{Action: LocalCmdSwitchDisplay, Phrase: "switch display", Description: "안내할 대상 디스플레이 전환", Category: "빠른 실행"},
 			{Action: LocalCmdOpenSandbox, Phrase: "open sandbox", Description: "오프라인 연습 샌드박스 열기", Category: "빠른 실행"},
 			{Action: LocalCmdStop, Phrase: "stop", Description: "즉시 중지하고 표시 모두 지우기", Category: "제어"},
+			{Action: LocalCmdShowNumbers, Phrase: "show numbers", Description: "활성 창의 클릭 가능한 항목에 번호 표시", Category: "표시"},
+			{Action: LocalCmdHideNumbers, Phrase: "hide numbers", Description: "화면에 표시된 모든 번호 숨기기", Category: "표시"},
 		}
 	case LangES:
 		return []LocalCommandHelpItem{
@@ -502,6 +550,8 @@ func LocalCommandCheatSheet(lang Language) []LocalCommandHelpItem {
 			{Action: LocalCmdSwitchDisplay, Phrase: "switch display", Description: "Cambiar la pantalla objetivo de la guía", Category: "Rápido"},
 			{Action: LocalCmdOpenSandbox, Phrase: "open sandbox", Description: "Abrir el sandbox offline de práctica", Category: "Rápido"},
 			{Action: LocalCmdStop, Phrase: "stop", Description: "Detener de inmediato y borrar marcas", Category: "Control"},
+			{Action: LocalCmdShowNumbers, Phrase: "show numbers", Description: "Numerar controles clicables en la ventana", Category: "Marcas"},
+			{Action: LocalCmdHideNumbers, Phrase: "hide numbers", Description: "Ocultar y borrar todos los números", Category: "Marcas"},
 		}
 	case LangFR:
 		return []LocalCommandHelpItem{
@@ -518,6 +568,8 @@ func LocalCommandCheatSheet(lang Language) []LocalCommandHelpItem {
 			{Action: LocalCmdSwitchDisplay, Phrase: "switch display", Description: "Changer l'écran cible du guidage", Category: "Rapide"},
 			{Action: LocalCmdOpenSandbox, Phrase: "open sandbox", Description: "Ouvrir le bac à sable hors ligne", Category: "Rapide"},
 			{Action: LocalCmdStop, Phrase: "stop", Description: "Arrêter immédiatement et effacer les repères", Category: "Contrôle"},
+			{Action: LocalCmdShowNumbers, Phrase: "show numbers", Description: "Numéroter les contrôles cliquables actifs", Category: "Repères"},
+			{Action: LocalCmdHideNumbers, Phrase: "hide numbers", Description: "Masquer et effacer tous les numéros", Category: "Repères"},
 		}
 	default:
 		return []LocalCommandHelpItem{
@@ -534,6 +586,8 @@ func LocalCommandCheatSheet(lang Language) []LocalCommandHelpItem {
 			{Action: LocalCmdSwitchDisplay, Phrase: "switch display", Description: "Switch target display for guidance", Category: "Quick"},
 			{Action: LocalCmdOpenSandbox, Phrase: "open sandbox", Description: "Open offline practice sandbox", Category: "Quick"},
 			{Action: LocalCmdStop, Phrase: "stop", Description: "Stop immediately and clear marks", Category: "Control"},
+			{Action: LocalCmdShowNumbers, Phrase: "show numbers", Description: "Number clickable controls in the active window", Category: "Marks"},
+			{Action: LocalCmdHideNumbers, Phrase: "hide numbers", Description: "Hide and clear all numbered control badges", Category: "Marks"},
 		}
 	}
 }

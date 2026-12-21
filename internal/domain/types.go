@@ -190,6 +190,8 @@ const (
 	ActionText        ActionKind = "text"
 	ActionRelease     ActionKind = "release"
 	ActionFocusWindow ActionKind = "focus_window"
+	ActionOpenURL     ActionKind = "open_url"
+	ActionOpenApp     ActionKind = "open_app"
 )
 
 // SpeedPreset controls logarithmic pointer movement pacing.

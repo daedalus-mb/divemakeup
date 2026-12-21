@@ -67,7 +67,7 @@ No account login, no payment, and no external API key are required to test the a
 - **Short Description**:
   > Real-time visual & voice AI screen tutor with transparent click-through overlays, offline practice sandboxes, and privacy-first BYOK or local model support.
 - **Full Description**:
-  > Dive Makeup is an open-source, privacy-first real-time visual and voice screen tutoring companion for Windows 10/11. Instead of wall-of-text answers, Dive Makeup guides you directly on screen with crisp, transparent, click-through spotlights, focus frames, arrows, and numbered step badges.
+  > Dive Makeup is a source-available, privacy-first real-time visual and voice screen tutoring companion for Windows 10/11. Instead of wall-of-text answers, Dive Makeup guides you directly on screen with crisp, transparent, click-through spotlights, focus frames, arrows, and numbered step badges.
   >
   > **Key Features**
   > - **Read-Only by Default**: Starts strictly in non-intrusive visual tutoring mode. You stay in complete control with instant Interrupt and Stop controls.
@@ -78,7 +78,7 @@ No account login, no payment, and no external API key are required to test the a
   > - **8 Built-In Languages**: English, Simplified Chinese, Traditional Chinese, Japanese, German, Korean, Spanish, and French.
   >
   > **Trademark & Affiliation Notice**
-  > Dive Makeup is an independent open-source project (Apache-2.0). Compatibility with third-party AI APIs and local inference servers (including OpenAI, Google Gemini, Alibaba Cloud Qwen, ByteDance Doubao, DeepSeek, Anthropic Claude, OpenRouter, Groq, SiliconFlow, Cloudflare Workers AI, Ollama, LM Studio, and AMD Lemonade) is provided via user-supplied credentials or local endpoints. All product names and trademarks are the property of their respective owners; Dive Makeup is not affiliated with or endorsed by any third-party AI provider.
+  > Dive Makeup is an independent source-available project (`MITNC-1.0` / `LicenseRef-MITNC-1.0`; historical releases `v0.2.0`–`v0.7.6` remain under Apache-2.0). Compatibility with third-party AI APIs and local inference servers (including OpenAI, Google Gemini, Alibaba Cloud Qwen, ByteDance Doubao, DeepSeek, Anthropic Claude, OpenRouter, Groq, SiliconFlow, Cloudflare Workers AI, Ollama, LM Studio, and AMD Lemonade) is provided via user-supplied credentials or local endpoints. All product names and trademarks are the property of their respective owners; Dive Makeup is not affiliated with or endorsed by any third-party AI provider.
 - **Release Notes (1.0.0)**:
   > Initial Microsoft Store release (v1.0.0): real-time visual & voice screen tutoring, 3 offline practice sandboxes, explicit per-provider third-party AI data consent & revocation, local loopback server connectivity (Ollama, LM Studio, Lemonade), 8 UI languages, and full Windows 11 HiDPI & unplated icon assets.
 
@@ -86,9 +86,9 @@ No account login, no payment, and no external API key are required to test the a
 
 - **产品名称**：`Dive Makeup`
 - **简短说明**：
-  > 开源隐私优先的实时视觉与语音屏幕导师：透明点击穿透屏幕标注、离线练习沙盒，支持自带密钥（BYOK）及本机本地模型连接。
+  > 源代码可用、隐私优先的实时视觉与语音屏幕导师：透明点击穿透屏幕标注、离线练习沙盒，支持自带密钥（BYOK）及本机本地模型连接。
 - **完整说明**：
-  > Dive Makeup 是一款开源、隐私优先的 Windows 10/11 实时视觉与语音屏幕引导助手。告别冗长文字教程，直接通过透明点击穿透聚光灯、高亮框、引导箭头与步骤编号，在你的屏幕上直观指出每一步操作位置。
+  > Dive Makeup 是一款源代码可用（MITNC-1.0）、隐私优先的 Windows 10/11 实时视觉与语音屏幕引导助手。告别冗长文字教程，直接通过透明点击穿透聚光灯、高亮框、引导箭头与步骤编号，在你的屏幕上直观指出每一步操作位置。
   >
   > **核心特性**
   > - **默认只读引导，安全无打扰**：默认仅提供只读屏幕视觉与语音引导，不接管鼠标键盘，随时一键打断或停止。
@@ -99,7 +99,7 @@ No account login, no payment, and no external API key are required to test the a
   > - **原生支持 8 种界面语言**：简体中文、繁体中文、English、日本語、Deutsch、한국어、Español、Français。
   >
   > **商标与无隶属声明**
-  > Dive Makeup 为独立 Apache-2.0 开源项目。对第三方 AI 接口及本地推理工具（包括 OpenAI、Google Gemini、阿里云通义千问、字节豆包、DeepSeek、Anthropic Claude、OpenRouter、Groq、SiliconFlow、Cloudflare Workers AI、Ollama、LM Studio、AMD Lemonade 等）的兼容仅通过用户自带凭据或本地服务实现。上述商标均归各自所有者所有，本应用与各服务商无隶属或背书关系。
+  > Dive Makeup 为独立源代码可用项目（`MITNC-1.0` / `LicenseRef-MITNC-1.0`；历史版本 `v0.2.0`–`v0.7.6` 仍适用原 Apache-2.0 协议）。对第三方 AI 接口及本地推理工具（包括 OpenAI、Google Gemini、阿里云通义千问、字节豆包、DeepSeek、Anthropic Claude、OpenRouter、Groq、SiliconFlow、Cloudflare Workers AI、Ollama、LM Studio、AMD Lemonade 等）的兼容仅通过用户自带凭据或本地服务实现。上述商标均归各自所有者所有，本应用与各服务商无隶属或背书关系。
 
 ---
 

@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/web-casa/divemakeup/internal/config"
 )
@@ -100,6 +101,8 @@ func ConsentProviderDisplayName(id string) string {
 		return "Alibaba Cloud Qwen (Model Studio)"
 	case "gemini":
 		return "Google Gemini"
+	case "google":
+		return "Google"
 	case "openai":
 		return "OpenAI"
 	case "doubao":
@@ -110,18 +113,54 @@ func ConsentProviderDisplayName(id string) string {
 		return "Anthropic Claude"
 	case "openrouter":
 		return "OpenRouter"
+	case "openrouter-auto":
+		return "OpenRouter (Auto-Routed Upstream Providers)"
 	case "groq":
 		return "Groq"
 	case "siliconflow":
 		return "SiliconFlow"
 	case "cloudflare":
 		return "Cloudflare Workers AI"
+	case "meta-llama":
+		return "Meta Llama"
+	case "mistralai":
+		return "Mistral AI"
+	case "x-ai":
+		return "xAI"
+	case "cohere":
+		return "Cohere"
+	case "moonshotai":
+		return "Moonshot AI"
+	case "z-ai":
+		return "Z.AI"
+	case "nvidia":
+		return "NVIDIA"
 	default:
 		if host, ok := strings.CutPrefix(norm, "custom:"); ok && host != "" {
 			return "Custom AI (" + host + ")"
 		}
-		return norm
+		if norm == "" {
+			return ""
+		}
+		return "OpenRouter Upstream: " + formatProviderSlugTitle(norm)
 	}
+}
+
+func formatProviderSlugTitle(slug string) string {
+	parts := strings.FieldsFunc(slug, func(r rune) bool {
+		return r == '-' || r == '_' || r == ' ' || r == '.'
+	})
+	if len(parts) == 0 {
+		return slug
+	}
+	for i, part := range parts {
+		r := []rune(part)
+		if len(r) > 0 {
+			r[0] = unicode.ToUpper(r[0])
+			parts[i] = string(r)
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 func classifyRemoteAIURL(rawURL string, sendsScreen, sendsAudio, sendsText bool) (ThirdPartyAIProviderInfo, bool) {
@@ -162,6 +201,32 @@ func mergeThirdPartyProvider(byID map[string]ThirdPartyAIProviderInfo, info Thir
 		return
 	}
 	byID[info.ID] = info
+}
+
+func mergeOpenRouterUpstreamIfAny(byID map[string]ThirdPartyAIProviderInfo, info ThirdPartyAIProviderInfo, model string) {
+	if info.ID != "openrouter" {
+		return
+	}
+	upstream := config.OpenRouterUpstreamProviderID(model)
+	if upstream == "" || upstream == "openrouter" {
+		return
+	}
+	host := info.EndpointHost
+	if upstream == "openrouter-auto" && host == "" {
+		host = "openrouter.ai"
+	}
+	displayName := ConsentProviderDisplayName(upstream)
+	if upstream != "openrouter-auto" && !strings.HasPrefix(displayName, "OpenRouter Upstream: ") {
+		displayName += " (via OpenRouter)"
+	}
+	mergeThirdPartyProvider(byID, ThirdPartyAIProviderInfo{
+		ID:           upstream,
+		DisplayName:  displayName,
+		EndpointHost: host,
+		SendsScreen:  info.SendsScreen,
+		SendsAudio:   info.SendsAudio,
+		SendsText:    info.SendsText,
+	})
 }
 
 // RequiredThirdPartyAIProviders returns the deterministic list of all remote third-party cloud AI
@@ -222,6 +287,7 @@ func RequiredThirdPartyAIProviders(cfg config.Config) []ThirdPartyAIProviderInfo
 	case config.ProviderCustom:
 		if info, remote := classifyRemoteAIURL(cfg.Provider.CustomBaseURL, shareActive, false, true); remote {
 			mergeThirdPartyProvider(byID, info)
+			mergeOpenRouterUpstreamIfAny(byID, info, cfg.Provider.CustomModel)
 		}
 	}
 
@@ -250,10 +316,20 @@ func RequiredThirdPartyAIProviders(cfg config.Config) []ThirdPartyAIProviderInfo
 			}
 			if info, remote := classifyRemoteAIURL(raw, shareActive, false, true); remote {
 				mergeThirdPartyProvider(byID, info)
+				model := strings.TrimSpace(cfg.Decision.OpenAIModel)
+				if model == "" {
+					model = config.DefaultDecisionOpenAIModel
+				}
+				mergeOpenRouterUpstreamIfAny(byID, info, model)
 			}
 		case config.DecisionBackendStructured:
 			if info, remote := classifyRemoteAIURL(cfg.Decision.StructuredURL, shareActive, false, true); remote {
 				mergeThirdPartyProvider(byID, info)
+				model := strings.TrimSpace(cfg.Decision.StructuredModel)
+				if model == "" {
+					model = config.DefaultDecisionStructuredModel
+				}
+				mergeOpenRouterUpstreamIfAny(byID, info, model)
 			}
 		case config.DecisionBackendJev:
 			raw := strings.TrimSpace(cfg.Decision.JevURL)
@@ -262,6 +338,7 @@ func RequiredThirdPartyAIProviders(cfg config.Config) []ThirdPartyAIProviderInfo
 			}
 			if info, remote := classifyRemoteAIURL(raw, shareActive, false, true); remote {
 				mergeThirdPartyProvider(byID, info)
+				mergeOpenRouterUpstreamIfAny(byID, info, cfg.Decision.JevModel)
 			}
 		}
 	}
@@ -270,6 +347,7 @@ func RequiredThirdPartyAIProviders(cfg config.Config) []ThirdPartyAIProviderInfo
 	if cfg.Planner.Enabled {
 		if info, remote := classifyRemoteAIURL(cfg.Planner.BaseURL, shareActive && cfg.Planner.SendImage, false, true); remote {
 			mergeThirdPartyProvider(byID, info)
+			mergeOpenRouterUpstreamIfAny(byID, info, cfg.Planner.Model)
 		}
 	}
 
@@ -277,6 +355,7 @@ func RequiredThirdPartyAIProviders(cfg config.Config) []ThirdPartyAIProviderInfo
 	if cfg.Grounding.Enabled && cfg.Grounding.EffectiveMode() != config.GroundingModeAXOnly {
 		if info, remote := classifyRemoteAIURL(cfg.Grounding.BaseURL, shareActive, false, true); remote {
 			mergeThirdPartyProvider(byID, info)
+			mergeOpenRouterUpstreamIfAny(byID, info, cfg.Grounding.Model)
 		}
 	}
 

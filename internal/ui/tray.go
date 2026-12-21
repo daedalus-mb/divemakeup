@@ -18,6 +18,8 @@ type TrayState struct {
 	AISummary             string
 	NeedsPermissionAction bool
 	Busy                  bool
+	ExecTaskRunning       bool
+	ExecTaskPhaseLabel    string
 	LiveBarVisible        *bool // Optional: nil preserves legacy dual Show/Hide items; non-nil shows only the active toggle.
 	ShortcutLabel         string
 	OnOpenSetup           func()
@@ -242,7 +244,14 @@ func BuildTrayMenuWithState(st TrayState, cb TrayCallbacks) *mygo.Menu {
 	items := make([]*mygo.MenuItem, 0, 20)
 
 	// 1. Honest top status readout (never lies "Ready" when AI is unconfigured).
+	execPhase := strings.TrimSpace(st.ExecTaskPhaseLabel)
 	switch {
+	case execPhase != "":
+		items = append(items, &mygo.MenuItem{
+			ID:       "status_summary",
+			Label:    execPhase,
+			Disabled: true,
+		})
 	case !st.AIConfigured:
 		items = append(items, &mygo.MenuItem{
 			ID:    "status_summary",
@@ -278,7 +287,7 @@ func BuildTrayMenuWithState(st TrayState, cb TrayCallbacks) *mygo.Menu {
 	}
 
 	// 2. Context-promoted top action items.
-	if st.Busy {
+	if st.Busy || st.ExecTaskRunning {
 		items = append(items, &mygo.MenuItem{
 			ID:    "busy_stop",
 			Label: v.TrayStopCurrentTask,
@@ -429,25 +438,15 @@ func BuildTrayMenuWithState(st TrayState, cb TrayCallbacks) *mygo.Menu {
 	return mygo.NewMenu(items)
 }
 
-// RefreshTrayMenu rebuilds and installs the state-aware tray menu and honest tooltip on tray.
+// RefreshTrayMenu rebuilds and installs the state-aware tray menu, tooltip, and menu bar title on tray.
 func RefreshTrayMenu(tray *mygo.Tray, st TrayState, cb TrayCallbacks) *mygo.Menu {
 	menu := BuildTrayMenuWithState(st, cb)
 	if tray == nil {
 		return menu
 	}
 	tray.SetMenu(menu)
-	c := copyFor(st.Lang)
-	v := v070For(st.Lang)
-	switch {
-	case !st.AIConfigured:
-		tray.SetToolTip(v.TrayTooltipAINotSetUp)
-	case st.Busy:
-		tray.SetToolTip(v.TrayTooltipWorking)
-	case st.NeedsPermissionAction:
-		tray.SetToolTip(v.TrayTooltipPermsNeeded)
-	default:
-		tray.SetToolTip(c.TrayTooltip)
-	}
+	tray.SetToolTip(trayToolTipForState(st))
+	tray.SetTitle(trayTitleForState(st))
 	return menu
 }
 
@@ -728,9 +727,20 @@ func BuildAppMenuWithVisibility(lang Language, liveBarVisible *bool, cb TrayCall
 	})
 }
 
+func trayTitleForState(st TrayState) string {
+	lbl := strings.TrimSpace(st.ExecTaskPhaseLabel)
+	if lbl == "" {
+		return ""
+	}
+	return " " + lbl
+}
+
 func trayToolTipForState(st TrayState) string {
 	c := copyFor(st.Lang)
 	v := v070For(st.Lang)
+	if lbl := strings.TrimSpace(st.ExecTaskPhaseLabel); lbl != "" && st.ExecTaskRunning {
+		return lbl
+	}
 	switch {
 	case !st.AIConfigured:
 		return v.TrayTooltipAINotSetUp

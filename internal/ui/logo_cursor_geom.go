@@ -182,12 +182,11 @@ func BuildLogoCursorDartPath(tipX, tipY, sizeDIP float32) *ui.Path {
 	return path.Close()
 }
 
-// BuildLogoGuidanceArcPoints samples the canonical 270-degree open guidance arc centered at
-// (cx, cy), sweeping clockwise from 90° through 180°/270° to 360° (0°), leaving the bottom-right
-// 0°..90° quadrant (centered at 45°) open for the cursor dart.
-func BuildLogoGuidanceArcPoints(cx, cy, radius float32, steps int) [][2]float32 {
+// BuildLogoGuidanceArcPointsRotated samples a 270-degree open guidance arc centered at (cx, cy),
+// rotated clockwise by offsetDeg degrees from the canonical start angle (90°..360°).
+func BuildLogoGuidanceArcPointsRotated(cx, cy, radius, offsetDeg float32, steps int) [][2]float32 {
 	if !isFiniteFloat64(float64(cx)) || !isFiniteFloat64(float64(cy)) ||
-		!isFiniteFloat64(float64(radius)) || radius <= 0 {
+		!isFiniteFloat64(float64(radius)) || !isFiniteFloat64(float64(offsetDeg)) || radius <= 0 {
 		return nil
 	}
 	if steps <= 0 {
@@ -199,9 +198,10 @@ func BuildLogoGuidanceArcPoints(cx, cy, radius float32, steps int) [][2]float32 
 	fcx := float64(cx)
 	fcy := float64(cy)
 	fr := float64(radius)
+	startDeg := logoArcStartDeg + float64(offsetDeg)
 	sweep := logoArcEndDeg - logoArcStartDeg
 	for i := 0; i <= steps; i++ {
-		deg := logoArcStartDeg + sweep*(float64(i)/float64(steps))
+		deg := startDeg + sweep*(float64(i)/float64(steps))
 		rad := deg * math.Pi / 180.0
 		pts[i] = [2]float32{
 			float32(fcx + fr*math.Cos(rad)),
@@ -211,10 +211,17 @@ func BuildLogoGuidanceArcPoints(cx, cy, radius float32, steps int) [][2]float32 
 	return pts
 }
 
-// BuildLogoGuidanceArcPath returns an open, round-capped MyGo vector path for the canonical
-// 270-degree open guidance arc centered at (cx, cy).
-func BuildLogoGuidanceArcPath(cx, cy, radius float32, steps int) *ui.Path {
-	pts := BuildLogoGuidanceArcPoints(cx, cy, radius, steps)
+// BuildLogoGuidanceArcPoints samples the canonical 270-degree open guidance arc centered at
+// (cx, cy), sweeping clockwise from 90° through 180°/270° to 360° (0°), leaving the bottom-right
+// 0°..90° quadrant (centered at 45°) open for the cursor dart.
+func BuildLogoGuidanceArcPoints(cx, cy, radius float32, steps int) [][2]float32 {
+	return BuildLogoGuidanceArcPointsRotated(cx, cy, radius, 0, steps)
+}
+
+// BuildLogoGuidanceArcPathRotated returns an open, round-capped MyGo vector path for a 270-degree
+// guidance arc centered at (cx, cy) rotated by offsetDeg degrees.
+func BuildLogoGuidanceArcPathRotated(cx, cy, radius, offsetDeg float32, steps int) *ui.Path {
+	pts := BuildLogoGuidanceArcPointsRotated(cx, cy, radius, offsetDeg, steps)
 	if len(pts) < 2 {
 		return nil
 	}
@@ -223,4 +230,10 @@ func BuildLogoGuidanceArcPath(cx, cy, radius float32, steps int) *ui.Path {
 		path.LineTo(pt[0], pt[1])
 	}
 	return path
+}
+
+// BuildLogoGuidanceArcPath returns an open, round-capped MyGo vector path for the canonical
+// 270-degree open guidance arc centered at (cx, cy).
+func BuildLogoGuidanceArcPath(cx, cy, radius float32, steps int) *ui.Path {
+	return BuildLogoGuidanceArcPathRotated(cx, cy, radius, 0, steps)
 }

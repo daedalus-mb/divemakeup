@@ -235,7 +235,51 @@ func ClassifyActionFloor(act domain.Action, win domain.WindowIdentity, tier Appr
 		return v
 	}
 
-	// 2. Foreground app context floor: Terminal Enter/Paste = run; Chat/Mail Enter = send.
+	// 2. OpenURL / OpenApp deterministic validation & shell/admin/sensitive-URL hard floors.
+	if act.Kind == domain.ActionOpenApp {
+		_, highRiskShell, err := domain.ValidateOpenAppTarget(act.Text)
+		if err != nil {
+			v.HardFloor = true
+			v.NeedsHand = true
+			v.FloorCategory = "invalid_open_app"
+			v.EffectiveRisk = domain.RiskL3HighRisk
+			v.RequireApproval = true
+			v.Reason = "invalid_open_app_target"
+			return v
+		}
+		if highRiskShell {
+			v.HardFloor = true
+			v.NeedsHand = true
+			v.FloorCategory = "high_risk_app"
+			v.EffectiveRisk = domain.RiskL3HighRisk
+			v.RequireApproval = true
+			v.Reason = "high_risk_shell_or_admin_app"
+			return v
+		}
+	}
+	if act.Kind == domain.ActionOpenURL {
+		cleanURL, err := domain.ValidateOpenURLTarget(act.Text)
+		if err != nil {
+			v.HardFloor = true
+			v.NeedsHand = true
+			v.FloorCategory = "invalid_open_url"
+			v.EffectiveRisk = domain.RiskL3HighRisk
+			v.RequireApproval = true
+			v.Reason = "invalid_open_url_target"
+			return v
+		}
+		if cat, flagged := sensitiveURLTokenEscalation(cleanURL, act.Summary); flagged {
+			v.HardFloor = true
+			v.NeedsHand = true
+			v.FloorCategory = cat
+			v.EffectiveRisk = domain.RiskL3HighRisk
+			v.RequireApproval = true
+			v.Reason = "sensitive_open_url_" + cat
+			return v
+		}
+	}
+
+	// 2a. Foreground app context floor: Terminal Enter/Paste = run; Chat/Mail Enter = send.
 	if isAppSwitcherAction(act) {
 		v.HardFloor = true
 		v.NeedsHand = true
@@ -319,20 +363,39 @@ func ClassifyActionFloor(act domain.Action, win domain.WindowIdentity, tier Appr
 		return v
 	}
 
-	// 5. Session Web-Taint escalates ALL interactive desktop actions (clicks, drags, focus, scroll,
-	// text, hotkeys, presses, irreversible) to mandatory approval so relaxed_safe cannot be abused (Pi P1-4).
-	if webTainted && (act.Kind == domain.ActionClick || act.Kind == domain.ActionDoubleClick ||
-		act.Kind == domain.ActionRightClick || act.Kind == domain.ActionDrag ||
-		act.Kind == domain.ActionFocusWindow || act.Kind == domain.ActionScroll ||
-		act.Kind == domain.ActionText || act.Kind == domain.ActionHotkey ||
-		act.Kind == domain.ActionPress || act.Irreversible) {
-		v.HardFloor = true
-		v.NeedsHand = true
-		v.FloorCategory = "web_tainted_escalation"
-		v.EffectiveRisk = domain.RiskL3HighRisk
-		v.RequireApproval = true
-		v.Reason = "web_tainted_session_escalation"
-		return v
+	// 5. Session Web-Taint cross-boundary escalation:
+	// - Across ALL tiers (including RelaxedSafe), irreversible actions, L3+ actions, launching
+	//   external desktop apps (ActionOpenApp), and switching window focus (ActionFocusWindow)
+	//   from a web-tainted session stay hard-floor L3 approvals.
+	// - In Standard/Strict tiers, all interactive desktop actions escalate under web taint.
+	// - In RelaxedSafe, ordinary interactive actions (after passing rules #1-#4 above) flow smoothly
+	//   strictly inside recognized web browsers; non-browser targets (when AppID is populated) escalate.
+	if webTainted {
+		isCrossBoundaryAction := act.Kind == domain.ActionOpenApp || act.Kind == domain.ActionFocusWindow
+		if act.Irreversible || v.EffectiveRisk >= domain.RiskL3HighRisk || isCrossBoundaryAction {
+			v.HardFloor = true
+			v.NeedsHand = true
+			v.FloorCategory = "web_tainted_escalation"
+			v.EffectiveRisk = domain.RiskL3HighRisk
+			v.RequireApproval = true
+			v.Reason = "web_tainted_session_escalation"
+			return v
+		}
+		isInteractiveAction := act.Kind == domain.ActionClick || act.Kind == domain.ActionDoubleClick ||
+			act.Kind == domain.ActionRightClick || act.Kind == domain.ActionDrag ||
+			act.Kind == domain.ActionFocusWindow || act.Kind == domain.ActionScroll ||
+			act.Kind == domain.ActionText || act.Kind == domain.ActionHotkey ||
+			act.Kind == domain.ActionPress
+		nonBrowserTarget := strings.TrimSpace(win.AppID) != "" && !isBrowserWindowIdentity(win)
+		if isInteractiveAction && (tier != ApprovalTierRelaxedSafe || nonBrowserTarget) {
+			v.HardFloor = true
+			v.NeedsHand = true
+			v.FloorCategory = "web_tainted_escalation"
+			v.EffectiveRisk = domain.RiskL3HighRisk
+			v.RequireApproval = true
+			v.Reason = "web_tainted_session_escalation"
+			return v
+		}
 	}
 
 	// 6. Irreversible or explicit L3 action is always hard floor.
@@ -379,6 +442,32 @@ type WebTaintTracker struct {
 	mu      sync.RWMutex
 	tainted bool
 	source  string
+}
+
+var (
+	recognizedBrowserSubstrings = []string{
+		"safari", "chrome", "chromium", "firefox", "mozilla", "edgemac", "msedge",
+		"vivaldi", "duckduckgo", "webkit", "ladybird", "epiphany",
+	}
+	recognizedBrowserWordTokens = []string{
+		"edge", "arc", "brave", "opera", "orion", "zen",
+	}
+)
+
+func isBrowserWindowIdentity(target domain.WindowIdentity) bool {
+	if target.Integrity == domain.IntegrityLow {
+		return true
+	}
+	appLower := strings.ToLower(strings.TrimSpace(target.AppID))
+	if appLower == "" {
+		return false
+	}
+	for _, tok := range recognizedBrowserSubstrings {
+		if strings.Contains(appLower, tok) {
+			return true
+		}
+	}
+	return containsAnyToken(appLower, recognizedBrowserWordTokens)
 }
 
 var untrustedWebApps = []string{
@@ -576,9 +665,37 @@ func isASCIIAlnum(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 
+var sensitiveURLTokensByCategory = []struct {
+	category string
+	tokens   []string
+}{
+	{
+		category: "payment",
+		tokens:   []string{"checkout", "billing", "payment", "invoice", "refund", "wallet", "bank", "subscribe", "unsubscribe"},
+	},
+	{
+		category: "credential",
+		tokens:   []string{"oauth/authorize", "oauth2/auth", "oauth2/authorize", "login", "signin", "sign-in", "password", "passwd", "credential", "apikey", "api_key", "api-key", "client_secret", "token", "settings/security"},
+	},
+	{
+		category: "admin",
+		tokens:   []string{"admin", "account/delete", "settings/danger"},
+	},
+}
+
+func sensitiveURLTokenEscalation(cleanURL, summary string) (string, bool) {
+	hay := strings.ToLower(strings.TrimSpace(cleanURL + " " + summary))
+	for _, entry := range sensitiveURLTokensByCategory {
+		if containsAnyToken(hay, entry.tokens) {
+			return entry.category, true
+		}
+	}
+	return "", false
+}
+
 func isCurrencyInteractiveAction(kind domain.ActionKind) bool {
 	switch kind {
-	case domain.ActionClick, domain.ActionDoubleClick, domain.ActionPress, domain.ActionHotkey, domain.ActionText:
+	case domain.ActionClick, domain.ActionDoubleClick, domain.ActionPress, domain.ActionHotkey, domain.ActionText, domain.ActionOpenURL:
 		return true
 	default:
 		return false

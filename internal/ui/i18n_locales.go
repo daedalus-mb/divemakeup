@@ -202,7 +202,7 @@ func copyZHTW() Copy {
 		AboutVisitWebsiteBtn: "造訪 dive.makeup",
 		AboutRepoLabel:       "開源倉庫",
 		AboutOpenGitHubBtn:   "開啟 GitHub",
-		AboutCleanRoomNote:   "100% 潔淨室開源 Apache-2.0 · 預設只讀零鍵鼠寫入 · 金鑰僅存於系統鑰匙圈。",
+		AboutCleanRoomNote:   "100% 潔淨室 MITNC-1.0 · 預設只讀零鍵鼠寫入 · 金鑰僅存於系統鑰匙圈。",
 		MenuEdit:             "編輯",
 		MenuWindow:           "視窗",
 
@@ -496,7 +496,7 @@ func copyJA() Copy {
 		AboutVisitWebsiteBtn: "dive.makeup を開く",
 		AboutRepoLabel:       "ソースコード",
 		AboutOpenGitHubBtn:   "GitHub を開く",
-		AboutCleanRoomNote:   "100% クリーンルーム Apache-2.0 · デフォルト読み取り専用 · キーは OS キーチェーンのみ保存。",
+		AboutCleanRoomNote:   "100% クリーンルーム MITNC-1.0 · デフォルト読み取り専用 · キーは OS キーチェーンのみ保存。",
 		MenuEdit:             "編集",
 		MenuWindow:           "ウィンドウ",
 
@@ -790,7 +790,7 @@ func copyDE() Copy {
 		AboutVisitWebsiteBtn: "dive.makeup öffnen",
 		AboutRepoLabel:       "Quellcode",
 		AboutOpenGitHubBtn:   "GitHub öffnen",
-		AboutCleanRoomNote:   "100% Clean-Room Apache-2.0 · Standardmäßig schreibgeschützt · Schlüssel nur im Schlüsselbund.",
+		AboutCleanRoomNote:   "100% Clean-Room MITNC-1.0 · Standardmäßig schreibgeschützt · Schlüssel nur im Schlüsselbund.",
 		MenuEdit:             "Bearbeiten",
 		MenuWindow:           "Fenster",
 
@@ -1084,7 +1084,7 @@ func copyKO() Copy {
 		AboutVisitWebsiteBtn: "dive.makeup 방문",
 		AboutRepoLabel:       "소스 코드",
 		AboutOpenGitHubBtn:   "GitHub 열기",
-		AboutCleanRoomNote:   "100% 클린룸 Apache-2.0 · 기본 읽기 전용 · 키는 OS 키체인에만 저장.",
+		AboutCleanRoomNote:   "100% 클린룸 MITNC-1.0 · 기본 읽기 전용 · 키는 OS 키체인에만 저장.",
 		MenuEdit:             "편집",
 		MenuWindow:           "윈도우",
 
@@ -1378,7 +1378,7 @@ func copyES() Copy {
 		AboutVisitWebsiteBtn: "Visitar dive.makeup",
 		AboutRepoLabel:       "Código Fuente",
 		AboutOpenGitHubBtn:   "Abrir GitHub",
-		AboutCleanRoomNote:   "100% Clean-Room Apache-2.0 · Solo lectura por defecto · Claves solo en el llavero del SO.",
+		AboutCleanRoomNote:   "100% Clean-Room MITNC-1.0 · Solo lectura por defecto · Claves solo en el llavero del SO.",
 		MenuEdit:             "Edición",
 		MenuWindow:           "Ventana",
 
@@ -1672,7 +1672,7 @@ func copyFR() Copy {
 		AboutVisitWebsiteBtn: "Visiter dive.makeup",
 		AboutRepoLabel:       "Code source",
 		AboutOpenGitHubBtn:   "Ouvrir GitHub",
-		AboutCleanRoomNote:   "100% Clean-Room Apache-2.0 · Lecture seule par défaut · Clés stockées dans le trousseau OS.",
+		AboutCleanRoomNote:   "100% Clean-Room MITNC-1.0 · Lecture seule par défaut · Clés stockées dans le trousseau OS.",
 		MenuEdit:             "Édition",
 		MenuWindow:           "Fenêtre",
 

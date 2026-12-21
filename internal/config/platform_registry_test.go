@@ -851,3 +851,70 @@ func TestV070SessionPolicyFreezesAllowLANPlaintextHTTP(t *testing.T) {
 		t.Fatalf("expected reauthorization with privacy_rules diff, got reauth=%v diffs=%v", reauth, diffs)
 	}
 }
+
+func TestV078SingleKeyPlannerSendImageAndOpenRouterUpstream(t *testing.T) {
+	base := DefaultConfig()
+	base.Planner.SendImage = false
+
+	// All 6 multimodal planner platforms enable Planner.SendImage=true out of the box.
+	for _, pid := range []PlatformID{
+		PlatformBailian,
+		PlatformGemini,
+		PlatformOpenAI,
+		PlatformSiliconFlow,
+		PlatformOpenRouter,
+		PlatformBigModel,
+	} {
+		cfg, _, err := BuildPlatformConfigPatch(base, pid, "", "", "")
+		if err != nil {
+			t.Fatalf("BuildPlatformConfigPatch(%q): %v", pid, err)
+		}
+		if !cfg.Planner.Enabled || !cfg.Planner.SendImage {
+			t.Fatalf("platform %q expected Planner.Enabled=true and Planner.SendImage=true, got %+v", pid, cfg.Planner)
+		}
+	}
+
+	// Switching from a multimodal platform to DeepSeek MUST reset Planner.SendImage back to false.
+	gemCfg, _, err := BuildPlatformConfigPatch(base, PlatformGemini, "", "", "")
+	if err != nil || !gemCfg.Planner.SendImage {
+		t.Fatalf("expected Gemini SendImage=true, err=%v", err)
+	}
+	dsCfg, _, err := BuildPlatformConfigPatch(gemCfg, PlatformDeepSeek, "", "", "")
+	if err != nil || dsCfg.Planner.SendImage {
+		t.Fatalf("expected DeepSeek SendImage=false after switching from Gemini, got %v err=%v", dsCfg.Planner.SendImage, err)
+	}
+
+	// OpenRouter model catalog includes Gemini 2.5 Flash and GPT-4o while preserving existing models.
+	orSpec, ok := LookupPlatform(PlatformOpenRouter)
+	if !ok {
+		t.Fatal("missing PlatformOpenRouter")
+	}
+	for _, want := range []string{"openrouter/free", "google/gemini-3.5-flash", "google/gemini-2.5-flash", "openai/gpt-4o"} {
+		if !slices.Contains(orSpec.VisionModels, want) {
+			t.Fatalf("PlatformOpenRouter.VisionModels missing %q: %v", want, orSpec.VisionModels)
+		}
+	}
+
+	// OpenRouterUpstreamProviderID extracts upstream provider consent IDs fail-closed.
+	cases := map[string]string{
+		"google/gemini-2.5-flash":   "google",
+		"  OpenAI/gpt-4o  ":         "openai",
+		"anthropic/claude-sonnet-4": "anthropic",
+		"qwen/qwen3-vl-8b-instruct": "qwen",
+		"deepseek/deepseek-v3":      "deepseek",
+		"mistralai/pixtral-large":   "mistralai",
+		"meta-llama/llama-4":        "meta-llama",
+		"x-ai/grok-4":               "x-ai",
+		"openrouter/free":           "openrouter-auto",
+		"openrouter/auto":           "openrouter-auto",
+		"no-slash-model":            "openrouter-auto",
+		"/leading-slash":            "openrouter-auto",
+		"bad slug/model":            "openrouter-auto",
+		"":                          "openrouter-auto",
+	}
+	for in, want := range cases {
+		if got := OpenRouterUpstreamProviderID(in); got != want {
+			t.Errorf("OpenRouterUpstreamProviderID(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -528,13 +528,13 @@ func buildRuntimeVLMGrounderWithPolicy(cfg config.GroundingConfig, localCfg conf
 }
 
 // shouldSendPlannerImages enforces strict origin binding and capability-scoped consent for
-// Classic Planner screenshot uploads (v0.7.6):
+// Classic Planner screenshot uploads (v0.7.8):
 //   - Never upload in ax_only mode.
-//   - For primary vendor_fallback and config.provider.custom, automatically allow screenshots
-//     without requiring a separate Planner.SendImage toggle when targeting loopback local inference
-//     OR when the user has granted the capability-scoped "<provider>:screen" consent token
-//     (never legacy unscoped text-only provider IDs).
-//   - For explicit L3 config.planner or CLI overrides, still require Planner.SendImage=true and
+//   - Loopback endpoints always allow screenshots (when groundingMode != "ax_only").
+//   - Remote vendor_fallback, config.provider.custom, config.planner, and same-origin CLI overrides
+//     require explicit capability-scoped "<provider>:screen" consent (and for OpenRouter models
+//     with a recognized upstream vendor slug, "<upstream>:screen" consent as well).
+//   - Explicit L3 config.planner or CLI overrides additionally require Planner.SendImage=true and
 //     same-origin host matching for CLI overrides.
 func shouldSendPlannerImages(persistedCfg config.Config, resolved resolvedClassicPlanner, groundingMode string) bool {
 	if groundingMode == string(config.GroundingModeAXOnly) {
@@ -551,22 +551,37 @@ func shouldSendPlannerImages(persistedCfg config.Config, resolved resolvedClassi
 		return persistedCfg.Privacy.HasConsentedAIProvider(base + ":screen")
 	}
 	if resolved.Source == "config.provider.custom" {
-		if config.IsLoopbackEndpoint(resolved.Endpoint) {
-			return true
-		}
-		base := config.NormalizeAIProviderConsentID(config.ClassifyRemoteAIProviderID(resolved.Endpoint))
-		if base == "" {
-			return false
-		}
-		return persistedCfg.Privacy.HasConsentedAIProvider(base + ":screen")
+		return hasPlannerScreenConsent(persistedCfg, resolved)
 	}
 	if !persistedCfg.Planner.SendImage {
 		return false
 	}
 	if resolved.Source == "config.planner" {
+		return hasPlannerScreenConsent(persistedCfg, resolved)
+	}
+	return persistedCfg.Planner.Enabled &&
+		sameOriginHost(resolved.Endpoint, persistedCfg.Planner.BaseURL) &&
+		hasPlannerScreenConsent(persistedCfg, resolved)
+}
+
+func hasPlannerScreenConsent(persistedCfg config.Config, resolved resolvedClassicPlanner) bool {
+	if config.IsLoopbackEndpoint(resolved.Endpoint) {
 		return true
 	}
-	return persistedCfg.Planner.Enabled && sameOriginHost(resolved.Endpoint, persistedCfg.Planner.BaseURL)
+	base := config.NormalizeAIProviderConsentID(config.ClassifyRemoteAIProviderID(resolved.Endpoint))
+	if base == "" {
+		return false
+	}
+	if !persistedCfg.Privacy.HasConsentedAIProvider(base + ":screen") {
+		return false
+	}
+	if base == "openrouter" {
+		upstream := config.OpenRouterUpstreamProviderID(resolved.Model)
+		if upstream == "" || !persistedCfg.Privacy.HasConsentedAIProvider(upstream+":screen") {
+			return false
+		}
+	}
+	return true
 }
 
 func sameOriginHost(a, b string) bool {

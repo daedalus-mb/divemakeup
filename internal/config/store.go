@@ -218,6 +218,7 @@ func ParseStrictJSON(raw []byte) (Config, error) {
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
+	cfg.UI.MouseTakeoverMode = cfg.UI.EffectiveMouseTakeoverMode()
 	return cfg.Clone(), nil
 }
 

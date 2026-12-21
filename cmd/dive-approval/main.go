@@ -924,6 +924,11 @@ func computeSafeApprovalCorner(winW, winH int, displays []mygo.Display, targetX,
 		rightX = max(wa.X, wa.X+wa.Width-winW)
 	}
 	topY := wa.Y + approvalCornerMargin
+	// On compact laptop screens (<1440px wide), top-left (X=24..484) overlaps the top-centered
+	// 436px unified bar (X≈422..858, Y≈25..110). Offset topY cleanly below the bar when vertical space allows.
+	if wa.Width < 1440 && wa.Height >= winH+112+approvalCornerMargin {
+		topY = wa.Y + 112
+	}
 	bottomY := wa.Y + wa.Height - winH - approvalCornerMargin
 	if wa.Height < winH+2*approvalCornerMargin {
 		topY = wa.Y
@@ -981,6 +986,7 @@ func ApprovalWindowOptions(m *ApprovalModel) mygo.WindowOptions {
 		Position:               &pos,
 		UseContentSize:         true,
 		AlwaysOnTop:            true,
+		Panel:                  true,
 		DisableResize:          true,
 		ConsumeActivationClick: true,
 		Content:                ui.View(func() { RenderApproval(m) }),
@@ -1496,7 +1502,7 @@ func runPersistentApprovalUI(client *ipc.Client, logger *slog.Logger) {
 		opts.Hidden = true
 		lastSetPos := pos
 		w := mygo.NewWindow(opts)
-		w.SetContentProtection(true)
+		w.SetContentProtection(approvalContentProtection)
 		if len(approvalAppIconPNG) > 0 {
 			_ = w.SetIcon(approvalAppIconPNG)
 		}
@@ -1727,7 +1733,7 @@ func runSingleApprovalUI(model *ApprovalModel, logger *slog.Logger) {
 		pos := safeApprovalWindowPosition(model.Prompt.TargetX, model.Prompt.TargetY, model.Prompt.HasTarget)
 		opts.Position = &pos
 		w := mygo.NewWindow(opts)
-		w.SetContentProtection(true)
+		w.SetContentProtection(approvalContentProtection)
 		if len(approvalAppIconPNG) > 0 {
 			_ = w.SetIcon(approvalAppIconPNG)
 		}

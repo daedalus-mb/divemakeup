@@ -4,7 +4,7 @@ Dive Makeup — Privacy & Data Disclosure Summary
 Website:        https://dive.makeup
 Privacy Policy: https://dive.makeup/privacy
 Support:        https://dive.makeup/support
-Source Code:    https://github.com/web-casa/divemakeup (Apache-2.0)
+Source Code:    https://github.com/web-casa/divemakeup (MITNC-1.0)
 
 1. Zero Developer Telemetry & No Dive Makeup Cloud Account
    Dive Makeup runs locally on your device. It requires no Dive Makeup account

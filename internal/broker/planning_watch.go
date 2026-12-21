@@ -19,7 +19,7 @@ const (
 	// MaxPreDispatchSettleDelay caps slow-machine focus repaint settle wait before final sampling (Codex P0-2).
 	MaxPreDispatchSettleDelay = 150 * time.Millisecond
 	// MaxPreDispatchSampleTimeout bounds post-settle frame capture so a stuck sampler cannot hang takeover cleanup (Pi Shard 1 P2-2).
-	MaxPreDispatchSampleTimeout = 2 * time.Second
+	MaxPreDispatchSampleTimeout = 5 * time.Second
 )
 
 // cloneRGBA returns an owned deep copy of src so reused frame buffers can never alias before/after patches (Pi Shard 1 P2-1).

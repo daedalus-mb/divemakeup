@@ -4,11 +4,11 @@ description: >-
   Guides the user step-by-step in Blender to add a Bevel modifier to the selected mesh,
   tune bevel segments for smooth specular edges, and trigger a preview camera render. Use
   when the user asks how to bevel edges with a modifier and render in Blender.
-license: Apache-2.0
+license: LicenseRef-MITNC-1.0
 compatibility: Blender 3.6 / 4.x on macOS, Windows, or Linux (uses 2x zoom crop for dense icon sidebars)
 metadata:
   author: divemakeup-official
-  version: "1.0.1"
+  version: "1.0.2"
   category: 3d
   tags: "blender,bevel,modifier,render,3d,mesh,edges"
 dive_desktop:

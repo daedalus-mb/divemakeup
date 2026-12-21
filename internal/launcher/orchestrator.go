@@ -30,7 +30,7 @@ import (
 )
 
 // Version is stamped at release build time via -ldflags "-X github.com/web-casa/divemakeup/internal/launcher.Version=...".
-var Version = "0.7.6"
+var Version = "0.7.8"
 
 const (
 	defaultControlHeartbeat = 5 * time.Second
@@ -191,6 +191,7 @@ func DiscoverSiblingBinaries(binDir string) (SiblingBinaries, error) {
 type Config struct {
 	BinDir                 string
 	LauncherBinary         string
+	ConfigPath             string
 	RuntimeDir             string
 	StateDir               string
 	SessionID              string
@@ -308,6 +309,7 @@ type Orchestrator struct {
 	autoStartCancel context.CancelFunc
 	autoStartWG     sync.WaitGroup
 	transitionGen   uint64
+	configPath      string
 	activeSession   string
 	uiProc          *managedProc
 	uiPID           int
@@ -486,6 +488,7 @@ func New(cfg Config) (*Orchestrator, error) {
 
 	o := &Orchestrator{
 		cfg:           cfg,
+		configPath:    strings.TrimSpace(cfg.ConfigPath),
 		bins:          bins,
 		launcherBin:   launcherBin,
 		runtimeDir:    rtDir,
@@ -576,9 +579,51 @@ func (o *Orchestrator) ProvisionControlUITicket(pid int, uiBinary string) (strin
 	return tPath, nil
 }
 
+func extractConfigPathFromArgs(args []string) string {
+	for i := 0; i < len(args); i++ {
+		a := strings.TrimSpace(args[i])
+		if a == "-config" || a == "--config" {
+			if i+1 < len(args) {
+				return strings.TrimSpace(args[i+1])
+			}
+			return ""
+		}
+		if strings.HasPrefix(a, "-config=") {
+			return strings.TrimSpace(strings.TrimPrefix(a, "-config="))
+		}
+		if strings.HasPrefix(a, "--config=") {
+			return strings.TrimSpace(strings.TrimPrefix(a, "--config="))
+		}
+	}
+	return ""
+}
+
+func formatExcludePIDsArg(pids ...int) string {
+	out := make([]string, 0, len(pids))
+	seen := make(map[int]struct{}, len(pids))
+	for _, pid := range pids {
+		if pid <= 0 {
+			continue
+		}
+		if _, exists := seen[pid]; exists {
+			continue
+		}
+		seen[pid] = struct{}{}
+		out = append(out, strconv.Itoa(pid))
+	}
+	return strings.Join(out, ",")
+}
+
 // StartTutorUI spawns ONLY the read-only cmd/dive desktop binary and delivers its one-shot
 // RoleUI control ticket via an atomic non-secret pointer file (zero secrets in argv/env).
 func (o *Orchestrator) StartTutorUI(uiArgs []string) (*managedProc, error) {
+	if cfgFromArgs := extractConfigPathFromArgs(uiArgs); cfgFromArgs != "" {
+		o.mu.Lock()
+		if o.configPath == "" {
+			o.configPath = cfgFromArgs
+		}
+		o.mu.Unlock()
+	}
 	// Re-verify sibling binaries right before spawn (Codex P1-06).
 	bins, err := DiscoverSiblingBinaries(o.bins.Dir)
 	if err != nil {
@@ -862,7 +907,10 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context, tier string) (
 	defer clear(bootSecret)
 
 	launcherPrincipalID := fmt.Sprintf("launcher-%d-%s", os.Getpid(), sessSuffix[:8])
-	brokerCmd := exec.Command(bins.Broker,
+	o.mu.Lock()
+	brokerCustomCfg := strings.TrimSpace(o.configPath)
+	o.mu.Unlock()
+	brokerArgs := []string{
 		"-smoke=false",
 		"-serve",
 		"-socket", o.brokerSocket,
@@ -871,7 +919,11 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context, tier string) (
 		"-ledger-snapshot", ledgerPath,
 		"-approval-tier", normTier,
 		"-launcher-stdin-bootstrap",
-	)
+	}
+	if brokerCustomCfg != "" {
+		brokerArgs = append(brokerArgs, "-config", brokerCustomCfg)
+	}
+	brokerCmd := exec.Command(bins.Broker, brokerArgs...)
 	brokerCmd.Env = replaceOrAppendEnv(os.Environ(), config.LocalLLMTokenFileEnv, o.localLLM.TokenFilePath())
 	configureBackgroundCmd(brokerCmd)
 	brokerStderr := newBoundedStderrCapture(4096)
@@ -918,13 +970,20 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context, tier string) (
 		_ = os.RemoveAll(filepath.Join(o.runtimeDir, "t"))
 		_ = os.Remove(o.brokerSocket)
 		errCode := classifyBrokerExitCause(brokerStderr.String())
+		if errCode != "" && cause != nil && !strings.Contains(strings.ToLower(cause.Error()), errCode) {
+			cause = fmt.Errorf("%w (%s)", cause, errCode)
+		}
 		o.setModeIfGen(myGen, "tutor", "", errCode)
 		return ExecutionStatus{Mode: "tutor"}, cause
 	}
 
+	o.mu.Lock()
+	bootUIPID := o.uiPID
+	o.mu.Unlock()
 	bootPayload := ipc.LauncherBootstrap{
 		PrincipalID:    launcherPrincipalID,
 		LauncherPID:    os.Getpid(),
+		UIPID:          bootUIPID,
 		LauncherBinary: o.launcherBin,
 		SecretHex:      hex.EncodeToString(bootSecret),
 		IssuedAtUnixMs: time.Now().UTC().UnixMilli(),
@@ -1024,7 +1083,7 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context, tier string) (
 	// 5. Wait until broker confirms RoleApproval, RoleSupervisor, !Draining, and MonitorHealthy (Codex P1-09).
 	readyCtx, readyCancel := context.WithTimeout(ctx, execReadyTimeout)
 	defer readyCancel()
-	status, err := o.waitForExecutionReady(readyCtx, brokerClient, brokerMP, appMP, supMP)
+	status, err := o.waitForExecutionReady(readyCtx, brokerClient, brokerMP, appMP, supMP, brokerStderr)
 	if err != nil {
 		return rollbackLocal(err)
 	}
@@ -1058,10 +1117,13 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context, tier string) (
 		if pending == appliedTier {
 			continue
 		}
+		o.mu.Lock()
+		reqUIPID := o.uiPID
+		o.mu.Unlock()
 		o.tierMu.Lock()
 		callCtx, callCancel := context.WithTimeout(ctx, 5*time.Second)
 		var resp ipc.SetApprovalTierResponse
-		callErr := brokerClient.Call(callCtx, ipc.MsgSetApprovalTier, ipc.SetApprovalTierRequest{Tier: pending}, &resp)
+		callErr := brokerClient.Call(callCtx, ipc.MsgSetApprovalTier, ipc.SetApprovalTierRequest{Tier: pending, UIPID: reqUIPID}, &resp)
 		callCancel()
 		o.tierMu.Unlock()
 		if callErr != nil {
@@ -1133,9 +1195,12 @@ func (o *Orchestrator) reconcileBrokerTier(bc *ipc.Client) {
 }
 
 func (o *Orchestrator) setLiveBrokerTier(ctx context.Context, bc *ipc.Client, tier string) (string, error) {
+	o.mu.Lock()
+	reqUIPID := o.uiPID
+	o.mu.Unlock()
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	var resp ipc.SetApprovalTierResponse
-	callErr := bc.Call(callCtx, ipc.MsgSetApprovalTier, ipc.SetApprovalTierRequest{Tier: tier}, &resp)
+	callErr := bc.Call(callCtx, ipc.MsgSetApprovalTier, ipc.SetApprovalTierRequest{Tier: tier, UIPID: reqUIPID}, &resp)
 	cancel()
 	if callErr != nil {
 		o.reconcileBrokerTier(bc)
@@ -1208,7 +1273,7 @@ func (o *Orchestrator) dialBrokerWithRetry(ctx context.Context, brokerMP *manage
 	}
 }
 
-func (o *Orchestrator) waitForExecutionReady(ctx context.Context, bc *ipc.Client, brokerMP, appMP, supMP *managedProc) (ipc.BrokerStatusResponse, error) {
+func (o *Orchestrator) waitForExecutionReady(ctx context.Context, bc *ipc.Client, brokerMP, appMP, supMP *managedProc, brokerStderr *boundedStderrCapture) (ipc.BrokerStatusResponse, error) {
 	for {
 		callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		var st ipc.BrokerStatusResponse
@@ -1219,6 +1284,11 @@ func (o *Orchestrator) waitForExecutionReady(ctx context.Context, bc *ipc.Client
 		}
 		select {
 		case exitErr := <-brokerMP.done:
+			if brokerStderr != nil {
+				if cause := classifyBrokerExitCause(brokerStderr.String()); cause != "" {
+					return ipc.BrokerStatusResponse{}, fmt.Errorf("launcher: dive-broker exited before ready (%s): %v", cause, exitErr)
+				}
+			}
 			return ipc.BrokerStatusResponse{}, fmt.Errorf("launcher: dive-broker exited before ready: %v", exitErr)
 		case exitErr := <-appMP.done:
 			return ipc.BrokerStatusResponse{}, fmt.Errorf("launcher: dive-approval exited before ready: %v", exitErr)
@@ -2087,24 +2157,24 @@ func (o *Orchestrator) runExecTaskAsync(
 		return
 	}
 
+	o.mu.Lock()
+	customConfigPath := strings.TrimSpace(o.configPath)
+	o.mu.Unlock()
+
 	args := []string{
 		"-stdin-bootstrap",
 		"-classic-task-id", taskID,
 		"-classic-share-mode", shareMode,
 		"-classic-max-steps", strconv.Itoa(maxSteps),
 	}
+	if customConfigPath != "" {
+		args = append(args, "-config", customConfigPath)
+	}
 	if len(displayIDs) > 0 {
 		args = append(args, "-classic-display-ids", strings.Join(displayIDs, ","))
 	}
-	var exclPIDs []string
-	if uiPID > 0 {
-		exclPIDs = append(exclPIDs, strconv.Itoa(uiPID))
-	}
-	if appPID > 0 && appPID != uiPID {
-		exclPIDs = append(exclPIDs, strconv.Itoa(appPID))
-	}
-	if len(exclPIDs) > 0 {
-		args = append(args, "-classic-exclude-pids", strings.Join(exclPIDs, ","))
+	if exclCSV := formatExcludePIDsArg(os.Getpid(), uiPID, appPID); exclCSV != "" {
+		args = append(args, "-classic-exclude-pids", exclCSV)
 	}
 
 	cmd := exec.Command(bins.Runtime, args...)

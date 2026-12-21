@@ -53,7 +53,7 @@
 10. **Zero Secret Leakage**: Neither audit logs nor test failure diagnostics may ever print session secrets, API keys, passwords, raw screenshots/audio, or approval nonces.
 
 ## 4. Clean-Room & License Hygiene
-- Project license: **Apache-2.0**.
+- Project license: **MITNC-1.0** (`LicenseRef-MITNC-1.0`, Source-Available).
 - Never copy code or assets from AGPL-3.0, GPL-3.0, unlicensed, or proprietary software.
 - Use monotonic `time.Now()` for in-process durations/cooldowns; convert to `.UTC()` only at serialization/logging boundaries.
 

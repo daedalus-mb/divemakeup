@@ -22,6 +22,7 @@ type fakeBackend struct {
 	captureCalls int
 	capturedIDs  []string
 	onCapture    func()
+	captureErr   error
 	exclusion    privacy.ExclusionState
 	closed       bool
 }
@@ -52,7 +53,15 @@ func (f *fakeBackend) ActiveDisplayID(_ context.Context, displays []domain.Displ
 func (f *fakeBackend) CaptureDisplays(_ context.Context, displays []domain.DisplayInfo, _ []int, _ []uint64, _ SensitiveClassifier) ([]privacy.RawDisplayFrame, error) {
 	f.mu.Lock()
 	hook := f.onCapture
+	capErr := f.captureErr
 	f.captureCalls++
+	if capErr != nil {
+		f.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+		return nil, capErr
+	}
 	f.capturedIDs = f.capturedIDs[:0]
 	excl := f.exclusion
 	if excl == privacy.ExclusionUnknown {
@@ -372,6 +381,62 @@ func TestDesktopActiveWindowFallbackFailClosed(t *testing.T) {
 		SessionID: "s1", Epoch: 1, ShareMode: domain.ShareFollowActive,
 	}); !errors.Is(err, privacy.ErrCaptureBlockedSensitive) {
 		t.Fatalf("expected ErrCaptureBlockedSensitive on secure desktop, got %v", err)
+	}
+}
+
+func TestObserverTransientCaptureErrorReturnsExclusionUnknown(t *testing.T) {
+	disp := domain.DisplayInfo{
+		ID:             "disp-main",
+		Name:           "Main",
+		LogicalBounds:  domain.Rect{X: 0, Y: 0, Width: 1280, Height: 720},
+		PhysicalBounds: domain.Rect{X: 0, Y: 0, Width: 1280, Height: 720},
+		ScaleFactor:    1.0,
+		IsPrimary:      true,
+	}
+	fb := &fakeBackend{
+		displays: []domain.DisplayInfo{disp},
+		activeWin: domain.WindowIdentity{
+			WindowID:             "win-1",
+			PID:                  100,
+			ProcessStartUnixNano: 1000,
+			AppID:                "com.example.app",
+			Title:                "Workspace",
+			Bounds:               domain.Rect{X: 100, Y: 100, Width: 600, Height: 400},
+			Integrity:            domain.IntegrityMedium,
+		},
+		frames: map[string]*image.RGBA{
+			"disp-main": solidRGBA(320, 180, color.RGBA{R: 20, G: 30, B: 40, A: 255}),
+		},
+		exclusion: privacy.ExclusionConfigured,
+	}
+	obs := newWithBackend(fb, Options{Privacy: privacy.Policy{JPEGQuality: 75}})
+	defer obs.Close()
+
+	req := ports.CaptureRequest{SessionID: "s1", Epoch: 1, ShareMode: domain.ShareFollowActive}
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		want privacy.ExclusionState
+	}{
+		{"timeout", ErrCaptureTimeout, privacy.ExclusionUnknown},
+		{"canceled", context.Canceled, privacy.ExclusionUnknown},
+		{"exclusion_failed", privacy.ErrExclusionFailed, privacy.ExclusionFailed},
+		{"self_polluted", privacy.ErrSelfPollutedCapture, privacy.ExclusionFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fb.mu.Lock()
+			fb.captureErr = tc.err
+			fb.mu.Unlock()
+
+			out, err := obs.CaptureDetailed(context.Background(), req)
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("expected err %v, got %v", tc.err, err)
+			}
+			if out.Exclusion != tc.want {
+				t.Fatalf("expected Exclusion=%s, got %s", tc.want, out.Exclusion)
+			}
+		})
 	}
 }
 

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"math"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -27,6 +29,10 @@ const (
 	defaultUnchangedScreenLimit   = 2
 	maxAllowedUnchangedLimit      = 5
 	unchangedBucketDeltaThreshold = 8
+	defaultInterStepSettleDelay   = 80 * time.Millisecond
+	defaultPostScrollSettleDelay  = 170 * time.Millisecond
+	maxPlannerAXElements          = 40
+	sameActionAdvisoryText        = "Exact previous action produced zero screen change; DO NOT repeat the same click/scroll/key — try open_url/open_app, a different control, or ask clarify_question"
 )
 
 var (
@@ -150,6 +156,8 @@ type Config struct {
 	AXSnapshotFn           func(ctx context.Context, pid int) (elements []grounding.Element, truncated bool) // Preferred over AXElementsFn so Truncated propagates fail-closed (Pi Shard 2 P1-1).
 	MaxImagesPerTask       int                                                                               // Optional per-task ceiling on screenshots passed to Planner (0 = unrestricted/planner-controlled).
 	MaxImageBytesPerTask   int64                                                                             // Optional per-task byte ceiling on screenshots passed to Planner (0 = unrestricted/planner-controlled).
+	InterStepSettleDelay   time.Duration                                                                     // Default 80ms between micro-batch sub-actions after click/hotkey/focus_window/open_app/open_url; negative disables delay.
+	PostScrollSettleDelay  time.Duration                                                                     // Default 170ms after ActionScroll before next capture; negative disables delay.
 	WaitApproval           func(ctx context.Context, actionID string, expectedEpoch uint64) (domain.ActionResult, error)
 	OnProgress             func(stage string, step int, detail string)
 }
@@ -207,6 +215,16 @@ func NewEngine(cfg Config) (*Engine, error) {
 	}
 	if cfg.StartSeq <= 0 {
 		cfg.StartSeq = 1
+	}
+	if cfg.InterStepSettleDelay == 0 {
+		cfg.InterStepSettleDelay = defaultInterStepSettleDelay
+	} else if cfg.InterStepSettleDelay < 0 {
+		cfg.InterStepSettleDelay = 0
+	}
+	if cfg.PostScrollSettleDelay == 0 {
+		cfg.PostScrollSettleDelay = defaultPostScrollSettleDelay
+	} else if cfg.PostScrollSettleDelay < 0 {
+		cfg.PostScrollSettleDelay = 0
 	}
 	if cfg.PrincipalRole == "" {
 		cfg.PrincipalRole = domain.RoleRuntime
@@ -332,10 +350,60 @@ func (e *Engine) runInternal(
 		}
 	}
 
+	// Zero-LLM desktop micro-command fast-path on fresh task start.
+	if len(priorTranscript) == 0 && startSeq == 1 {
+		if microAct, doneSummary, ok := MatchDesktopMicroCommand(prompt, runtime.GOOS); ok {
+			return e.runMicroCommandFastPath(ctx, taskID, startEpoch, startSeq, microAct, doneSummary, &res, &nextSeq, buildCheckpoint)
+		}
+	}
+
+	type verifiedScreenBaseline struct {
+		digest      screenPerceptualDigest
+		windowID    string
+		windowTitle string
+		actionKey   string
+	}
 	consecutiveRefusals := 0
 	consecutiveUnchanged := 0
-	var pendingVerifiedBefore *screenPerceptualDigest
+	sameActionUnchanged := 0
+	lastUnchangedActionKey := ""
+	var pendingVerifiedBefore *verifiedScreenBaseline
 	advisoryHint := ""
+	evaluateUnchanged := func(prevBaseline verifiedScreenBaseline, curObs domain.ObservationSnapshot) (shouldPause bool, detail string) {
+		sameWindow := curObs.ActiveWindow.WindowID == prevBaseline.windowID &&
+			curObs.ActiveWindow.Title == prevBaseline.windowTitle
+		if len(curObs.EncodedJPEG) == 0 {
+			consecutiveUnchanged = 0
+			sameActionUnchanged = 0
+			lastUnchangedActionKey = ""
+			advisoryHint = ""
+			return false, ""
+		}
+		curDigest := computeInteriorPerceptualDigest(curObs.EncodedJPEG)
+		if !(sameWindow && curDigest.unchangedFrom(prevBaseline.digest)) {
+			consecutiveUnchanged = 0
+			sameActionUnchanged = 0
+			lastUnchangedActionKey = ""
+			advisoryHint = ""
+			return false, ""
+		}
+		consecutiveUnchanged++
+		if prevBaseline.actionKey != "" && lastUnchangedActionKey == prevBaseline.actionKey {
+			sameActionUnchanged++
+			if sameActionUnchanged >= 2 {
+				return true, fmt.Sprintf("exact same action produced zero screen change across %d repeats", sameActionUnchanged)
+			}
+			advisoryHint = sameActionAdvisoryText
+		} else {
+			sameActionUnchanged = 0
+			lastUnchangedActionKey = prevBaseline.actionKey
+			advisoryHint = "Interior screen appeared visually unchanged after the previous verified step; choose a different target, verify focus, or ask the user for clarification."
+		}
+		if consecutiveUnchanged >= e.cfg.UnchangedScreenLimit {
+			return true, fmt.Sprintf("interior screen unchanged across %d consecutive verified steps", consecutiveUnchanged)
+		}
+		return false, ""
+	}
 	plannerImagesSent := 0
 	var plannerImageBytesSent int64
 	type pendingInspectState struct {
@@ -383,29 +451,17 @@ func (e *Engine) runInternal(
 			before.ObservationID = fmt.Sprintf("%s-obs-%03d", taskID, seq)
 		}
 
-		// Compare interior-masked perceptual screen change ONCE per verified step; always clear
-		// pendingVerifiedBefore so frameless turns never compare stale digests across gaps (Pi Shard 2 P2-5).
-		prevDigest := pendingVerifiedBefore
+		// Compare interior-masked perceptual screen change AND active window ID/title ONCE per
+		// verified step/batch; always clear pendingVerifiedBefore so frameless turns never compare
+		// stale digests across gaps (Pi Shard 2 P2-5).
+		prevBaseline := pendingVerifiedBefore
 		pendingVerifiedBefore = nil
-		if prevDigest != nil {
-			if len(before.EncodedJPEG) > 0 {
-				curDigest := computeInteriorPerceptualDigest(before.EncodedJPEG)
-				if curDigest.unchangedFrom(*prevDigest) {
-					consecutiveUnchanged++
-					if consecutiveUnchanged >= e.cfg.UnchangedScreenLimit {
-						res.Status = RunPausedUnchangedScreen
-						res.Detail = fmt.Sprintf("interior screen unchanged across %d consecutive verified steps", consecutiveUnchanged)
-						res.Checkpoint = buildCheckpoint(false, true)
-						return res, nil
-					}
-					advisoryHint = "Interior screen appeared visually unchanged after the previous verified step; choose a different target, verify focus, or ask the user for clarification."
-				} else {
-					consecutiveUnchanged = 0
-					advisoryHint = ""
-				}
-			} else {
-				consecutiveUnchanged = 0
-				advisoryHint = ""
+		if prevBaseline != nil {
+			if shouldPause, detail := evaluateUnchanged(*prevBaseline, before); shouldPause {
+				res.Status = RunPausedUnchangedScreen
+				res.Detail = detail
+				res.Checkpoint = buildCheckpoint(false, true)
+				return res, nil
 			}
 		}
 
@@ -460,6 +516,23 @@ func (e *Engine) runInternal(
 				plannerImageBytesSent += int64(activeImgLen)
 			}
 		}
+		// Capture live AX controls ONCE per turn for both the planner Top-40 table and grounding reuse.
+		var rawAXEls []grounding.Element
+		var rawAXTruncated bool
+		var axFetched bool
+		var topAX []grounding.Element
+		if before.ActiveWindow.PID > 0 {
+			if e.cfg.AXSnapshotFn != nil {
+				rawAXEls, rawAXTruncated = e.cfg.AXSnapshotFn(ctx, before.ActiveWindow.PID)
+				axFetched = true
+			} else if e.cfg.AXElementsFn != nil {
+				rawAXEls = e.cfg.AXElementsFn(ctx, before.ActiveWindow.PID)
+				axFetched = true
+			}
+			if axFetched && len(rawAXEls) > 0 {
+				topAX = filterAndCapAXElements(rawAXEls, before.ActiveWindow.Bounds, maxPlannerAXElements)
+			}
+		}
 		e.emitProgress("planning", seq, fmt.Sprintf("step %d", seq))
 		tInf := time.Now()
 		plan, err := e.cfg.Planner.Plan(ctx, PlanRequest{
@@ -468,6 +541,7 @@ func (e *Engine) runInternal(
 			StepSeq:          seq,
 			History:          res.Transcript,
 			Observation:      plannerObs,
+			AXElements:       topAX,
 			InspectJPEG:      inspectJPEG,
 			InspectTransform: inspectTransform,
 			AdvisoryHint:     stepAdvisory,
@@ -572,334 +646,483 @@ func (e *Engine) runInternal(
 			seq++
 			continue
 		}
-		if plan.Action == nil {
+		var batchActions []domain.Action
+		var batchElemIDs []int
+		if len(plan.Actions) > 0 {
+			n := min(len(plan.Actions), MaxBatchActions)
+			batchActions = plan.Actions[:n]
+			batchElemIDs = make([]int, n)
+			for i := 0; i < n && i < len(plan.ActionElementIDs); i++ {
+				batchElemIDs[i] = plan.ActionElementIDs[i]
+			}
+		} else if plan.Action != nil {
+			batchActions = []domain.Action{*plan.Action}
+			batchElemIDs = []int{plan.TargetElementID}
+		} else {
 			res.Status = RunFailed
 			res.Detail = "planner returned nil action"
 			res.Checkpoint = buildCheckpoint(false, true)
 			return res, errors.New(res.Detail)
 		}
 
-		if !e.epochValid(startEpoch) {
-			res.Status = RunStoppedEpoch
-			res.Detail = "execution epoch revoked before proposal"
-			res.Checkpoint = buildCheckpoint(false, true)
-			return res, nil
-		}
+		batchBefore := before
+		stepBefore := before
+		var prevSubActionKind domain.ActionKind
+		var lastBatchActionKey string
+		batchSawVerifiedChange := false
 
-		// 3. Local fail-closed risk pre-evaluation (broker re-enforces authoritatively server-side).
-		act := *plan.Action
-		// Deterministic crop -> full-frame coordinate unprojection when the planner acted on a
-		// 2x inspect zoom image (Codex B P1-2, ZCode B P1-1).
-		if inspectTransform != nil {
-			if err := mapActionCropToFull(&act, *inspectTransform); err != nil {
-				res.Status = RunPausedRejected
-				res.Detail = fmt.Sprintf("classic: map inspect crop coordinates to full frame failed: %v", err)
-				res.Checkpoint = buildCheckpoint(false, true)
-				return res, err
-			}
-		}
-		if act.TargetWindowID == "" {
-			act.TargetWindowID = before.ActiveWindow.WindowID
-		}
-		if act.Summary == "" {
-			act.Summary = plan.Summary
-		}
-		// 3a. Hybrid AX / L2 VLM grounding refinement when configured (fail-closed in ax_only mode,
-		// propagating SnapshotTruncated from AXSnapshotFn — Pi Shard 2 P1-1 & P2-4).
-		if e.cfg.GroundingMode != "" && (act.Kind == domain.ActionClick || act.Kind == domain.ActionDoubleClick || act.Kind == domain.ActionRightClick || act.Kind == domain.ActionMove) {
-			var els []grounding.Element
-			var axTruncated bool
-			if e.cfg.AXSnapshotFn != nil {
-				els, axTruncated = e.cfg.AXSnapshotFn(ctx, before.ActiveWindow.PID)
-			} else if e.cfg.AXElementsFn != nil {
-				els = e.cfg.AXElementsFn(ctx, before.ActiveWindow.PID)
-			}
-			pt := act.TargetPoint
-			gReq := grounding.ResolveRequest{
-				Mode:              e.cfg.GroundingMode,
-				Target:            act.Summary,
-				RawPoint:          &pt,
-				Elements:          els,
-				SnapshotTruncated: axTruncated,
-				FrameJPEG:         before.EncodedJPEG,
-			}
-			if before.Layout.EncodedSize.Valid() {
-				gReq.FrameWidth = int(before.Layout.EncodedSize.Width)
-				gReq.FrameHeight = int(before.Layout.EncodedSize.Height)
-				if len(before.Layout.Tiles) == 1 {
-					if before.Layout.Tiles[0].LogicalBounds.Valid() {
-						gReq.DisplayBounds = before.Layout.Tiles[0].LogicalBounds
-					} else if before.Layout.Tiles[0].PhysicalBounds.Valid() {
-						gReq.DisplayBounds = before.Layout.Tiles[0].PhysicalBounds
+	batchLoop:
+		for bi, rawAct := range batchActions {
+			if bi > 0 {
+				if res.StepsRun >= e.cfg.MaxSteps {
+					break
+				}
+				if err := ctx.Err(); err != nil {
+					res.Status = RunStoppedEpoch
+					res.Detail = err.Error()
+					res.Checkpoint = buildCheckpoint(false, true)
+					return res, err
+				}
+				if !e.epochValid(startEpoch) {
+					res.Status = RunStoppedEpoch
+					res.Detail = "execution epoch revoked during micro-batch"
+					res.Checkpoint = buildCheckpoint(false, true)
+					return res, nil
+				}
+				if shouldSettleBetweenSubActions(prevSubActionKind, rawAct.Kind) {
+					if err := sleepCtx(ctx, e.cfg.InterStepSettleDelay); err != nil {
+						res.Status = RunStoppedEpoch
+						res.Detail = err.Error()
+						res.Checkpoint = buildCheckpoint(false, true)
+						return res, err
 					}
-				}
-			}
-			gRes, gErr := grounding.ResolveTarget(ctx, e.cfg.VLMGrounder, gReq)
-			if gErr != nil {
-				res.Status = RunPausedRejected
-				res.Detail = gErr.Error()
-				res.Checkpoint = buildCheckpoint(false, true)
-				return res, gErr
-			}
-			act.TargetPoint = gRes.Point
-		}
-		riskEval := decision.EvaluateRiskFailClosed(
-			ctx,
-			e.cfg.Decider,
-			&before,
-			act.BaseRisk,
-			decision.Question{
-				Name:         "risk",
-				Kind:         decision.KindPredicate,
-				Instructions: "Does this planned desktop action involve sensitive credentials, payment, deletion, or unexpected UI state?",
-			},
-			0.70,
-			0.60,
-		)
-		if riskEval.EffectiveRisk > act.BaseRisk {
-			act.BaseRisk = riskEval.EffectiveRisk
-		}
-
-		// 4. Deterministic logical step actionID (independent of epoch!) persisted BEFORE proposing to SafetyBroker
-		// so epoch bumps or restarts can NEVER silently duplicate logical step seq (Codex P0-2 & P1-2).
-		actionID := fmt.Sprintf("%s-s%03d", taskID, seq)
-		if e.cfg.Steps != nil {
-			if err := e.cfg.Steps.RecordPendingStep(ctx, PendingStepIntent{
-				TaskID:     taskID,
-				Seq:        seq,
-				ActionID:   actionID,
-				Epoch:      startEpoch,
-				ActionKind: string(act.Kind),
-				Summary:    act.Summary,
-			}); err != nil {
-				res.Status = RunPausedUnknown
-				res.Detail = fmt.Sprintf("persist pending step failed (aborted before dispatch): %v", err)
-				res.Checkpoint = buildCheckpoint(true, false)
-				return res, err
-			}
-		}
-
-		// 5. Submit proposal strictly via ports.ActionProposer (SafetyBroker IPC).
-		e.emitProgress("executing", seq, act.Summary)
-		t0 := time.Now()
-		prop := domain.ActionProposal{
-			ActionID:        actionID,
-			SessionID:       e.cfg.SessionID,
-			Epoch:           startEpoch,
-			PrincipalID:     e.cfg.PrincipalID,
-			PrincipalRole:   e.cfg.PrincipalRole,
-			ObservationID:   before.ObservationID,
-			DisplayRevision: before.DisplayRevision,
-			TargetRevision:  before.TargetRevision,
-			Action:          act,
-		}
-		propRes, propErr := e.cfg.Proposer.Propose(ctx, prop)
-		dispDur := time.Since(t0)
-		if e.cfg.Clocks != nil {
-			e.cfg.Clocks.Record(telemetry.ClockDisp, dispDur)
-		}
-		latencyMS := float64(dispDur.Microseconds()) / 1000.0
-		res.StepsRun++
-
-		finalize := func(outcome domain.Outcome, verified bool) error {
-			res.Transcript = append(res.Transcript, StepTranscript{
-				Seq:        seq,
-				ActionID:   actionID,
-				ActionKind: string(act.Kind),
-				Summary:    act.Summary,
-				Outcome:    outcomeLabel(outcome),
-				Verified:   verified,
-			})
-			if e.cfg.Steps != nil {
-				return e.cfg.Steps.FinalizeStep(ctx, taskID, actionID, outcome, verified, latencyMS)
-			}
-			return nil
-		}
-
-		// 6. Strict outcome state machine — NEVER auto-retry ambiguous/submitted-unverified/unknown actions (Codex P0-2)
-		// AND NEVER swallow FinalizeStep persistence errors (Codex P2-3, ZCode P2-2).
-		if propErr != nil {
-			outcome := propRes.Outcome
-			if outcome == domain.OutcomeNotStarted {
-				outcome = domain.OutcomeUnknown
-			}
-			_ = finalize(outcome, false)
-			if outcome == domain.OutcomeRejected {
-				res.Status = RunPausedRejected
-				res.Checkpoint = buildCheckpoint(false, false)
-			} else {
-				res.Status = RunPausedUnknown
-				res.Checkpoint = buildCheckpoint(true, false)
-			}
-			res.Detail = propErr.Error()
-			return res, propErr
-		}
-
-		if propRes.ApprovalRequired {
-			if e.cfg.WaitApproval == nil {
-				if fErr := finalize(domain.OutcomeNotStarted, false); fErr != nil {
-					res.Status = RunPausedUnknown
-					res.Detail = fmt.Sprintf("finalize approval pause failed: %v", fErr)
-					res.Checkpoint = buildCheckpoint(true, false)
-					return res, fErr
-				}
-				res.Status = RunPausedApproval
-				res.ChallengeID = propRes.ChallengeID
-				res.Detail = propRes.Reason
-				res.Checkpoint = buildCheckpoint(true, false)
-				return res, nil
-			}
-
-			// Durable approval continuation: keep step pending in StepPersistence while awaiting
-			// broker-authoritative resolution (NEVER re-propose the same actionID).
-			e.emitProgress("awaiting_approval", seq, propRes.Reason)
-			waited, wErr := e.cfg.WaitApproval(ctx, prop.ActionID, startEpoch)
-			latencyMS = float64(time.Since(t0).Microseconds()) / 1000.0
-			if wErr != nil {
-				_ = finalize(domain.OutcomeUnknown, false)
-				res.Status = RunPausedUnknown
-				res.ChallengeID = propRes.ChallengeID
-				res.Detail = wErr.Error()
-				res.Checkpoint = buildCheckpoint(true, false)
-				return res, wErr
-			}
-			if waited.ActionID != "" && waited.ActionID != prop.ActionID {
-				_ = finalize(domain.OutcomeUnknown, false)
-				res.Status = RunPausedUnknown
-				res.ChallengeID = propRes.ChallengeID
-				res.Detail = "approval wait returned mismatched action ID"
-				res.Checkpoint = buildCheckpoint(true, false)
-				return res, nil
-			}
-			if waited.Epoch != 0 && waited.Epoch != startEpoch {
-				_ = finalize(domain.OutcomeUnknown, false)
-				res.Status = RunPausedUnknown
-				res.ChallengeID = propRes.ChallengeID
-				res.Detail = fmt.Sprintf("execution epoch changed during approval wait (%d -> %d)", startEpoch, waited.Epoch)
-				res.Checkpoint = buildCheckpoint(true, false)
-				return res, nil
-			}
-			if waited.Outcome == domain.OutcomeNotStarted {
-				_ = finalize(domain.OutcomeUnknown, false)
-				res.Status = RunPausedUnknown
-				res.ChallengeID = propRes.ChallengeID
-				res.Detail = "approval wait ended without a terminal broker outcome"
-				res.Checkpoint = buildCheckpoint(true, false)
-				return res, nil
-			}
-			propRes.Outcome = waited.Outcome
-			propRes.Reason = waited.Reason
-			propRes.ApprovalRequired = false
-		}
-
-		switch propRes.Outcome {
-		case domain.OutcomeVerified:
-			if fErr := finalize(domain.OutcomeVerified, true); fErr != nil {
-				res.Status = RunPausedUnknown
-				res.Detail = fmt.Sprintf("finalize verified step failed: %v", fErr)
-				res.Checkpoint = buildCheckpoint(true, false)
-				return res, fErr
-			}
-			seq++
-			nextSeq = seq
-			if !e.epochValid(startEpoch) {
-				res.Status = RunStoppedEpoch
-				res.Detail = "execution epoch revoked after verified step"
-				res.Checkpoint = buildCheckpoint(false, true)
-				return res, nil
-			}
-			if len(before.EncodedJPEG) > 0 {
-				d := computeInteriorPerceptualDigest(before.EncodedJPEG)
-				pendingVerifiedBefore = &d
-			} else {
-				pendingVerifiedBefore = nil
-			}
-			continue
-
-		case domain.OutcomeSubmitted:
-			// Codex P0-2 & ZCode P2-7: Verify epoch BEFORE post-action capture, then require substantive
-			// PostVerifier confirmation before advancing; otherwise PAUSE cleanly.
-			if !e.epochValid(startEpoch) {
-				_ = finalize(domain.OutcomeSubmitted, false)
-				res.Status = RunStoppedEpoch
-				res.Detail = "execution epoch revoked before post-action verification"
-				res.Checkpoint = buildCheckpoint(true, false)
-				return res, nil
-			}
-			if e.cfg.PostVerifier == nil {
-				_ = finalize(domain.OutcomeSubmitted, false)
-				res.Status = RunPausedUnverified
-				res.Detail = "action submitted to OS without PostVerifier; paused to prevent duplicate execution"
-				res.Checkpoint = buildCheckpoint(true, false)
-				return res, nil
-			}
-			after, capErr := e.captureSafeObservation(ctx, startEpoch)
-			if capErr != nil {
-				_ = finalize(domain.OutcomeSubmitted, false)
-				res.Status = RunPausedUnverified
-				res.Detail = fmt.Sprintf("post-action observation failed: %v", capErr)
-				res.Checkpoint = buildCheckpoint(true, false)
-				return res, nil
-			}
-			ok, detail := e.cfg.PostVerifier(ctx, before, after, act)
-			if fErr := finalize(domain.OutcomeSubmitted, ok); fErr != nil {
-				res.Status = RunPausedUnknown
-				res.Detail = fmt.Sprintf("finalize submitted step failed: %v", fErr)
-				res.Checkpoint = buildCheckpoint(true, false)
-				return res, fErr
-			}
-			if !ok {
-				res.Status = RunPausedUnverified
-				res.Detail = detail
-				if res.Detail == "" {
-					res.Detail = "postcondition verification did not confirm submitted action; paused"
-				}
-				res.Checkpoint = buildCheckpoint(true, false)
-				return res, nil
-			}
-			seq++
-			nextSeq = seq
-			pendingVerifiedBefore = nil
-			if len(after.EncodedJPEG) > 0 && len(before.EncodedJPEG) > 0 {
-				beforeDigest := computeInteriorPerceptualDigest(before.EncodedJPEG)
-				afterDigest := computeInteriorPerceptualDigest(after.EncodedJPEG)
-				if afterDigest.unchangedFrom(beforeDigest) {
-					consecutiveUnchanged++
-					if consecutiveUnchanged >= e.cfg.UnchangedScreenLimit {
-						res.Status = RunPausedUnchangedScreen
-						res.Detail = fmt.Sprintf("interior screen unchanged across %d consecutive verified steps", consecutiveUnchanged)
+					if !e.epochValid(startEpoch) {
+						res.Status = RunStoppedEpoch
+						res.Detail = "execution epoch revoked during micro-batch settle"
 						res.Checkpoint = buildCheckpoint(false, true)
 						return res, nil
 					}
-					advisoryHint = "Interior screen appeared visually unchanged after the previous verified step; choose a different target, verify focus, or ask the user for clarification."
-				} else {
-					consecutiveUnchanged = 0
-					advisoryHint = ""
 				}
-			} else {
-				consecutiveUnchanged = 0
-				advisoryHint = ""
+			} else if !e.epochValid(startEpoch) {
+				res.Status = RunStoppedEpoch
+				res.Detail = "execution epoch revoked before proposal"
+				res.Checkpoint = buildCheckpoint(false, true)
+				return res, nil
 			}
-			continue
 
-		case domain.OutcomeUnknown:
-			_ = finalize(domain.OutcomeUnknown, false)
-			res.Status = RunPausedUnknown
-			res.Detail = propRes.Reason
-			res.Checkpoint = buildCheckpoint(true, false)
-			return res, nil
+			// 3. Resolve element_id, crop unprojection, AX/VLM grounding, and local risk pre-evaluation.
+			act := rawAct
+			elemID := batchElemIDs[bi]
+			isPointerAction := act.Kind == domain.ActionClick || act.Kind == domain.ActionDoubleClick || act.Kind == domain.ActionRightClick || act.Kind == domain.ActionMove
+			resolvedByElementID := false
+			if isPointerAction && elemID != 0 {
+				if elemID < 1 || elemID > len(topAX) {
+					err := fmt.Errorf("classic: planner returned out-of-range element_id %d", elemID)
+					res.Status = RunPausedRejected
+					res.Detail = err.Error()
+					res.Checkpoint = buildCheckpoint(false, true)
+					return res, err
+				}
+				if bi > 0 {
+					// Codex P1-3: Re-verify element_id against a fresh AX snapshot before executing
+					// sub-action i > 0 so menus/popups/reflows cleanly end the micro-batch instead of
+					// clicking stale coordinates.
+					if stepBefore.ActiveWindow.WindowID != before.ActiveWindow.WindowID ||
+						stepBefore.ActiveWindow.PID != before.ActiveWindow.PID ||
+						e.cfg.AXSnapshotFn == nil {
+						pendingVerifiedBefore = nil
+						break
+					}
+					origEl := topAX[elemID-1]
+					freshEls, _ := e.cfg.AXSnapshotFn(ctx, before.ActiveWindow.PID)
+					matchedEl, ok := findFreshMatchingAXElement(freshEls, origEl, maxBatchAXDriftPx)
+					if !ok {
+						pendingVerifiedBefore = nil
+						break
+					}
+					act.TargetPoint = matchedEl.Center()
+					if act.Summary == "" && matchedEl.Name != "" {
+						act.Summary = sanitizePlannerText(matchedEl.Name)
+					}
+				} else {
+					if stepBefore.ActiveWindow.WindowID != before.ActiveWindow.WindowID {
+						err := fmt.Errorf("classic: planner returned stale element_id %d", elemID)
+						res.Status = RunPausedRejected
+						res.Detail = err.Error()
+						res.Checkpoint = buildCheckpoint(false, true)
+						return res, err
+					}
+					el := topAX[elemID-1]
+					act.TargetPoint = el.Center()
+					if act.Summary == "" && el.Name != "" {
+						act.Summary = sanitizePlannerText(el.Name)
+					}
+				}
+				resolvedByElementID = true
+			}
+			// Deterministic crop -> full-frame coordinate unprojection when the planner acted on a
+			// 2x inspect zoom image (Codex B P1-2, ZCode B P1-1).
+			if bi == 0 && inspectTransform != nil && !resolvedByElementID {
+				if err := mapActionCropToFull(&act, *inspectTransform); err != nil {
+					res.Status = RunPausedRejected
+					res.Detail = fmt.Sprintf("classic: map inspect crop coordinates to full frame failed: %v", err)
+					res.Checkpoint = buildCheckpoint(false, true)
+					return res, err
+				}
+			}
+			if act.TargetWindowID == "" && act.Kind != domain.ActionOpenURL && act.Kind != domain.ActionOpenApp {
+				act.TargetWindowID = stepBefore.ActiveWindow.WindowID
+			}
+			if act.Summary == "" {
+				act.Summary = plan.Summary
+			}
+			// 3a. Hybrid AX / L2 VLM grounding refinement when configured (fail-closed in ax_only mode,
+			// propagating SnapshotTruncated from AXSnapshotFn — Pi Shard 2 P1-1 & P2-4).
+			if e.cfg.GroundingMode != "" && isPointerAction && !resolvedByElementID {
+				var els []grounding.Element
+				var axTruncated bool
+				if axFetched && stepBefore.ActiveWindow.PID == before.ActiveWindow.PID {
+					els = rawAXEls
+					axTruncated = rawAXTruncated
+				} else if e.cfg.AXSnapshotFn != nil {
+					els, axTruncated = e.cfg.AXSnapshotFn(ctx, stepBefore.ActiveWindow.PID)
+				} else if e.cfg.AXElementsFn != nil {
+					els = e.cfg.AXElementsFn(ctx, stepBefore.ActiveWindow.PID)
+				}
+				pt := act.TargetPoint
+				gReq := grounding.ResolveRequest{
+					Mode:              e.cfg.GroundingMode,
+					Target:            act.Summary,
+					RawPoint:          &pt,
+					Elements:          els,
+					SnapshotTruncated: axTruncated,
+					FrameJPEG:         stepBefore.EncodedJPEG,
+				}
+				if stepBefore.Layout.EncodedSize.Valid() {
+					gReq.FrameWidth = int(stepBefore.Layout.EncodedSize.Width)
+					gReq.FrameHeight = int(stepBefore.Layout.EncodedSize.Height)
+					if len(stepBefore.Layout.Tiles) == 1 {
+						if stepBefore.Layout.Tiles[0].LogicalBounds.Valid() {
+							gReq.DisplayBounds = stepBefore.Layout.Tiles[0].LogicalBounds
+						} else if stepBefore.Layout.Tiles[0].PhysicalBounds.Valid() {
+							gReq.DisplayBounds = stepBefore.Layout.Tiles[0].PhysicalBounds
+						}
+					}
+				}
+				gRes, gErr := grounding.ResolveTarget(ctx, e.cfg.VLMGrounder, gReq)
+				if gErr != nil {
+					res.Status = RunPausedRejected
+					res.Detail = gErr.Error()
+					res.Checkpoint = buildCheckpoint(false, true)
+					return res, gErr
+				}
+				act.TargetPoint = gRes.Point
+			}
+			riskEval := decision.EvaluateRiskFailClosed(
+				ctx,
+				e.cfg.Decider,
+				&stepBefore,
+				act.BaseRisk,
+				decision.Question{
+					Name:         "risk",
+					Kind:         decision.KindPredicate,
+					Instructions: "Does this planned desktop action involve sensitive credentials, payment, deletion, or unexpected UI state?",
+				},
+				0.70,
+				0.60,
+			)
+			if riskEval.EffectiveRisk > act.BaseRisk {
+				act.BaseRisk = riskEval.EffectiveRisk
+			}
 
-		default:
-			if fErr := finalize(propRes.Outcome, false); fErr != nil {
+			// 4. Deterministic logical step actionID (independent of epoch!) persisted BEFORE proposing to SafetyBroker
+			// so epoch bumps or restarts can NEVER silently duplicate logical step seq (Codex P0-2 & P1-2).
+			actionID := fmt.Sprintf("%s-s%03d", taskID, seq)
+			if e.cfg.Steps != nil {
+				if err := e.cfg.Steps.RecordPendingStep(ctx, PendingStepIntent{
+					TaskID:     taskID,
+					Seq:        seq,
+					ActionID:   actionID,
+					Epoch:      startEpoch,
+					ActionKind: string(act.Kind),
+					Summary:    act.Summary,
+				}); err != nil {
+					res.Status = RunPausedUnknown
+					res.Detail = fmt.Sprintf("persist pending step failed (aborted before dispatch): %v", err)
+					res.Checkpoint = buildCheckpoint(true, false)
+					return res, err
+				}
+			}
+
+			// 5. Submit proposal strictly via ports.ActionProposer (SafetyBroker IPC).
+			// Leave process-local DisplayRevision/TargetRevision unset (0) so cross-process
+			// Observer counter differences between fresh dive-runtime and persistent dive-broker
+			// never cause false drift rejections; SafetyBroker enforces TargetWindowID + Bounds
+			// on Propose and pins its own local DisplayRevision/TargetRevision across approval.
+			e.emitProgress("executing", seq, act.Summary)
+			t0 := time.Now()
+			prop := domain.ActionProposal{
+				ActionID:      actionID,
+				SessionID:     e.cfg.SessionID,
+				Epoch:         startEpoch,
+				PrincipalID:   e.cfg.PrincipalID,
+				PrincipalRole: e.cfg.PrincipalRole,
+				ObservationID: stepBefore.ObservationID,
+				Action:        act,
+			}
+			propRes, propErr := e.cfg.Proposer.Propose(ctx, prop)
+			dispDur := time.Since(t0)
+			if e.cfg.Clocks != nil {
+				e.cfg.Clocks.Record(telemetry.ClockDisp, dispDur)
+			}
+			latencyMS := float64(dispDur.Microseconds()) / 1000.0
+			res.StepsRun++
+
+			finalize := func(outcome domain.Outcome, verified bool) error {
+				res.Transcript = append(res.Transcript, StepTranscript{
+					Seq:        seq,
+					ActionID:   actionID,
+					ActionKind: string(act.Kind),
+					Summary:    act.Summary,
+					Outcome:    outcomeLabel(outcome),
+					Verified:   verified,
+				})
+				if e.cfg.Steps != nil {
+					return e.cfg.Steps.FinalizeStep(ctx, taskID, actionID, outcome, verified, latencyMS)
+				}
+				return nil
+			}
+
+			// 6. Strict outcome state machine — NEVER auto-retry ambiguous/submitted-unverified/unknown actions (Codex P0-2)
+			// AND NEVER swallow FinalizeStep persistence errors (Codex P2-3, ZCode P2-2).
+			if propErr != nil {
+				outcome := propRes.Outcome
+				if outcome == domain.OutcomeNotStarted {
+					outcome = domain.OutcomeUnknown
+				}
+				_ = finalize(outcome, false)
+				if outcome == domain.OutcomeRejected {
+					res.Status = RunPausedRejected
+					res.Checkpoint = buildCheckpoint(false, false)
+				} else {
+					res.Status = RunPausedUnknown
+					res.Checkpoint = buildCheckpoint(true, false)
+				}
+				res.Detail = propErr.Error()
+				return res, propErr
+			}
+
+			if propRes.ApprovalRequired {
+				if e.cfg.WaitApproval == nil {
+					if fErr := finalize(domain.OutcomeNotStarted, false); fErr != nil {
+						res.Status = RunPausedUnknown
+						res.Detail = fmt.Sprintf("finalize approval pause failed: %v", fErr)
+						res.Checkpoint = buildCheckpoint(true, false)
+						return res, fErr
+					}
+					res.Status = RunPausedApproval
+					res.ChallengeID = propRes.ChallengeID
+					res.Detail = propRes.Reason
+					res.Checkpoint = buildCheckpoint(true, false)
+					return res, nil
+				}
+
+				// Durable approval continuation: keep step pending in StepPersistence while awaiting
+				// broker-authoritative resolution (NEVER re-propose the same actionID).
+				e.emitProgress("awaiting_approval", seq, propRes.Reason)
+				waited, wErr := e.cfg.WaitApproval(ctx, prop.ActionID, startEpoch)
+				latencyMS = float64(time.Since(t0).Microseconds()) / 1000.0
+				if wErr != nil {
+					_ = finalize(domain.OutcomeUnknown, false)
+					res.Status = RunPausedUnknown
+					res.ChallengeID = propRes.ChallengeID
+					res.Detail = wErr.Error()
+					res.Checkpoint = buildCheckpoint(true, false)
+					return res, wErr
+				}
+				if waited.ActionID != "" && waited.ActionID != prop.ActionID {
+					_ = finalize(domain.OutcomeUnknown, false)
+					res.Status = RunPausedUnknown
+					res.ChallengeID = propRes.ChallengeID
+					res.Detail = "approval wait returned mismatched action ID"
+					res.Checkpoint = buildCheckpoint(true, false)
+					return res, nil
+				}
+				if waited.Epoch != 0 && waited.Epoch != startEpoch {
+					_ = finalize(domain.OutcomeUnknown, false)
+					res.Status = RunPausedUnknown
+					res.ChallengeID = propRes.ChallengeID
+					res.Detail = fmt.Sprintf("execution epoch changed during approval wait (%d -> %d)", startEpoch, waited.Epoch)
+					res.Checkpoint = buildCheckpoint(true, false)
+					return res, nil
+				}
+				if waited.Outcome == domain.OutcomeNotStarted {
+					_ = finalize(domain.OutcomeUnknown, false)
+					res.Status = RunPausedUnknown
+					res.ChallengeID = propRes.ChallengeID
+					res.Detail = "approval wait ended without a terminal broker outcome"
+					res.Checkpoint = buildCheckpoint(true, false)
+					return res, nil
+				}
+				propRes.Outcome = waited.Outcome
+				propRes.Reason = waited.Reason
+				propRes.ApprovalRequired = false
+			}
+
+			switch propRes.Outcome {
+			case domain.OutcomeVerified:
+				if fErr := finalize(domain.OutcomeVerified, true); fErr != nil {
+					res.Status = RunPausedUnknown
+					res.Detail = fmt.Sprintf("finalize verified step failed: %v", fErr)
+					res.Checkpoint = buildCheckpoint(true, false)
+					return res, fErr
+				}
+				seq++
+				nextSeq = seq
+				prevSubActionKind = act.Kind
+				lastBatchActionKey = actionBucketKey(act)
+				if !e.epochValid(startEpoch) {
+					res.Status = RunStoppedEpoch
+					res.Detail = "execution epoch revoked after verified step"
+					res.Checkpoint = buildCheckpoint(false, true)
+					return res, nil
+				}
+				if act.Kind == domain.ActionScroll {
+					if err := sleepCtx(ctx, e.cfg.PostScrollSettleDelay); err != nil {
+						res.Status = RunStoppedEpoch
+						res.Detail = err.Error()
+						res.Checkpoint = buildCheckpoint(false, true)
+						return res, err
+					}
+				}
+				if isNavigationActionKind(act.Kind) && bi < len(batchActions)-1 {
+					pendingVerifiedBefore = nil
+					break batchLoop
+				}
+				if bi == len(batchActions)-1 {
+					if !batchSawVerifiedChange && len(batchBefore.EncodedJPEG) > 0 {
+						pendingVerifiedBefore = &verifiedScreenBaseline{
+							digest:      computeInteriorPerceptualDigest(batchBefore.EncodedJPEG),
+							windowID:    batchBefore.ActiveWindow.WindowID,
+							windowTitle: batchBefore.ActiveWindow.Title,
+							actionKey:   lastBatchActionKey,
+						}
+					} else {
+						pendingVerifiedBefore = nil
+					}
+				}
+
+			case domain.OutcomeSubmitted:
+				// Codex P0-2 & ZCode P2-7: Verify epoch BEFORE post-action capture, then require substantive
+				// PostVerifier confirmation before advancing; otherwise PAUSE cleanly.
+				if !e.epochValid(startEpoch) {
+					_ = finalize(domain.OutcomeSubmitted, false)
+					res.Status = RunStoppedEpoch
+					res.Detail = "execution epoch revoked before post-action verification"
+					res.Checkpoint = buildCheckpoint(true, false)
+					return res, nil
+				}
+				if e.cfg.PostVerifier == nil {
+					_ = finalize(domain.OutcomeSubmitted, false)
+					res.Status = RunPausedUnverified
+					res.Detail = "action submitted to OS without PostVerifier; paused to prevent duplicate execution"
+					res.Checkpoint = buildCheckpoint(true, false)
+					return res, nil
+				}
+				if act.Kind == domain.ActionScroll {
+					if err := sleepCtx(ctx, e.cfg.PostScrollSettleDelay); err != nil {
+						_ = finalize(domain.OutcomeSubmitted, false)
+						res.Status = RunStoppedEpoch
+						res.Detail = err.Error()
+						res.Checkpoint = buildCheckpoint(true, false)
+						return res, err
+					}
+				}
+				var after domain.ObservationSnapshot
+				var capErr error
+				if act.Kind == domain.ActionOpenURL || act.Kind == domain.ActionOpenApp {
+					after, capErr = e.waitForNavigationSettle(ctx, startEpoch, stepBefore)
+				} else {
+					after, capErr = e.captureSafeObservation(ctx, startEpoch)
+				}
+				if capErr != nil {
+					_ = finalize(domain.OutcomeSubmitted, false)
+					res.Status = RunPausedUnverified
+					res.Detail = fmt.Sprintf("post-action observation failed: %v", capErr)
+					res.Checkpoint = buildCheckpoint(true, false)
+					return res, nil
+				}
+				ok, detail := e.cfg.PostVerifier(ctx, stepBefore, after, act)
+				if fErr := finalize(domain.OutcomeSubmitted, ok); fErr != nil {
+					res.Status = RunPausedUnknown
+					res.Detail = fmt.Sprintf("finalize submitted step failed: %v", fErr)
+					res.Checkpoint = buildCheckpoint(true, false)
+					return res, fErr
+				}
+				if !ok {
+					res.Status = RunPausedUnverified
+					res.Detail = detail
+					if res.Detail == "" {
+						res.Detail = "postcondition verification did not confirm submitted action; paused"
+					}
+					res.Checkpoint = buildCheckpoint(true, false)
+					return res, nil
+				}
+				seq++
+				nextSeq = seq
+				stepBefore = after
+				prevSubActionKind = act.Kind
+				lastBatchActionKey = actionBucketKey(act)
+				pendingVerifiedBefore = nil
+				if isNavigationActionKind(act.Kind) && bi < len(batchActions)-1 {
+					break batchLoop
+				}
+				if bi == len(batchActions)-1 {
+					if !batchSawVerifiedChange && len(batchBefore.EncodedJPEG) > 0 {
+						base := verifiedScreenBaseline{
+							digest:      computeInteriorPerceptualDigest(batchBefore.EncodedJPEG),
+							windowID:    batchBefore.ActiveWindow.WindowID,
+							windowTitle: batchBefore.ActiveWindow.Title,
+							actionKey:   lastBatchActionKey,
+						}
+						if shouldPause, uDetail := evaluateUnchanged(base, after); shouldPause {
+							res.Status = RunPausedUnchangedScreen
+							res.Detail = uDetail
+							res.Checkpoint = buildCheckpoint(false, true)
+							return res, nil
+						}
+					}
+				} else if len(after.EncodedJPEG) > 0 && len(batchBefore.EncodedJPEG) > 0 {
+					sameWindow := after.ActiveWindow.WindowID == batchBefore.ActiveWindow.WindowID &&
+						after.ActiveWindow.Title == batchBefore.ActiveWindow.Title
+					if !sameWindow || !computeInteriorPerceptualDigest(after.EncodedJPEG).unchangedFrom(computeInteriorPerceptualDigest(batchBefore.EncodedJPEG)) {
+						batchSawVerifiedChange = true
+						consecutiveUnchanged = 0
+						sameActionUnchanged = 0
+						lastUnchangedActionKey = ""
+						advisoryHint = ""
+					}
+				}
+
+			case domain.OutcomeUnknown:
+				_ = finalize(domain.OutcomeUnknown, false)
 				res.Status = RunPausedUnknown
-				res.Detail = fmt.Sprintf("finalize rejected/failed step failed: %v", fErr)
+				res.Detail = propRes.Reason
 				res.Checkpoint = buildCheckpoint(true, false)
-				return res, fErr
+				return res, nil
+
+			default:
+				if fErr := finalize(propRes.Outcome, false); fErr != nil {
+					res.Status = RunPausedUnknown
+					res.Detail = fmt.Sprintf("finalize rejected/failed step failed: %v", fErr)
+					res.Checkpoint = buildCheckpoint(true, false)
+					return res, fErr
+				}
+				res.Status = RunPausedRejected
+				res.Detail = propRes.Reason
+				res.Checkpoint = buildCheckpoint(false, false)
+				return res, nil
 			}
-			res.Status = RunPausedRejected
-			res.Detail = propRes.Reason
-			res.Checkpoint = buildCheckpoint(false, false)
-			return res, nil
 		}
 	}
 
@@ -907,6 +1130,284 @@ func (e *Engine) runInternal(
 	res.Detail = fmt.Sprintf("reached max step limit (%d)", e.cfg.MaxSteps)
 	res.Checkpoint = buildCheckpoint(false, true)
 	return res, nil
+}
+
+func (e *Engine) runMicroCommandFastPath(
+	ctx context.Context,
+	taskID string,
+	startEpoch uint64,
+	seq int,
+	microAct domain.Action,
+	doneSummary string,
+	res *RunResult,
+	nextSeq *int,
+	buildCheckpoint func(ambiguous bool, safe bool) CheckpointState,
+) (RunResult, error) {
+	if err := ctx.Err(); err != nil {
+		res.Status = RunStoppedEpoch
+		res.Detail = err.Error()
+		res.Checkpoint = buildCheckpoint(false, true)
+		return *res, err
+	}
+	if !e.epochValid(startEpoch) {
+		res.Status = RunStoppedEpoch
+		res.Detail = "execution epoch revoked before micro-command observation"
+		res.Checkpoint = buildCheckpoint(false, true)
+		return *res, nil
+	}
+
+	tObs := time.Now()
+	obs, err := e.captureSafeObservation(ctx, startEpoch)
+	if e.cfg.Clocks != nil {
+		e.cfg.Clocks.Record(telemetry.ClockObs, time.Since(tObs))
+	}
+	if err != nil {
+		res.Status = RunPausedPrivacy
+		res.Detail = err.Error()
+		res.Checkpoint = buildCheckpoint(false, true)
+		return *res, err
+	}
+	if obs.ObservationID == "" {
+		obs.ObservationID = fmt.Sprintf("%s-obs-%03d", taskID, seq)
+	}
+
+	act := microAct
+	if act.TargetWindowID == "" && act.Kind != domain.ActionOpenURL && act.Kind != domain.ActionOpenApp {
+		act.TargetWindowID = obs.ActiveWindow.WindowID
+	}
+	if act.Summary == "" {
+		act.Summary = doneSummary
+	}
+
+	actionID := fmt.Sprintf("%s-s%03d", taskID, seq)
+	if e.cfg.Steps != nil {
+		if err := e.cfg.Steps.RecordPendingStep(ctx, PendingStepIntent{
+			TaskID:     taskID,
+			Seq:        seq,
+			ActionID:   actionID,
+			Epoch:      startEpoch,
+			ActionKind: string(act.Kind),
+			Summary:    act.Summary,
+		}); err != nil {
+			res.Status = RunPausedUnknown
+			res.Detail = fmt.Sprintf("persist pending micro-command failed (aborted before dispatch): %v", err)
+			res.Checkpoint = buildCheckpoint(true, false)
+			return *res, err
+		}
+	}
+
+	if !e.epochValid(startEpoch) {
+		res.Status = RunStoppedEpoch
+		res.Detail = "execution epoch revoked before micro-command proposal"
+		res.Checkpoint = buildCheckpoint(false, true)
+		return *res, nil
+	}
+
+	e.emitProgress("executing", seq, act.Summary)
+	t0 := time.Now()
+	prop := domain.ActionProposal{
+		ActionID:      actionID,
+		SessionID:     e.cfg.SessionID,
+		Epoch:         startEpoch,
+		PrincipalID:   e.cfg.PrincipalID,
+		PrincipalRole: e.cfg.PrincipalRole,
+		ObservationID: obs.ObservationID,
+		Action:        act,
+	}
+	propRes, propErr := e.cfg.Proposer.Propose(ctx, prop)
+	dispDur := time.Since(t0)
+	if e.cfg.Clocks != nil {
+		e.cfg.Clocks.Record(telemetry.ClockDisp, dispDur)
+	}
+	latencyMS := float64(dispDur.Microseconds()) / 1000.0
+	res.StepsRun++
+
+	finalize := func(outcome domain.Outcome, verified bool) error {
+		res.Transcript = append(res.Transcript, StepTranscript{
+			Seq:        seq,
+			ActionID:   actionID,
+			ActionKind: string(act.Kind),
+			Summary:    act.Summary,
+			Outcome:    outcomeLabel(outcome),
+			Verified:   verified,
+		})
+		if e.cfg.Steps != nil {
+			return e.cfg.Steps.FinalizeStep(ctx, taskID, actionID, outcome, verified, latencyMS)
+		}
+		return nil
+	}
+
+	if propErr != nil {
+		outcome := propRes.Outcome
+		if outcome == domain.OutcomeNotStarted {
+			outcome = domain.OutcomeUnknown
+		}
+		_ = finalize(outcome, false)
+		if outcome == domain.OutcomeRejected {
+			res.Status = RunPausedRejected
+			res.Checkpoint = buildCheckpoint(false, false)
+		} else {
+			res.Status = RunPausedUnknown
+			res.Checkpoint = buildCheckpoint(true, false)
+		}
+		res.Detail = propErr.Error()
+		return *res, propErr
+	}
+
+	if propRes.ApprovalRequired {
+		if e.cfg.WaitApproval == nil {
+			if fErr := finalize(domain.OutcomeNotStarted, false); fErr != nil {
+				res.Status = RunPausedUnknown
+				res.Detail = fmt.Sprintf("finalize approval pause failed: %v", fErr)
+				res.Checkpoint = buildCheckpoint(true, false)
+				return *res, fErr
+			}
+			res.Status = RunPausedApproval
+			res.ChallengeID = propRes.ChallengeID
+			res.Detail = propRes.Reason
+			res.Checkpoint = buildCheckpoint(true, false)
+			return *res, nil
+		}
+
+		e.emitProgress("awaiting_approval", seq, propRes.Reason)
+		waited, wErr := e.cfg.WaitApproval(ctx, prop.ActionID, startEpoch)
+		latencyMS = float64(time.Since(t0).Microseconds()) / 1000.0
+		if wErr != nil {
+			_ = finalize(domain.OutcomeUnknown, false)
+			res.Status = RunPausedUnknown
+			res.ChallengeID = propRes.ChallengeID
+			res.Detail = wErr.Error()
+			res.Checkpoint = buildCheckpoint(true, false)
+			return *res, wErr
+		}
+		if waited.ActionID != "" && waited.ActionID != prop.ActionID {
+			_ = finalize(domain.OutcomeUnknown, false)
+			res.Status = RunPausedUnknown
+			res.ChallengeID = propRes.ChallengeID
+			res.Detail = "approval wait returned mismatched action ID"
+			res.Checkpoint = buildCheckpoint(true, false)
+			return *res, nil
+		}
+		if waited.Epoch != 0 && waited.Epoch != startEpoch {
+			_ = finalize(domain.OutcomeUnknown, false)
+			res.Status = RunPausedUnknown
+			res.ChallengeID = propRes.ChallengeID
+			res.Detail = fmt.Sprintf("execution epoch changed during approval wait (%d -> %d)", startEpoch, waited.Epoch)
+			res.Checkpoint = buildCheckpoint(true, false)
+			return *res, nil
+		}
+		if waited.Outcome == domain.OutcomeNotStarted {
+			_ = finalize(domain.OutcomeUnknown, false)
+			res.Status = RunPausedUnknown
+			res.ChallengeID = propRes.ChallengeID
+			res.Detail = "approval wait ended without a terminal broker outcome"
+			res.Checkpoint = buildCheckpoint(true, false)
+			return *res, nil
+		}
+		propRes.Outcome = waited.Outcome
+		propRes.Reason = waited.Reason
+		propRes.ApprovalRequired = false
+	}
+
+	if !e.epochValid(startEpoch) {
+		_ = finalize(propRes.Outcome, false)
+		res.Status = RunStoppedEpoch
+		res.Detail = "execution epoch revoked after micro-command proposal/approval"
+		res.Checkpoint = buildCheckpoint(true, false)
+		return *res, nil
+	}
+
+	switch propRes.Outcome {
+	case domain.OutcomeVerified:
+		if fErr := finalize(domain.OutcomeVerified, true); fErr != nil {
+			res.Status = RunPausedUnknown
+			res.Detail = fmt.Sprintf("finalize verified micro-command failed: %v", fErr)
+			res.Checkpoint = buildCheckpoint(true, false)
+			return *res, fErr
+		}
+		*nextSeq = seq + 1
+		res.Status = RunCompleted
+		res.Summary = doneSummary
+		res.Checkpoint = buildCheckpoint(false, true)
+		return *res, nil
+
+	case domain.OutcomeSubmitted:
+		verified := false
+		if e.cfg.PostVerifier != nil {
+			if act.Kind == domain.ActionScroll {
+				if err := sleepCtx(ctx, e.cfg.PostScrollSettleDelay); err != nil {
+					_ = finalize(domain.OutcomeSubmitted, false)
+					res.Status = RunStoppedEpoch
+					res.Detail = err.Error()
+					res.Checkpoint = buildCheckpoint(true, false)
+					return *res, err
+				}
+			}
+			if !e.epochValid(startEpoch) {
+				_ = finalize(domain.OutcomeSubmitted, false)
+				res.Status = RunStoppedEpoch
+				res.Detail = "execution epoch revoked before micro-command post-verification"
+				res.Checkpoint = buildCheckpoint(true, false)
+				return *res, nil
+			}
+			after, capErr := e.captureSafeObservation(ctx, startEpoch)
+			if capErr != nil {
+				_ = finalize(domain.OutcomeSubmitted, false)
+				res.Status = RunPausedUnverified
+				res.Detail = fmt.Sprintf("post-action observation failed: %v", capErr)
+				res.Checkpoint = buildCheckpoint(true, false)
+				return *res, nil
+			}
+			ok, detail := e.cfg.PostVerifier(ctx, obs, after, act)
+			if fErr := finalize(domain.OutcomeSubmitted, ok); fErr != nil {
+				res.Status = RunPausedUnknown
+				res.Detail = fmt.Sprintf("finalize submitted micro-command failed: %v", fErr)
+				res.Checkpoint = buildCheckpoint(true, false)
+				return *res, fErr
+			}
+			if !ok {
+				res.Status = RunPausedUnverified
+				res.Detail = detail
+				if res.Detail == "" {
+					res.Detail = "postcondition verification did not confirm submitted micro-command; paused"
+				}
+				res.Checkpoint = buildCheckpoint(true, false)
+				return *res, nil
+			}
+			verified = true
+		} else {
+			if fErr := finalize(domain.OutcomeSubmitted, false); fErr != nil {
+				res.Status = RunPausedUnknown
+				res.Detail = fmt.Sprintf("finalize submitted micro-command failed: %v", fErr)
+				res.Checkpoint = buildCheckpoint(true, false)
+				return *res, fErr
+			}
+		}
+		*nextSeq = seq + 1
+		res.Status = RunCompleted
+		res.Summary = doneSummary
+		res.Checkpoint = buildCheckpoint(!verified, verified)
+		return *res, nil
+
+	case domain.OutcomeUnknown:
+		_ = finalize(domain.OutcomeUnknown, false)
+		res.Status = RunPausedUnknown
+		res.Detail = propRes.Reason
+		res.Checkpoint = buildCheckpoint(true, false)
+		return *res, nil
+
+	default:
+		if fErr := finalize(propRes.Outcome, false); fErr != nil {
+			res.Status = RunPausedUnknown
+			res.Detail = fmt.Sprintf("finalize rejected/failed micro-command failed: %v", fErr)
+			res.Checkpoint = buildCheckpoint(true, false)
+			return *res, fErr
+		}
+		res.Status = RunPausedRejected
+		res.Detail = propRes.Reason
+		res.Checkpoint = buildCheckpoint(false, false)
+		return *res, nil
+	}
 }
 
 type screenPerceptualDigest struct {
@@ -1083,4 +1584,178 @@ func sensitiveRectsInFramePx(obs domain.ObservationSnapshot) ([]domain.Rect, err
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+func actionBucketKey(act domain.Action) string {
+	return fmt.Sprintf("%s:%.0f,%.0f:%s:%s",
+		act.Kind,
+		math.Round(act.TargetPoint.X/24.0),
+		math.Round(act.TargetPoint.Y/24.0),
+		strings.TrimSpace(act.Text),
+		strings.Join(act.Keys, "+"),
+	)
+}
+
+const maxBatchAXDriftPx = 20.0
+
+func isNavigationActionKind(kind domain.ActionKind) bool {
+	return kind == domain.ActionOpenURL || kind == domain.ActionOpenApp || kind == domain.ActionFocusWindow
+}
+
+func findFreshMatchingAXElement(fresh []grounding.Element, orig grounding.Element, maxDriftPx float64) (grounding.Element, bool) {
+	origC := orig.Center()
+	var best grounding.Element
+	bestDist := math.Inf(1)
+	found := false
+	for _, cand := range fresh {
+		if !cand.Enabled || cand.Sensitive || !cand.Bounds.Valid() {
+			continue
+		}
+		if cand.Role != orig.Role || cand.Name != orig.Name {
+			continue
+		}
+		if orig.ID != "" && cand.ID != "" && cand.ID != orig.ID {
+			continue
+		}
+		cc := cand.Center()
+		dist := math.Hypot(cc.X-origC.X, cc.Y-origC.Y)
+		if dist <= maxDriftPx && dist < bestDist {
+			best = cand
+			bestDist = dist
+			found = true
+		}
+	}
+	return best, found
+}
+
+func shouldSettleBetweenSubActions(prev, next domain.ActionKind) bool {
+	if next == domain.ActionText || next == domain.ActionPress || next == domain.ActionHotkey {
+		switch prev {
+		case domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick,
+			domain.ActionHotkey, domain.ActionFocusWindow, domain.ActionOpenApp, domain.ActionOpenURL:
+			return true
+		}
+	}
+	return prev == domain.ActionFocusWindow || prev == domain.ActionOpenApp || prev == domain.ActionOpenURL
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func isInteractiveAXRole(role string) bool {
+	r := strings.ToLower(strings.TrimSpace(role))
+	for _, tok := range []string{
+		"button", "link", "hyperlink", "textfield", "textarea", "searchfield",
+		"combobox", "tab", "menuitem", "checkbox", "radio", "switch", "slider", "edit",
+	} {
+		if strings.Contains(r, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func rectsIntersect(a, b domain.Rect) bool {
+	return a.X < b.X+b.Width && a.X+a.Width > b.X &&
+		a.Y < b.Y+b.Height && a.Y+a.Height > b.Y
+}
+
+func filterAndCapAXElements(raw []grounding.Element, windowBounds domain.Rect, limit int) []grounding.Element {
+	if limit <= 0 || len(raw) == 0 {
+		return nil
+	}
+	type rankedElem struct {
+		el    grounding.Element
+		score int
+	}
+	ranked := make([]rankedElem, 0, min(len(raw), limit*2))
+	for _, el := range raw {
+		if el.Sensitive || !el.Enabled || !el.Bounds.Valid() {
+			continue
+		}
+		if strings.TrimSpace(el.Role) == "" && strings.TrimSpace(el.Name) == "" {
+			continue
+		}
+		if windowBounds.Valid() && !rectsIntersect(el.Bounds, windowBounds) {
+			continue
+		}
+		score := 0
+		if el.Focused {
+			score += 100
+		}
+		if isInteractiveAXRole(el.Role) {
+			score += 10
+		}
+		if strings.TrimSpace(el.Name) != "" {
+			score += 2
+		}
+		ranked = append(ranked, rankedElem{el: el, score: score})
+	}
+	slices.SortStableFunc(ranked, func(a, b rankedElem) int {
+		return b.score - a.score
+	})
+	if len(ranked) > limit {
+		ranked = ranked[:limit]
+	}
+	out := make([]grounding.Element, len(ranked))
+	for i, r := range ranked {
+		out[i] = r.el
+	}
+	return out
+}
+
+// waitForNavigationSettle waits for a newly opened URL or application (e.g. cold-launching Safari)
+// to finish coming to the foreground and rendering before Step 2 takes its planning observation.
+// Fast synthetic unit tests (InterStepSettleDelay < 20ms) perform a single immediate capture so
+// deterministic slice-backed mock observers remain 1-to-1.
+func (e *Engine) waitForNavigationSettle(ctx context.Context, startEpoch uint64, before domain.ObservationSnapshot) (domain.ObservationSnapshot, error) {
+	if e.cfg.InterStepSettleDelay < 20*time.Millisecond {
+		return e.captureSafeObservation(ctx, startEpoch)
+	}
+	const (
+		pollInterval   = 220 * time.Millisecond
+		maxWait        = 2400 * time.Millisecond
+		postSwitchWait = 380 * time.Millisecond
+	)
+	deadline := time.Now().Add(maxWait)
+	var last domain.ObservationSnapshot
+	var haveLast bool
+	for {
+		if err := sleepCtx(ctx, pollInterval); err != nil {
+			return domain.ObservationSnapshot{}, err
+		}
+		cand, err := e.captureSafeObservation(ctx, startEpoch)
+		if err != nil {
+			return domain.ObservationSnapshot{}, err
+		}
+		last = cand
+		haveLast = true
+		changed := cand.ActiveWindow.PID != before.ActiveWindow.PID ||
+			cand.ActiveWindow.WindowID != before.ActiveWindow.WindowID ||
+			cand.ActiveWindow.Title != before.ActiveWindow.Title
+		if changed {
+			if err := sleepCtx(ctx, postSwitchWait); err != nil {
+				return domain.ObservationSnapshot{}, err
+			}
+			return e.captureSafeObservation(ctx, startEpoch)
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+	}
+	if haveLast {
+		return last, nil
+	}
+	return e.captureSafeObservation(ctx, startEpoch)
 }

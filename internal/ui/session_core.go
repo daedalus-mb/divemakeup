@@ -206,25 +206,28 @@ type SessionCore struct {
 	startCancel   context.CancelFunc // cancels any in-flight StartLiveSession on StopSession/Close (guarded by opMu)
 	// overlaySyncMu serializes OverlayManager.SetSharingActive* calls strictly outside opMu.
 	// Invariant: NEVER hold opMu and overlaySyncMu simultaneously, and NEVER acquire overlaySyncMu inside mygo.RunOnMain.
-	overlaySyncMu   sync.Mutex
-	sharingStateGen atomic.Uint64
-	cfg             config.Config
-	decisionRouter  *decision.Router
-	onboarding      *control.OnboardingMachine
-	activeEngine    *tutor.TutorEngine
-	activePolicy    *config.SessionPolicy
-	activeSandboxID string
-	prevTargetRect  domain.Rect
-	prevTargetWin   domain.WindowIdentity
-	liveDisplays    []tutor.OverlayGeometry
-	warnThrottleMu  sync.Mutex
-	warnLastLogged  map[string]time.Time
-	sessionSeq      atomic.Uint64
-	consentRev      atomic.Uint64
-	replayVisible   atomic.Bool
-	effectiveLang   atomic.Value // Stores concrete Language for AI Tutor response language (Issue #11).
-	closed          bool
-	closeWg         sync.WaitGroup
+	overlaySyncMu       sync.Mutex
+	sharingStateGen     atomic.Uint64
+	cfg                 config.Config
+	decisionRouter      *decision.Router
+	onboarding          *control.OnboardingMachine
+	activeEngine        *tutor.TutorEngine
+	activePolicy        *config.SessionPolicy
+	activeTranscriptCap realtime.UserTranscriptCapability
+	activeSandboxID     string
+	prevTargetRect      domain.Rect
+	prevTargetWin       domain.WindowIdentity
+	liveDisplays        []tutor.OverlayGeometry
+	warnThrottleMu      sync.Mutex
+	warnLastLogged      map[string]time.Time
+	axRunnerMu          sync.Mutex
+	axRunner            *observe.BoundedAXRunner
+	sessionSeq          atomic.Uint64
+	consentRev          atomic.Uint64
+	replayVisible       atomic.Bool
+	effectiveLang       atomic.Value // Stores concrete Language for AI Tutor response language (Issue #11).
+	closed              bool
+	closeWg             sync.WaitGroup
 
 	pttMu          sync.Mutex
 	pttLease       PTTLease
@@ -2225,6 +2228,7 @@ func (c *SessionCore) StartSandboxSession(ctx context.Context, sandboxID string)
 	}
 	c.activeEngine = eng
 	c.activePolicy = &pol
+	c.activeTranscriptCap = prov.Capabilities().UserTranscriptCap
 	c.activeSandboxID = spec.ID
 	c.prevTargetRect = domain.Rect{}
 	c.prevTargetWin = domain.WindowIdentity{}
@@ -2546,6 +2550,7 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 	}
 	c.activeEngine = eng
 	c.activePolicy = &pol
+	c.activeTranscriptCap = prov.Capabilities().UserTranscriptCap
 	c.activeSandboxID = ""
 	c.prevTargetRect = domain.Rect{}
 	c.prevTargetWin = domain.WindowIdentity{}
@@ -2812,48 +2817,55 @@ func (c *SessionCore) verifyExclusionHealth(ctx context.Context, pol config.Sess
 		}
 		c.exclHealth.BeginRecoveryVerification("explicit_user_session_restart")
 	}
-	probeGen, ok := c.exclHealth.BeginVerifying()
-	if !ok {
-		c.emitIssue(control.NewIssue(control.IssueSelfPollutionDetected))
-		return privacy.ErrSelfPollutedCapture
-	}
+	for attempt := 0; attempt < 2; attempt++ {
+		probeGen, ok := c.exclHealth.BeginVerifying()
+		if !ok {
+			c.emitIssue(control.NewIssue(control.IssueSelfPollutionDetected))
+			return privacy.ErrSelfPollutedCapture
+		}
 
-	out, capErr := c.observer.CaptureDetailed(ctx, pol.CaptureRequest(1920))
-	if errors.Is(capErr, privacy.ErrCaptureBlockedSensitive) {
-		c.emitIssue(control.NewIssue(control.IssueSensitiveWindowPaused))
-		return capErr
-	}
-	if errors.Is(capErr, privacy.ErrNoAuthorizedDisplay) || errors.Is(capErr, privacy.ErrShareDisabled) {
-		c.emitIssue(control.NewIssue(control.IssueNoAuthorizedDisplay))
-		return capErr
-	}
-
-	dispRev, _ := c.overlays.CurrentRevisions()
-	obsRev := max(out.DisplayRevision, dispRev)
-	health := c.exclHealth.RecordObservation(probeGen, obsRev, out.Exclusion, out.SelfPollution, capErr)
-	if errors.Is(capErr, context.Canceled) && health != privacy.HealthBlocked {
-		return capErr
-	}
-	switch health {
-	case privacy.HealthHealthy:
-		return nil
-	case privacy.HealthDegraded:
-		c.emitIssue(control.NewIssue(control.IssueExclusionDegraded))
-		return nil
-	case privacy.HealthBlocked:
-		c.emitIssue(control.NewIssue(control.IssueSelfPollutionDetected))
-		if capErr != nil {
+		out, capErr := c.observer.CaptureDetailed(ctx, pol.CaptureRequest(1920))
+		if errors.Is(capErr, privacy.ErrCaptureBlockedSensitive) {
+			c.emitIssue(control.NewIssue(control.IssueSensitiveWindowPaused))
 			return capErr
 		}
-		return privacy.ErrSelfPollutedCapture
-	default:
-		if capErr != nil {
-			c.emitIssue(control.ClassifyError(capErr))
+		if errors.Is(capErr, privacy.ErrNoAuthorizedDisplay) || errors.Is(capErr, privacy.ErrShareDisabled) {
+			c.emitIssue(control.NewIssue(control.IssueNoAuthorizedDisplay))
 			return capErr
 		}
-		c.emitIssue(control.NewIssue(control.IssueSelfPollutionDetected))
-		return tutor.ErrExclusionUnverified
+
+		dispRev, _ := c.overlays.CurrentRevisions()
+		obsRev := max(out.DisplayRevision, dispRev)
+		health := c.exclHealth.RecordObservation(probeGen, obsRev, out.Exclusion, out.SelfPollution, capErr)
+		if errors.Is(capErr, context.Canceled) && health != privacy.HealthBlocked {
+			return capErr
+		}
+		switch health {
+		case privacy.HealthHealthy:
+			return nil
+		case privacy.HealthDegraded:
+			c.emitIssue(control.NewIssue(control.IssueExclusionDegraded))
+			return nil
+		case privacy.HealthBlocked:
+			c.emitIssue(control.NewIssue(control.IssueSelfPollutionDetected))
+			if capErr != nil {
+				return capErr
+			}
+			return privacy.ErrSelfPollutedCapture
+		default:
+			if attempt == 0 && health == privacy.HealthUnknown && capErr == nil && !out.SelfPollution.Polluted && out.Exclusion != privacy.ExclusionFailed {
+				continue
+			}
+			if capErr != nil {
+				c.emitIssue(control.ClassifyError(capErr))
+				return capErr
+			}
+			c.emitIssue(control.NewIssue(control.IssueSelfPollutionDetected))
+			return tutor.ErrExclusionUnverified
+		}
 	}
+	c.emitIssue(control.NewIssue(control.IssueSelfPollutionDetected))
+	return tutor.ErrExclusionUnverified
 }
 
 // HandleDisplaysChanged reconciles display topology changes atomically (Pi P1-7, P2-3):
@@ -2990,50 +3002,63 @@ func (c *SessionCore) SubmitTextTurnWithCursor(
 }
 
 func (c *SessionCore) capturePhysicalForTurn(ctx context.Context, pol config.SessionPolicy, eng *tutor.TutorEngine) (domain.ObservationSnapshot, error) {
-	if c.exclHealth.NeedsVerification() {
-		if err := c.verifyExclusionHealth(ctx, pol, false); err != nil {
+	var (
+		out       observe.CaptureOutcome
+		dispRev   uint64
+		targetRev uint64
+		health    privacy.ExclusionHealth
+	)
+	for attempt := 0; attempt < 2; attempt++ {
+		if c.exclHealth.NeedsVerification() {
+			if err := c.verifyExclusionHealth(ctx, pol, false); err != nil {
+				return domain.ObservationSnapshot{}, err
+			}
+		}
+		if !c.exclHealth.CanUpload() {
+			c.emitIssue(control.NewIssue(control.IssueSelfPollutionDetected))
+			return domain.ObservationSnapshot{}, tutor.ErrExclusionUnverified
+		}
+
+		probeGen := c.exclHealth.Generation()
+		req := pol.CaptureRequest(1920)
+		req.Epoch = eng.CurrentEpoch()
+		var err error
+		out, err = c.observer.CaptureDetailed(ctx, req)
+		if errors.Is(err, privacy.ErrCaptureBlockedSensitive) {
+			c.SetPrivacyPaused(true)
+			c.AbortPTT(PTTSourceAny, 0, false)
+			eng.SafetyStop(control.StopSourceSensitiveWindow, "sensitive window blocked capture")
+			c.emitIssue(control.NewIssue(control.IssueSensitiveWindowPaused))
 			return domain.ObservationSnapshot{}, err
 		}
-	}
-	if !c.exclHealth.CanUpload() {
-		c.emitIssue(control.NewIssue(control.IssueSelfPollutionDetected))
-		return domain.ObservationSnapshot{}, tutor.ErrExclusionUnverified
-	}
-
-	probeGen := c.exclHealth.Generation()
-	req := pol.CaptureRequest(1920)
-	req.Epoch = eng.CurrentEpoch()
-	out, err := c.observer.CaptureDetailed(ctx, req)
-	if errors.Is(err, privacy.ErrCaptureBlockedSensitive) {
-		c.SetPrivacyPaused(true)
-		c.AbortPTT(PTTSourceAny, 0, false)
-		eng.SafetyStop(control.StopSourceSensitiveWindow, "sensitive window blocked capture")
-		c.emitIssue(control.NewIssue(control.IssueSensitiveWindowPaused))
-		return domain.ObservationSnapshot{}, err
-	}
-	dispRev, targetRev := c.overlays.CurrentRevisions()
-	obsRev := max(out.DisplayRevision, dispRev)
-	if errors.Is(err, privacy.ErrSelfPollutedCapture) || errors.Is(err, privacy.ErrExclusionFailed) {
-		c.exclHealth.RecordObservation(probeGen, obsRev, out.Exclusion, out.SelfPollution, err)
-		c.AbortPTT(PTTSourceAny, 0, false)
-		eng.SafetyStop(control.StopSourceSelfPollution, "self-pollution or exclusion failure")
-		c.emitIssue(control.NewIssue(control.IssueSelfPollutionDetected))
-		return domain.ObservationSnapshot{}, err
-	}
-	health := c.exclHealth.RecordObservation(probeGen, obsRev, out.Exclusion, out.SelfPollution, err)
-	if err != nil {
-		c.emitIssue(control.ClassifyError(err))
-		return domain.ObservationSnapshot{}, err
-	}
-	// Fail-closed on ANY state other than Healthy or Degraded (including Unknown/Verifying/Blocked; Pi P2-1).
-	if health != privacy.HealthHealthy && health != privacy.HealthDegraded {
-		c.AbortPTT(PTTSourceAny, 0, false)
-		eng.SafetyStop(control.StopSourceSelfPollution, "exclusion health unverified or blocked")
-		c.emitIssue(control.NewIssue(control.IssueSelfPollutionDetected))
-		if health == privacy.HealthBlocked {
-			return domain.ObservationSnapshot{}, privacy.ErrSelfPollutedCapture
+		dispRev, targetRev = c.overlays.CurrentRevisions()
+		obsRev := max(out.DisplayRevision, dispRev)
+		if errors.Is(err, privacy.ErrSelfPollutedCapture) || errors.Is(err, privacy.ErrExclusionFailed) {
+			c.exclHealth.RecordObservation(probeGen, obsRev, out.Exclusion, out.SelfPollution, err)
+			c.AbortPTT(PTTSourceAny, 0, false)
+			eng.SafetyStop(control.StopSourceSelfPollution, "self-pollution or exclusion failure")
+			c.emitIssue(control.NewIssue(control.IssueSelfPollutionDetected))
+			return domain.ObservationSnapshot{}, err
 		}
-		return domain.ObservationSnapshot{}, tutor.ErrExclusionUnverified
+		health = c.exclHealth.RecordObservation(probeGen, obsRev, out.Exclusion, out.SelfPollution, err)
+		if err != nil {
+			c.emitIssue(control.ClassifyError(err))
+			return domain.ObservationSnapshot{}, err
+		}
+		if attempt == 0 && health == privacy.HealthUnknown && !out.SelfPollution.Polluted && out.Exclusion != privacy.ExclusionFailed {
+			continue
+		}
+		// Fail-closed on ANY state other than Healthy or Degraded (including Unknown/Verifying/Blocked; Pi P2-1).
+		if health != privacy.HealthHealthy && health != privacy.HealthDegraded {
+			c.AbortPTT(PTTSourceAny, 0, false)
+			eng.SafetyStop(control.StopSourceSelfPollution, "exclusion health unverified or blocked")
+			c.emitIssue(control.NewIssue(control.IssueSelfPollutionDetected))
+			if health == privacy.HealthBlocked {
+				return domain.ObservationSnapshot{}, privacy.ErrSelfPollutedCapture
+			}
+			return domain.ObservationSnapshot{}, tutor.ErrExclusionUnverified
+		}
+		break
 	}
 	if health == privacy.HealthDegraded {
 		c.emitIssue(control.NewIssue(control.IssueExclusionDegraded))
@@ -4630,6 +4655,96 @@ func (c *SessionCore) IsStandaloneSTTSession() bool {
 	pol := c.activePolicy
 	c.opMu.Unlock()
 	return pol != nil && pol.Provider() == config.ProviderCustom && pol.Speech().CanTranscribeAudio()
+}
+
+// IsBatchFinalUserTranscriptSession reports whether the active session's provider emits complete
+// final user transcripts per turn (e.g. Qwen & OpenAI Realtime) rather than streaming partials,
+// allowing 0ms voice-to-execution dispatch without waiting for a settle debounce.
+func (c *SessionCore) IsBatchFinalUserTranscriptSession() bool {
+	if c == nil {
+		return false
+	}
+	c.opMu.Lock()
+	active := c.activeEngine != nil && c.activePolicy != nil
+	capVal := c.activeTranscriptCap
+	c.opMu.Unlock()
+	return active && capVal == realtime.UserTranscriptBatchFinal
+}
+
+// ShouldClientAutoEndpoint reports whether unified-bar/toggle PTT should apply client-side
+// adaptive silence endpointing without risking double-commits against server-side VAD.
+func (c *SessionCore) ShouldClientAutoEndpoint() bool {
+	if c == nil {
+		return false
+	}
+	c.opMu.Lock()
+	pol := c.activePolicy
+	c.opMu.Unlock()
+	if pol == nil {
+		return false
+	}
+	if pol.Provider() == config.ProviderCustom {
+		return pol.Speech().CanTranscribeAudio()
+	}
+	switch pol.Provider() {
+	case config.ProviderMock, config.ProviderQwen, config.ProviderOpenAI, config.ProviderGemini:
+		// All verified manual-VAD / turn_detection:null providers.
+		return true
+	default:
+		return false
+	}
+}
+
+// QueryActiveWindowIdentity returns the current foreground window identity using the read-only
+// observer without performing a full accessibility tree snapshot.
+func (c *SessionCore) QueryActiveWindowIdentity(ctx context.Context) (domain.WindowIdentity, error) {
+	if c == nil || c.observer == nil {
+		return domain.WindowIdentity{}, errors.New("session: read-only screen observer unavailable")
+	}
+	type activeWindowQuerier interface {
+		ActiveWindow(ctx context.Context, excludePID int) (domain.WindowIdentity, error)
+	}
+	awq, ok := c.observer.(activeWindowQuerier)
+	if !ok {
+		return domain.WindowIdentity{}, observe.ErrAXUnsupported
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return awq.ActiveWindow(ctx, 0)
+}
+
+// QueryActiveWindowElements captures strictly read-only accessibility/UIA controls for the
+// current foreground target window under a bounded timeout runner so hung apps never stall UI.
+func (c *SessionCore) QueryActiveWindowElements(ctx context.Context) (domain.WindowIdentity, observe.AXSnapshot, error) {
+	if c == nil || c.observer == nil {
+		return domain.WindowIdentity{}, observe.AXSnapshot{}, errors.New("session: read-only screen observer unavailable")
+	}
+	type activeWindowQuerier interface {
+		ActiveWindow(ctx context.Context, excludePID int) (domain.WindowIdentity, error)
+	}
+	awq, ok := c.observer.(activeWindowQuerier)
+	if !ok {
+		return domain.WindowIdentity{}, observe.AXSnapshot{}, observe.ErrAXUnsupported
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	win, err := awq.ActiveWindow(ctx, 0)
+	if err != nil {
+		return domain.WindowIdentity{}, observe.AXSnapshot{}, err
+	}
+	if win.PID <= 0 {
+		return win, observe.AXSnapshot{}, errors.New("session: active window PID unavailable")
+	}
+	c.axRunnerMu.Lock()
+	if c.axRunner == nil {
+		c.axRunner = observe.NewBoundedAXRunner(2, 400*time.Millisecond)
+	}
+	runner := c.axRunner
+	c.axRunnerMu.Unlock()
+	snap, err := observe.SnapshotUIElements(ctx, runner, win.PID)
+	return win, snap, err
 }
 
 const (

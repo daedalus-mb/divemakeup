@@ -221,7 +221,7 @@ var platformRegistry = []PlatformSpec{
 		DecisionBackend:          DecisionBackendStructured,
 		DecisionBaseURL:          "https://openrouter.ai/api/v1",
 		VisionModel:              "openrouter/free",
-		VisionModels:             []string{"openrouter/free", "google/gemini-3.5-flash", "anthropic/claude-sonnet-5-5", "openai/gpt-6.2-sol"},
+		VisionModels:             []string{"openrouter/free", "google/gemini-3.5-flash", "anthropic/claude-sonnet-5-5", "openai/gpt-6.2-sol", "google/gemini-2.5-flash", "openai/gpt-4o"},
 		PlannerModel:             "openrouter/free",
 		PlannerProtocol:          CustomProtocolOpenAI,
 		SupportsRealtimeWS:       false,
@@ -352,7 +352,7 @@ func PlatformPrimaryModelPresets(id PlatformID) (PlatformModelRole, []string) {
 	case PlatformDoubao:
 		return PlatformModelRoleRealtime, []string{"1.3.0.0", "Doubao-Seed-Realtime-1.0"}
 	case PlatformOpenRouter:
-		return PlatformModelRoleVisionPlanner, []string{"openrouter/free", "google/gemini-3.5-flash", "anthropic/claude-sonnet-5-5", "openai/gpt-6.2-sol"}
+		return PlatformModelRoleVisionPlanner, []string{"openrouter/free", "google/gemini-3.5-flash", "anthropic/claude-sonnet-5-5", "openai/gpt-6.2-sol", "google/gemini-2.5-flash", "openai/gpt-4o"}
 	case PlatformSiliconFlow:
 		return PlatformModelRoleVisionPlanner, []string{"Qwen/Qwen3-VL-8B-Instruct", "Qwen/Qwen3-VL-32B-Instruct"}
 	case PlatformDeepSeek:
@@ -366,6 +366,30 @@ func PlatformPrimaryModelPresets(id PlatformID) (PlatformModelRole, []string) {
 	default:
 		return "", nil
 	}
+}
+
+// OpenRouterUpstreamProviderID extracts the normalized upstream provider consent identifier
+// from an OpenRouter model slug (e.g. "google/gemini-2.5-flash" -> "google",
+// "mistralai/pixtral-large" -> "mistralai", "openrouter/free" -> "openrouter-auto").
+// Always returns a non-empty consent ID so OpenRouter screenshot routing fails closed
+// unless both OpenRouter and its upstream provider (or meta-router) are consented.
+func OpenRouterUpstreamProviderID(model string) string {
+	trimmed := strings.TrimSpace(model)
+	if trimmed == "" {
+		return "openrouter-auto"
+	}
+	idx := strings.IndexByte(trimmed, '/')
+	if idx <= 0 {
+		return "openrouter-auto"
+	}
+	prefix := strings.ToLower(strings.TrimSpace(trimmed[:idx]))
+	if prefix == "" || prefix == "openrouter" {
+		return "openrouter-auto"
+	}
+	if norm := NormalizeAIProviderConsentID(prefix); norm != "" {
+		return norm
+	}
+	return "openrouter-auto"
 }
 
 // PlatformPlannerModelPresets returns optional L3 Planner/Vision presets compatible with the
@@ -668,6 +692,7 @@ func buildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 	cfg.Speech.TTSEnabled = false
 	cfg.Speech.TTSProvider = SpeechTTSNone
 	cfg.Planner.Enabled = false
+	cfg.Planner.SendImage = false
 	cfg.Planner.CLIBridge = ""
 	cfg.Planner.CLIBridgeModel = ""
 	cfg.Planner.CLIBridgeTier2OptIn = false
@@ -705,6 +730,7 @@ func buildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 		cfg.Decision.StructuredURL = baseURL
 		cfg.Decision.StructuredModel = spec.DecisionModel
 		cfg.Planner.Enabled = true
+		cfg.Planner.SendImage = true
 		cfg.Planner.Protocol = spec.PlannerProtocol
 		cfg.Planner.BaseURL = baseURL
 		cfg.Planner.Model = spec.PlannerModel
@@ -730,6 +756,7 @@ func buildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 		cfg.Decision.Backend = spec.DecisionBackend
 		cfg.Decision.GeminiModel = spec.DecisionModel
 		cfg.Planner.Enabled = true
+		cfg.Planner.SendImage = true
 		cfg.Planner.Protocol = spec.PlannerProtocol
 		cfg.Planner.BaseURL = spec.DefaultBaseURL
 		cfg.Planner.Model = spec.PlannerModel
@@ -756,6 +783,7 @@ func buildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 		cfg.Decision.OpenAIURL = spec.DecisionBaseURL
 		cfg.Decision.OpenAIModel = spec.DecisionModel
 		cfg.Planner.Enabled = true
+		cfg.Planner.SendImage = true
 		cfg.Planner.Protocol = spec.PlannerProtocol
 		cfg.Planner.BaseURL = spec.DefaultBaseURL
 		cfg.Planner.Model = spec.PlannerModel
@@ -821,6 +849,7 @@ func buildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 		cfg.Grounding.BaseURL = spec.DefaultBaseURL
 		cfg.Grounding.Model = visionModel
 		cfg.Planner.Enabled = true
+		cfg.Planner.SendImage = true
 		cfg.Planner.Protocol = spec.PlannerProtocol
 		cfg.Planner.BaseURL = spec.DefaultBaseURL
 		cfg.Planner.Model = plannerModel
@@ -881,6 +910,7 @@ func buildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 		cfg.Decision.StructuredURL = spec.DecisionBaseURL
 		cfg.Decision.StructuredModel = spec.DecisionModel
 		cfg.Planner.Enabled = true
+		cfg.Planner.SendImage = true
 		cfg.Planner.Protocol = spec.PlannerProtocol
 		cfg.Planner.BaseURL = spec.DefaultBaseURL
 		cfg.Planner.Model = plannerModel
@@ -910,6 +940,7 @@ func buildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 		cfg.Decision.StructuredURL = spec.DecisionBaseURL
 		cfg.Decision.StructuredModel = spec.DecisionModel
 		cfg.Planner.Enabled = true
+		cfg.Planner.SendImage = true
 		cfg.Planner.Protocol = spec.PlannerProtocol
 		cfg.Planner.BaseURL = spec.DefaultBaseURL
 		cfg.Planner.Model = plannerModel

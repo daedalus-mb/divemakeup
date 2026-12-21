@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"net/url"
 	"runtime"
 	"slices"
 	"strings"
@@ -834,6 +835,10 @@ func mapVisualActionKind(kind domain.ActionKind) string {
 		return "type"
 	case domain.ActionFocusWindow:
 		return "focus_window"
+	case domain.ActionOpenURL:
+		return "open_url"
+	case domain.ActionOpenApp:
+		return "open_app"
 	default:
 		return ""
 	}
@@ -874,7 +879,7 @@ func sanitizeBadgeString(s string, maxRunes int) string {
 
 func isNonPointerVisualAction(kind domain.ActionKind) bool {
 	switch kind {
-	case domain.ActionText, domain.ActionHotkey, domain.ActionPress, domain.ActionFocusWindow:
+	case domain.ActionText, domain.ActionHotkey, domain.ActionPress, domain.ActionFocusWindow, domain.ActionOpenURL, domain.ActionOpenApp:
 		return true
 	default:
 		return false
@@ -900,6 +905,11 @@ func sanitizeActionVisualBadge(proposal domain.ActionProposal) string {
 		return "Typing"
 	case domain.ActionFocusWindow:
 		return "Focus"
+	case domain.ActionOpenURL:
+		// Zero-secret invariant: NEVER echo URL query params or tokens in visual badges.
+		return "Open URL"
+	case domain.ActionOpenApp:
+		return "Open App"
 	case domain.ActionHotkey, domain.ActionPress:
 		fallback := "Hotkey"
 		if proposal.Action.Kind == domain.ActionPress {
@@ -998,7 +1008,7 @@ func (b *SafetyBroker) recordActionVisualLocked(phase string, epoch uint64, prop
 				av.TargetX = proposal.Action.TargetPoint.X
 				av.TargetY = proposal.Action.TargetPoint.Y
 			}
-		case domain.ActionText, domain.ActionHotkey, domain.ActionPress, domain.ActionFocusWindow:
+		case domain.ActionText, domain.ActionHotkey, domain.ActionPress, domain.ActionFocusWindow, domain.ActionOpenURL, domain.ActionOpenApp:
 			if proposal.Action.TargetPoint.X == 0 && proposal.Action.TargetPoint.Y == 0 {
 				if targetWin != nil && targetWin.Bounds.Valid() {
 					cx := targetWin.Bounds.X + targetWin.Bounds.Width/2
@@ -1039,7 +1049,7 @@ func (b *SafetyBroker) HandleTakeover(reason domain.RevocationReason, detail str
 	t0 := b.nowFn()
 	b.stopping.Store(true)
 	ev := b.epochs.Revoke(reason, detail)
-	b.cancelInflight()
+	canceledInflight := b.cancelInflight()
 	t1 := b.nowFn()
 
 	// Record human quiet period when physical takeover or Esc interrupt occurs.
@@ -1051,7 +1061,11 @@ func (b *SafetyBroker) HandleTakeover(reason domain.RevocationReason, detail str
 	// Invalidate all pending challenges and repeat-click history under state lock.
 	b.mu.Lock()
 	b.recentClicks = nil
-	b.recordActionVisualLocked("takeover", ev.NewEpoch, domain.ActionProposal{}, nil, domain.CompositionLayout{}, "You took over")
+	hadActiveWork := canceledInflight || len(b.challenges) > 0 || b.hasActiveActionLocked() ||
+		(b.lastActionVisual != nil && (b.lastActionVisual.Phase == "executing" || b.lastActionVisual.Phase == "pending_approval"))
+	if hadActiveWork {
+		b.recordActionVisualLocked("takeover", ev.NewEpoch, domain.ActionProposal{}, nil, domain.CompositionLayout{}, "You took over")
+	}
 	clearedChallenges := len(b.challenges) > 0
 	for id, ch := range b.challenges {
 		b.finishPendingActionWithReasonLocked(ch.actionID, domain.OutcomeRejected, "broker takeover revoked")
@@ -1141,6 +1155,22 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 			return b.rejected(proposal, wrap.Error()), wrap
 		}
 		proposal.Action.Keys = canonKeys
+	}
+
+	if proposal.Action.Kind == domain.ActionOpenURL {
+		cleanURL, err := domain.ValidateOpenURLTarget(proposal.Action.Text)
+		if err != nil {
+			wrap := fmt.Errorf("%w: %v", ErrUnsupportedAction, err)
+			return b.rejected(proposal, wrap.Error()), wrap
+		}
+		proposal.Action.Text = cleanURL
+	} else if proposal.Action.Kind == domain.ActionOpenApp {
+		cleanApp, _, err := domain.ValidateOpenAppTarget(proposal.Action.Text)
+		if err != nil {
+			wrap := fmt.Errorf("%w: %v", ErrUnsupportedAction, err)
+			return b.rejected(proposal, wrap.Error()), wrap
+		}
+		proposal.Action.Text = cleanApp
 	}
 
 	if err := validateActionSyntax(proposal.Action); err != nil {
@@ -1989,8 +2019,10 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 			}
 			keyHolds = append(keyHolds, pendingHold{name: k, gen: gen})
 		}
-		if proposal.Action.MouseButton != "" {
-			gen, err := b.ledger.BeginButtonHold(proposal.Epoch, proposal.Action.MouseButton)
+		holdBtn := effectiveHoldMouseButton(proposal.Action)
+		if holdBtn != "" {
+			proposal.Action.MouseButton = holdBtn
+			gen, err := b.ledger.BeginButtonHold(proposal.Epoch, holdBtn)
 			if err != nil {
 				rollbackPendingHolds()
 				b.ledgerDegraded.Store(true)
@@ -1999,7 +2031,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 				finishAction(domain.OutcomeFailed, reason)
 				return b.rejected(proposal, reason), err
 			}
-			btnHold = &pendingHold{name: proposal.Action.MouseButton, gen: gen}
+			btnHold = &pendingHold{name: holdBtn, gen: gen}
 		}
 	}
 
@@ -2142,6 +2174,24 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 	return res, err
 }
 
+// effectiveHoldMouseButton returns the canonical OS mouse button name for hold ledger tracking
+// so empty MouseButton values on Click/DoubleClick/Drag always record and release "left" and
+// RightClick always records and releases "right".
+func effectiveHoldMouseButton(act domain.Action) string {
+	btn := strings.ToLower(strings.TrimSpace(act.MouseButton))
+	switch act.Kind {
+	case domain.ActionRightClick:
+		return "right"
+	case domain.ActionClick, domain.ActionDoubleClick, domain.ActionDrag:
+		if btn == "" {
+			return "left"
+		}
+		return btn
+	default:
+		return btn
+	}
+}
+
 func (b *SafetyBroker) mintChallenge(
 	proposal domain.ActionProposal,
 	target approvalTarget,
@@ -2279,6 +2329,19 @@ func canonicalApprovalSummary(act domain.Action, target domain.WindowIdentity) s
 	case domain.ActionText:
 		// Never display raw typed text (could contain sensitive strings); display byte length only.
 		base = fmt.Sprintf("type text (%d bytes) in %s", len(act.Text), appName)
+	case domain.ActionOpenURL:
+		// Never display path tokens, query params, fragments, or embedded tokens in approval summaries.
+		redactedURL := "invalid-url"
+		if u, err := url.Parse(act.Text); err == nil && u.Scheme != "" && u.Host != "" {
+			if u.Path == "" || u.Path == "/" {
+				redactedURL = u.Scheme + "://" + u.Host
+			} else {
+				redactedURL = u.Scheme + "://" + u.Host + "/*"
+			}
+		}
+		base = fmt.Sprintf("open_url %s", redactedURL)
+	case domain.ActionOpenApp:
+		base = fmt.Sprintf("open_app %q", act.Text)
 	default:
 		base = fmt.Sprintf("%s in %s", act.Kind, appName)
 	}
@@ -2530,13 +2593,45 @@ func (b *SafetyBroker) clearInflightCancel() {
 	b.cancelMu.Unlock()
 }
 
-func (b *SafetyBroker) cancelInflight() {
+// HasActiveWork reports whether SafetyBroker currently holds any active or pending action,
+// pending approval challenge, active write lease, or owned InputLedger entry.
+func (b *SafetyBroker) HasActiveWork() bool {
+	if b == nil {
+		return false
+	}
+	b.cancelMu.Lock()
+	hasInflight := b.inflightCancel != nil
+	b.cancelMu.Unlock()
+	if hasInflight {
+		return true
+	}
+	b.mu.Lock()
+	active := b.writeOwnerID != "" || len(b.challenges) > 0 || b.hasActiveActionLocked()
+	b.mu.Unlock()
+	if active {
+		return true
+	}
+	return b.ledger != nil && b.ledger.HasOwned()
+}
+
+func (b *SafetyBroker) hasActiveActionLocked() bool {
+	for _, rec := range b.actions {
+		if rec.state == actionPending || rec.state == actionDispatching {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *SafetyBroker) cancelInflight() bool {
 	b.cancelMu.Lock()
 	cancel := b.inflightCancel
 	b.cancelMu.Unlock()
 	if cancel != nil {
 		cancel()
+		return true
 	}
+	return false
 }
 
 func (b *SafetyBroker) rejected(proposal domain.ActionProposal, reason string) domain.ActionResult {
@@ -2813,6 +2908,16 @@ func validateActionSyntax(a domain.Action) error {
 	if a.Kind == domain.ActionFocusWindow && strings.TrimSpace(a.TargetWindowID) == "" {
 		return fmt.Errorf("%w: focus_window requires target_window_id", ErrUnsupportedAction)
 	}
+	if a.Kind == domain.ActionOpenURL {
+		if _, err := domain.ValidateOpenURLTarget(a.Text); err != nil {
+			return fmt.Errorf("%w: %v", ErrUnsupportedAction, err)
+		}
+	}
+	if a.Kind == domain.ActionOpenApp {
+		if _, _, err := domain.ValidateOpenAppTarget(a.Text); err != nil {
+			return fmt.Errorf("%w: %v", ErrUnsupportedAction, err)
+		}
+	}
 	if !finiteFloat(a.TargetPoint.X) || !finiteFloat(a.TargetPoint.Y) ||
 		!finiteFloat(a.EndPoint.X) || !finiteFloat(a.EndPoint.Y) ||
 		!finiteFloat(a.DeltaX) || !finiteFloat(a.DeltaY) {
@@ -2851,7 +2956,17 @@ func minimumRisk(a domain.Action) (domain.ActionRisk, bool, error) {
 			return domain.RiskL2Interactive, false, nil
 		}
 		return domain.RiskL1LowImpact, false, nil
-	case domain.ActionScroll, domain.ActionRelease:
+	case domain.ActionScroll, domain.ActionRelease, domain.ActionOpenURL:
+		return domain.RiskL1LowImpact, false, nil
+	case domain.ActionOpenApp:
+		_, highRiskShell, err := domain.ValidateOpenAppTarget(a.Text)
+		if err != nil {
+			return domain.RiskL3HighRisk, true, fmt.Errorf("%w: %v", ErrUnsupportedAction, err)
+		}
+		if highRiskShell {
+			// Escalate to L3 isolated physical-pointer approval (irreversible=false so conservative mode prompts instead of outright rejecting).
+			return domain.RiskL3HighRisk, false, nil
+		}
 		return domain.RiskL1LowImpact, false, nil
 	case domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick,
 		domain.ActionDrag, domain.ActionText, domain.ActionPress,

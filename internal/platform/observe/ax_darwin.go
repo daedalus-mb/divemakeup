@@ -5,7 +5,6 @@ package observe
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -22,6 +21,8 @@ const (
 	kAXValueCGPointType   = 1
 	kAXValueCGSizeType    = 2
 	axMaxDepth            = 5
+	axWebMaxDepth         = 12
+	axMaxVisits           = 260
 	axMaxElements         = 96
 )
 
@@ -198,13 +199,29 @@ func SnapshotUIElements(ctx context.Context, runner *BoundedAXRunner, pid int) (
 		}
 		defer darwinAXCFRelease(childrenAttr)
 
-		var walk func(elem uintptr, depth int, parentTitle string, ancestorSensitive bool)
-		walk = func(elem uintptr, depth int, parentTitle string, ancestorSensitive bool) {
-			if depth > axMaxDepth || len(snap.Elements) >= axMaxElements {
+		rootBounds, rootBoundsValid := readAXBounds(rootWin)
+		visits := 0
+		var sensitiveElems, webInteractive, chromeInteractive, otherElems []UIElement
+
+		var walk func(elem uintptr, depth, maxDepth int, inWeb bool, parentTitle string, ancestorSensitive bool)
+		walk = func(elem uintptr, depth, maxDepth int, inWeb bool, parentTitle string, ancestorSensitive bool) {
+			if visits >= axMaxVisits {
 				snap.Truncated = true
 				return
 			}
+			if depth > maxDepth {
+				snap.Truncated = true
+				return
+			}
+			visits++
+
 			role := readAXStringAttr(elem, "AXRole")
+			nextInWeb := inWeb || isWebAreaAXRole(role)
+			nextMaxDepth := maxDepth
+			if nextInWeb || isDeepAXContainerRole(role) {
+				nextMaxDepth = max(nextMaxDepth, axWebMaxDepth)
+			}
+
 			sensitive := ancestorSensitive || isSensitiveAXRole(role)
 			rawName := ""
 			if !sensitive {
@@ -223,20 +240,45 @@ func SnapshotUIElements(ctx context.Context, runner *BoundedAXRunner, pid int) (
 				cleanName = SanitizeAXLabelWithLimit(rawName, MaxAXNameRunes)
 				cleanParent = parentTitle
 			}
+			interactive := isInteractiveAXRole(role)
 			if bounds, ok := readAXBounds(elem); ok {
-				if sensitive || cleanName != "" || strings.Contains(strings.ToLower(role), "button") {
-					snap.Elements = append(snap.Elements, UIElement{
-						ID:          fmt.Sprintf("ax-%d-%d", pid, len(snap.Elements)+1),
+				if sensitive || interactive || cleanName != "" {
+					el := UIElement{
 						Role:        role,
 						Name:        cleanName,
 						ParentTitle: cleanParent,
 						Bounds:      bounds,
 						Enabled:     !sensitive,
 						Sensitive:   sensitive,
-					})
+					}
+					switch {
+					case sensitive:
+						sensitiveElems = append(sensitiveElems, el)
+					case interactive && axBoundsVisibleInWindow(bounds, rootBounds, rootBoundsValid):
+						if nextInWeb {
+							webInteractive = append(webInteractive, el)
+						} else {
+							chromeInteractive = append(chromeInteractive, el)
+						}
+					case cleanName != "" || strings.Contains(strings.ToLower(role), "button"):
+						otherElems = append(otherElems, el)
+					}
 				}
 			}
-			if sensitive || depth == axMaxDepth || len(snap.Elements) >= axMaxElements {
+			if sensitive || depth >= nextMaxDepth || visits >= axMaxVisits {
+				if !sensitive {
+					if visits >= axMaxVisits {
+						snap.Truncated = true
+					} else if depth >= nextMaxDepth {
+						var childArr uintptr
+						if axCopyAttributeValue(elem, childrenAttr, &childArr) == 0 && childArr != 0 {
+							if darwinAXCFArrayCount(childArr) > 0 {
+								snap.Truncated = true
+							}
+							darwinAXCFRelease(childArr)
+						}
+					}
+				}
 				return
 			}
 			nextParent := cleanParent
@@ -250,18 +292,23 @@ func SnapshotUIElements(ctx context.Context, runner *BoundedAXRunner, pid int) (
 			defer darwinAXCFRelease(arr)
 			n := darwinAXCFArrayCount(arr)
 			for i := int64(0); i < n; i++ {
-				if len(snap.Elements) >= axMaxElements {
+				if visits >= axMaxVisits {
 					snap.Truncated = true
 					break
 				}
 				child := darwinAXCFArrayAt(arr, i)
 				if child != 0 {
-					walk(child, depth+1, nextParent, sensitive)
+					walk(child, depth+1, nextMaxDepth, nextInWeb, nextParent, sensitive)
 				}
 			}
 		}
 
-		walk(rootWin, 0, "", false)
+		walk(rootWin, 0, axMaxDepth, false, "", false)
+		merged, mergedTruncated := mergePrioritizedAXElements(pid, axMaxElements, sensitiveElems, webInteractive, chromeInteractive, otherElems)
+		snap.Elements = merged
+		if mergedTruncated {
+			snap.Truncated = true
+		}
 		return snap, nil
 	})
 }

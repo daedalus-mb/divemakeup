@@ -40,6 +40,7 @@ const (
 	maxAudioChunkBytes     = 9600 // 200ms @ 24kHz mono PCM16LE
 	eventChannelSize       = 128
 	maxResponseBindings    = 256
+	maxAudioItemBindings   = 64
 )
 
 const defaultTutorInstructions = `You are Dive Makeup, a read-only real-time visual desktop tutor.
@@ -105,25 +106,28 @@ type Provider struct {
 	eventsMu sync.Mutex
 	closedEv bool
 
-	mu               sync.Mutex
-	used             bool
-	closed           bool
-	connected        bool
-	policy           config.SessionPolicy
-	httpClient       *http.Client
-	conn             *websocket.Conn
-	connCancel       context.CancelFunc
-	writeMu          sync.Mutex
-	eventSeq         atomic.Uint64
-	activeEpoch      uint64
-	revokedEpoch     uint64
-	activeTurnID     string
-	pendingTurns     []*turnBinding
-	respBindings     map[string]*turnBinding
-	respOrder        []string
-	clientEvents     map[string]clientEventBinding
-	clientEventOrder []string
-	wg               sync.WaitGroup
+	mu                  sync.Mutex
+	used                bool
+	closed              bool
+	connected           bool
+	policy              config.SessionPolicy
+	httpClient          *http.Client
+	conn                *websocket.Conn
+	connCancel          context.CancelFunc
+	writeMu             sync.Mutex
+	eventSeq            atomic.Uint64
+	activeEpoch         uint64
+	revokedEpoch        uint64
+	activeTurnID        string
+	pendingTurns        []*turnBinding
+	pendingAudioCommits []*turnBinding
+	audioItemBindings   map[string]*turnBinding
+	audioItemOrder      []string
+	respBindings        map[string]*turnBinding
+	respOrder           []string
+	clientEvents        map[string]clientEventBinding
+	clientEventOrder    []string
+	wg                  sync.WaitGroup
 }
 
 // NewProvider creates a single-use OpenAI Realtime WebSocket provider.
@@ -144,11 +148,12 @@ func NewProvider(opts Options) (*Provider, error) {
 		opts.WriteTimeout = defaultWriteTimeout
 	}
 	return &Provider{
-		opts:         opts,
-		budget:       opts.Budget,
-		events:       make(chan realtime.Event, eventChannelSize),
-		respBindings: make(map[string]*turnBinding, 16),
-		clientEvents: make(map[string]clientEventBinding, 32),
+		opts:              opts,
+		budget:            opts.Budget,
+		events:            make(chan realtime.Event, eventChannelSize),
+		audioItemBindings: make(map[string]*turnBinding, maxAudioItemBindings),
+		respBindings:      make(map[string]*turnBinding, 16),
+		clientEvents:      make(map[string]clientEventBinding, 32),
 	}, nil
 }
 
@@ -171,6 +176,7 @@ func (p *Provider) Capabilities() realtime.ProviderCapabilities {
 		SupportsResponseCancel:        true,
 		SupportsAudioTruncate:         false,
 		SupportsTextTurn:              true,
+		UserTranscriptCap:             realtime.UserTranscriptBatchFinal,
 		MaxImageBase64Bytes:           MaxImageBase64Bytes,
 		TargetMicSampleRate:           InputSampleRateHz,
 		OutputSampleRate:              OutputSampleRateHz,
@@ -444,6 +450,9 @@ func (p *Provider) sendSessionUpdate(ctx context.Context, model string) error {
 					"type": "audio/pcm",
 					"rate": InputSampleRateHz,
 				},
+				"transcription": map[string]any{
+					"model": "gpt-4o-mini-transcribe",
+				},
 				"turn_detection": nil,
 			},
 			"output": map[string]any{
@@ -599,12 +608,32 @@ func (p *Provider) SubmitTurn(ctx context.Context, in realtime.TurnInput) error 
 		}
 	}
 	if hasAudio {
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return ErrProviderClosed
+		}
+		if in.Epoch <= p.revokedEpoch {
+			p.mu.Unlock()
+			return ErrEpochRevoked
+		}
+		p.pendingAudioCommits = append(p.pendingAudioCommits, binding)
+		p.mu.Unlock()
+
 		evtID := p.nextEventID()
 		p.trackClientEvent(evtID, binding, false)
 		if err := p.sendJSON(ctx, map[string]any{
 			"event_id": evtID,
 			"type":     "input_audio_buffer.commit",
 		}); err != nil {
+			p.mu.Lock()
+			for i, pending := range p.pendingAudioCommits {
+				if pending == binding {
+					p.pendingAudioCommits = append(p.pendingAudioCommits[:i], p.pendingAudioCommits[i+1:]...)
+					break
+				}
+			}
+			p.mu.Unlock()
 			return err
 		}
 	}
@@ -656,12 +685,25 @@ func (p *Provider) CancelTurn(ctx context.Context, prevEpoch, newEpoch uint64) e
 	if prevEpoch > p.revokedEpoch {
 		p.revokedEpoch = prevEpoch
 	}
+	if p.activeEpoch <= p.revokedEpoch {
+		p.activeTurnID = ""
+	}
 	if newEpoch > p.activeEpoch {
 		p.activeEpoch = newEpoch
 	}
 	for _, pending := range p.pendingTurns {
 		if pending.Epoch <= p.revokedEpoch {
 			pending.Revoked = true
+		}
+	}
+	for _, pending := range p.pendingAudioCommits {
+		if pending.Epoch <= p.revokedEpoch {
+			pending.Revoked = true
+		}
+	}
+	for _, id := range p.audioItemOrder {
+		if b := p.audioItemBindings[id]; b != nil && b.Epoch <= p.revokedEpoch {
+			b.Revoked = true
 		}
 	}
 	var cancelRespID string
@@ -755,6 +797,7 @@ func (p *Provider) readLoop(ctx context.Context, conn *websocket.Conn) {
 
 type serverMessage struct {
 	Type       string `json:"type"`
+	ItemID     string `json:"item_id"`
 	ResponseID string `json:"response_id"`
 	Delta      string `json:"delta"`
 	Text       string `json:"text"`
@@ -762,7 +805,12 @@ type serverMessage struct {
 	Name       string `json:"name"`
 	CallID     string `json:"call_id"`
 	Arguments  string `json:"arguments"`
-	Response   *struct {
+	Item       *struct {
+		ID   string `json:"id"`
+		Type string `json:"type"`
+		Role string `json:"role"`
+	} `json:"item"`
+	Response *struct {
 		ID            string            `json:"id"`
 		Status        string            `json:"status"`
 		Metadata      map[string]string `json:"metadata"`
@@ -902,6 +950,149 @@ func (p *Provider) lookupResponseBinding(respID string, markComplete bool) (turn
 	return snap, p.policy.SessionID(), true
 }
 
+func (p *Provider) recordAudioItemLocked(itemID string, b *turnBinding) {
+	if p.audioItemBindings == nil {
+		p.audioItemBindings = make(map[string]*turnBinding, maxAudioItemBindings)
+	}
+	p.audioItemBindings[itemID] = b
+	p.audioItemOrder = append(p.audioItemOrder, itemID)
+	for len(p.audioItemOrder) > maxAudioItemBindings {
+		evict := p.audioItemOrder[0]
+		p.audioItemOrder[0] = ""
+		p.audioItemOrder = p.audioItemOrder[1:]
+		delete(p.audioItemBindings, evict)
+	}
+}
+
+func (p *Provider) bindAudioItemCommitted(itemID string) {
+	itemID = strings.TrimSpace(itemID)
+	if itemID == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, exists := p.audioItemBindings[itemID]; exists {
+		return
+	}
+	var chosen *turnBinding
+	if len(p.pendingAudioCommits) > 0 {
+		chosen = p.pendingAudioCommits[0]
+		p.pendingAudioCommits = p.pendingAudioCommits[1:]
+		if chosen.Epoch <= p.revokedEpoch {
+			chosen.Revoked = true
+		}
+	} else {
+		// Unsolicited or orphan commit: install permanent revoked tombstone so it can never borrow a future turn.
+		chosen = &turnBinding{Revoked: true}
+	}
+	p.recordAudioItemLocked(itemID, chosen)
+}
+
+func (p *Provider) bindConversationItemCreated(itemID, role, itemType string) {
+	itemID = strings.TrimSpace(itemID)
+	if itemID == "" {
+		return
+	}
+	if role != "" && role != "user" {
+		return
+	}
+	if itemType != "" && itemType != "message" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, exists := p.audioItemBindings[itemID]; exists {
+		return
+	}
+	// After any cancellation, rely strictly on input_audio_buffer.committed FIFO correlation
+	// so a late conversation.item.created from a cancelled turn cannot bind onto a newer turn.
+	if p.revokedEpoch > 0 || !p.connected || p.closed {
+		return
+	}
+	var chosen *turnBinding
+	for i := len(p.pendingTurns) - 1; i >= 0; i-- {
+		b := p.pendingTurns[i]
+		if b != nil && !b.Revoked && !b.Completed && b.Epoch > p.revokedEpoch {
+			chosen = b
+			break
+		}
+	}
+	if chosen == nil {
+		for i := len(p.respOrder) - 1; i >= 0; i-- {
+			b := p.respBindings[p.respOrder[i]]
+			if b != nil && !b.Revoked && !b.Completed && b.Epoch > p.revokedEpoch {
+				chosen = b
+				break
+			}
+		}
+	}
+	if chosen == nil && p.activeTurnID != "" && p.activeEpoch > p.revokedEpoch {
+		chosen = &turnBinding{Epoch: p.activeEpoch, TurnID: p.activeTurnID}
+	}
+	if chosen != nil {
+		p.recordAudioItemLocked(itemID, chosen)
+	}
+}
+
+func (p *Provider) lookupAudioItemBinding(itemID string) (binding turnBinding, sid string, found bool, allowed bool) {
+	itemID = strings.TrimSpace(itemID)
+	if itemID == "" {
+		return turnBinding{}, "", false, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	b, ok := p.audioItemBindings[itemID]
+	if !ok || b == nil {
+		return turnBinding{}, "", false, false
+	}
+	if !p.connected || p.closed || b.Revoked || b.Epoch == 0 || b.Epoch <= p.revokedEpoch {
+		return turnBinding{}, "", true, false
+	}
+	return *b, p.policy.SessionID(), true, true
+}
+
+func (p *Provider) hasRevokedEpoch() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.revokedEpoch > 0
+}
+
+func (p *Provider) lookupUserTranscriptBinding() (turnBinding, string, string, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.connected || p.closed {
+		return turnBinding{}, "", "", false
+	}
+	sid := p.policy.SessionID()
+	for i := len(p.pendingTurns) - 1; i >= 0; i-- {
+		b := p.pendingTurns[i]
+		if b != nil && !b.Revoked && !b.Completed && b.Epoch > p.revokedEpoch {
+			return *b, "", sid, true
+		}
+	}
+	for i := len(p.respOrder) - 1; i >= 0; i-- {
+		id := p.respOrder[i]
+		b := p.respBindings[id]
+		if b != nil && !b.Revoked && !b.Completed && b.Epoch > p.revokedEpoch {
+			return *b, id, sid, true
+		}
+	}
+	if p.activeTurnID != "" && p.activeEpoch > p.revokedEpoch {
+		for _, b := range p.pendingTurns {
+			if b != nil && b.Revoked && b.TurnID == p.activeTurnID {
+				return turnBinding{}, "", "", false
+			}
+		}
+		for _, b := range p.respBindings {
+			if b != nil && b.Revoked && b.TurnID == p.activeTurnID {
+				return turnBinding{}, "", "", false
+			}
+		}
+		return turnBinding{Epoch: p.activeEpoch, TurnID: p.activeTurnID}, "", sid, true
+	}
+	return turnBinding{}, "", "", false
+}
+
 func (p *Provider) handleServerFrame(ctx context.Context, data []byte) {
 	var msg serverMessage
 	if err := json.Unmarshal(data, &msg); err != nil {
@@ -921,7 +1112,66 @@ func (p *Provider) handleServerFrame(ctx context.Context, data []byte) {
 	}
 
 	switch msg.Type {
+	case "input_audio_buffer.committed":
+		itemID := strings.TrimSpace(msg.ItemID)
+		if itemID == "" && msg.Item != nil {
+			itemID = strings.TrimSpace(msg.Item.ID)
+		}
+		p.bindAudioItemCommitted(itemID)
+	case "conversation.item.created":
+		if msg.Item != nil {
+			p.bindConversationItemCreated(msg.Item.ID, strings.TrimSpace(msg.Item.Role), strings.TrimSpace(msg.Item.Type))
+		}
 	// OpenAI Realtime GA output audio & transcript events (Astra R01).
+	case "conversation.item.input_audio_transcription.completed":
+		if strings.TrimSpace(msg.Transcript) == "" {
+			return
+		}
+		itemID := strings.TrimSpace(msg.ItemID)
+		if itemID == "" && msg.Item != nil {
+			itemID = strings.TrimSpace(msg.Item.ID)
+		}
+		var (
+			b   turnBinding
+			rid string
+			sid string
+			ok  bool
+		)
+		if itemID != "" {
+			var found bool
+			b, sid, found, ok = p.lookupAudioItemBinding(itemID)
+			if found {
+				if !ok {
+					return
+				}
+				rid = respID
+			} else if respID != "" {
+				b, sid, ok = p.lookupResponseBinding(respID, false)
+				rid = respID
+			} else if p.hasRevokedEpoch() {
+				// Unknown item_id after a turn cancellation cannot be safely attributed to the active turn.
+				return
+			} else {
+				b, rid, sid, ok = p.lookupUserTranscriptBinding()
+			}
+		} else if respID != "" {
+			b, sid, ok = p.lookupResponseBinding(respID, false)
+			rid = respID
+		} else {
+			b, rid, sid, ok = p.lookupUserTranscriptBinding()
+		}
+		if !ok {
+			return
+		}
+		p.emit(realtime.Event{
+			Kind:       realtime.EventUserTranscript,
+			SessionID:  sid,
+			Epoch:      b.Epoch,
+			TurnID:     b.TurnID,
+			ResponseID: rid,
+			ObservedAt: time.Now(),
+			Text:       msg.Transcript,
+		})
 	case "response.output_audio.delta":
 		b, sid, ok := p.lookupResponseBinding(respID, false)
 		if !ok || msg.Delta == "" {

@@ -126,12 +126,14 @@ type Observer struct {
 	// Serializes consistency-checked captures so Revision snapshots and pixel buffers match atomically.
 	capMu sync.Mutex
 
-	mu             sync.Mutex
-	lastTopoHash   string
-	displayRev     atomic.Uint64
-	lastTargetHash string
-	targetRev      atomic.Uint64
-	excludeRev     atomic.Uint64
+	mu              sync.Mutex
+	lastTopoHash    string
+	displayRev      atomic.Uint64
+	lastTargetHash  string
+	targetRev       atomic.Uint64
+	excludeRev      atomic.Uint64
+	warmCaptureDone atomic.Bool
+	coldRetryUsed   atomic.Bool
 }
 
 var _ ports.Observer = (*Observer)(nil)
@@ -145,7 +147,7 @@ func newWithBackend(backend platformBackend, opts Options) *Observer {
 	pol := privacy.MergeWithDefaults(opts.Privacy)
 	timeout := opts.CaptureTimeout
 	if timeout <= 0 {
-		timeout = 1500 * time.Millisecond
+		timeout = 4500 * time.Millisecond
 	}
 	pids := slices.Clone(opts.ExcludePIDs)
 	selfPID := os.Getpid()
@@ -431,6 +433,23 @@ func (o *Observer) captureInternal(ctx context.Context, req ports.CaptureRequest
 	o.capMu.Lock()
 	defer o.capMu.Unlock()
 
+	snap, scan, excl, timings, capTimedOut, err := o.captureAttempt(ctx, req)
+	if err == nil {
+		o.warmCaptureDone.Store(true)
+		return snap, scan, excl, timings, nil
+	}
+	if !o.warmCaptureDone.Load() && o.coldRetryUsed.CompareAndSwap(false, true) && ctx.Err() == nil &&
+		(errors.Is(err, context.DeadlineExceeded) || (errors.Is(err, ErrCaptureTimeout) && capTimedOut)) {
+		snap, scan, excl, timings, _, err = o.captureAttempt(ctx, req)
+		if err == nil {
+			o.warmCaptureDone.Store(true)
+		}
+	}
+	return snap, scan, excl, timings, err
+}
+
+func (o *Observer) captureAttempt(ctx context.Context, req ports.CaptureRequest) (domain.ObservationSnapshot, privacy.SelfPollutionResult, privacy.ExclusionState, captureStageTimings, bool, error) {
+	var timings captureStageTimings
 	capCtx, cancel := context.WithTimeout(ctx, o.captureTimeout)
 	defer cancel()
 
@@ -439,10 +458,10 @@ func (o *Observer) captureInternal(ctx context.Context, req ports.CaptureRequest
 
 	displaysBefore, err := o.backend.Displays(capCtx)
 	if err != nil {
-		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, err
+		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, errors.Is(capCtx.Err(), context.DeadlineExceeded), err
 	}
 	if len(displaysBefore) == 0 {
-		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, privacy.ErrNoAuthorizedDisplay
+		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, false, privacy.ErrNoAuthorizedDisplay
 	}
 	dispRevBefore := o.updateTopologyRevision(displaysBefore)
 
@@ -450,7 +469,7 @@ func (o *Observer) captureInternal(ctx context.Context, req ports.CaptureRequest
 	excludePIDs := o.currentExcludePIDs()
 	winBefore, modalBefore, err := o.backend.ActiveWindow(capCtx, excludePIDs)
 	if err != nil {
-		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, err
+		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, errors.Is(capCtx.Err(), context.DeadlineExceeded), err
 	}
 	pol := o.privacySnapshot()
 	winBefore.SensitiveApp = winBefore.SensitiveApp || pol.IsSensitiveWindow(winBefore)
@@ -472,34 +491,38 @@ func (o *Observer) captureInternal(ctx context.Context, req ports.CaptureRequest
 			CapturedAt:      captureStartedAt,
 			ActiveWindow:    winBefore,
 			TopModalWindow:  modalBefore,
-		}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, privacy.ErrCaptureBlockedSensitive
+		}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, false, privacy.ErrCaptureBlockedSensitive
 	}
 
 	activeDispID := o.backend.ActiveDisplayID(capCtx, displaysBefore, winBefore)
 	targetDisplays, err := privacy.SelectAuthorizedDisplays(req, displaysBefore, activeDispID)
 	if err != nil {
-		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, err
+		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, false, err
 	}
 
 	tCap := time.Now()
 	rawFrames, err := o.backend.CaptureDisplays(capCtx, targetDisplays, excludePIDs, o.excludeWindowIDs, pol.IsSensitiveWindow)
 	timings.backendCapture = time.Since(tCap)
 	if err != nil {
-		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionFailed, timings, err
+		excl := privacy.ExclusionUnknown
+		if errors.Is(err, privacy.ErrExclusionFailed) || errors.Is(err, privacy.ErrSelfPollutedCapture) {
+			excl = privacy.ExclusionFailed
+		}
+		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, excl, timings, errors.Is(capCtx.Err(), context.DeadlineExceeded), err
 	}
 
 	// Post-capture consistency re-verification (eliminates TOCTOU if foreground switched to a
 	// sensitive window or display topology changed while pixels were being captured).
 	displaysAfter, err := o.backend.Displays(capCtx)
 	if err != nil {
-		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, err
+		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, errors.Is(capCtx.Err(), context.DeadlineExceeded), err
 	}
 	if o.updateTopologyRevision(displaysAfter) != dispRevBefore {
-		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, ErrObservationChanged
+		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, false, ErrObservationChanged
 	}
 	winAfter, modalAfter, err := o.backend.ActiveWindow(capCtx, excludePIDs)
 	if err != nil {
-		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, err
+		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, errors.Is(capCtx.Err(), context.DeadlineExceeded), err
 	}
 	winAfter.SensitiveApp = winAfter.SensitiveApp || pol.IsSensitiveWindow(winAfter)
 	if modalAfter != nil {
@@ -518,13 +541,13 @@ func (o *Observer) captureInternal(ctx context.Context, req ports.CaptureRequest
 			CapturedAt:      captureStartedAt,
 			ActiveWindow:    winAfter,
 			TopModalWindow:  modalAfter,
-		}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, privacy.ErrCaptureBlockedSensitive
+		}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, false, privacy.ErrCaptureBlockedSensitive
 	}
 	if o.excludeRev.Load() != exclRevBefore {
-		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, ErrObservationChanged
+		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, false, ErrObservationChanged
 	}
 	if o.updateTargetRevision(winAfter, modalAfter) != targetRevBefore {
-		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, ErrObservationChanged
+		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, false, ErrObservationChanged
 	}
 
 	// Verify backend returned ONLY requested displays (prevent unauthorized extra frames) and track worst exclusion state.
@@ -535,7 +558,7 @@ func (o *Observer) captureInternal(ctx context.Context, req ports.CaptureRequest
 	aggExclusion := privacy.ExclusionUnknown
 	for i := range rawFrames {
 		if _, allowed := reqIDs[rawFrames[i].Display.ID]; !allowed {
-			return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionFailed, timings, privacy.ErrNoAuthorizedDisplay
+			return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionFailed, timings, false, privacy.ErrNoAuthorizedDisplay
 		}
 		if rawFrames[i].Display.ID == activeDispID {
 			rawFrames[i].IsActiveDisplay = true
@@ -555,9 +578,9 @@ func (o *Observer) captureInternal(ctx context.Context, req ports.CaptureRequest
 	)
 	timings.privacyCompose = time.Since(tPriv)
 	if err != nil {
-		return snap, scan, aggExclusion, timings, err
+		return snap, scan, aggExclusion, timings, false, err
 	}
-	return snap, scan, aggExclusion, timings, nil
+	return snap, scan, aggExclusion, timings, false, nil
 }
 
 func combineExclusionState(cur, next privacy.ExclusionState) privacy.ExclusionState {

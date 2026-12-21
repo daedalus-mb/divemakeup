@@ -27,13 +27,18 @@ const (
 	kCGHeadInsertEventTap     uint32 = 0
 	kCGEventTapOptionListen   uint32 = 1 // Listen-only: NEVER mutates or injects OS events.
 	kCGEventLeftMouseDown     uint32 = 1
+	kCGEventLeftMouseUp       uint32 = 2
 	kCGEventRightMouseDown    uint32 = 3
+	kCGEventRightMouseUp      uint32 = 4
 	kCGEventMouseMoved        uint32 = 5
 	kCGEventLeftMouseDragged  uint32 = 6
+	kCGEventRightMouseDragged uint32 = 7
 	kCGEventKeyDown           uint32 = 10
 	kCGEventKeyUp             uint32 = 11
 	kCGEventScrollWheel       uint32 = 22
 	kCGEventOtherMouseDown    uint32 = 25
+	kCGEventOtherMouseUp      uint32 = 26
+	kCGEventOtherMouseDragged uint32 = 27
 	kCGEventTapDisabledByTO   uint32 = 0xFFFFFFFE
 	kCGEventTapDisabledByUser uint32 = 0xFFFFFFFF
 
@@ -218,6 +223,10 @@ func darwinEventTapThunk(_ uintptr, evType uint32, event uintptr, userInfo uintp
 			detail:    "darwin physical mouse click",
 		})
 
+	case kCGEventLeftMouseUp, kCGEventRightMouseUp, kCGEventOtherMouseUp:
+		tag := uint64(st.syms.cgEventGetIntegerValueField(event, kCGEventSourceUserData))
+		st.emit(rawInputEvent{kind: rawMouseButtonUp, sourceTag: tag})
+
 	case kCGEventScrollWheel:
 		tag := uint64(st.syms.cgEventGetIntegerValueField(event, kCGEventSourceUserData))
 		st.emit(rawInputEvent{kind: rawMouseWheel, sourceTag: tag, detail: "darwin physical scroll wheel"})
@@ -233,7 +242,7 @@ func darwinEventTapThunk(_ uintptr, evType uint32, event uintptr, userInfo uintp
 			detail:    "darwin physical pointer movement",
 		})
 
-	case kCGEventLeftMouseDragged:
+	case kCGEventLeftMouseDragged, kCGEventRightMouseDragged, kCGEventOtherMouseDragged:
 		tag := uint64(st.syms.cgEventGetIntegerValueField(event, kCGEventSourceUserData))
 		pt := st.syms.cgEventGetLocation(event)
 		st.emit(rawInputEvent{
@@ -285,10 +294,15 @@ func (r *darwinRunner) Run(ctx context.Context, emit func(rawInputEvent), report
 
 	mask := uint64(0)
 	mask |= 1 << kCGEventLeftMouseDown
+	mask |= 1 << kCGEventLeftMouseUp
 	mask |= 1 << kCGEventRightMouseDown
+	mask |= 1 << kCGEventRightMouseUp
 	mask |= 1 << kCGEventOtherMouseDown
+	mask |= 1 << kCGEventOtherMouseUp
 	mask |= 1 << kCGEventMouseMoved
 	mask |= 1 << kCGEventLeftMouseDragged
+	mask |= 1 << kCGEventRightMouseDragged
+	mask |= 1 << kCGEventOtherMouseDragged
 	mask |= 1 << kCGEventScrollWheel
 	mask |= 1 << kCGEventKeyDown
 	mask |= 1 << kCGEventKeyUp

@@ -112,14 +112,16 @@ func DecisionStructuredPresets(c Copy) []CustomModelPreset {
 // API key drafts are strictly write-only: TextInput uses Password(true), Save copies into a
 // temporary []byte zeroed by config.ZeroBytes, and KeyDraft.Set("") immediately drops UI reference.
 type SettingsState struct {
-	Lang                 *ui.Signal[Language] // Always concrete resolved language (zh/en/zh-TW/ja/de/ko/es/fr).
-	LangPref             *ui.Signal[Language] // User preference ("system" or one of the 8 concrete languages).
-	Theme                *ui.Signal[ThemeMode]
-	ActiveTab            *ui.Signal[SettingsTab]
-	ModelsSub            *ui.Signal[ModelsSubTab]
-	ReduceMotion         *ui.Signal[bool]
-	ActionFeedbackMotion *ui.Signal[config.ActionMotionMode]
-	LiveBarDock          *ui.Signal[string]
+	Lang                          *ui.Signal[Language] // Always concrete resolved language (zh/en/zh-TW/ja/de/ko/es/fr).
+	LangPref                      *ui.Signal[Language] // User preference ("system" or one of the 8 concrete languages).
+	Theme                         *ui.Signal[ThemeMode]
+	ActiveTab                     *ui.Signal[SettingsTab]
+	ModelsSub                     *ui.Signal[ModelsSubTab]
+	ReduceMotion                  *ui.Signal[bool]
+	ActionFeedbackMotion          *ui.Signal[config.ActionMotionMode]
+	ExperimentalSystemFluidCursor *ui.Signal[bool]
+	SystemFluidCursorPreset       *ui.Signal[string]
+	LiveBarDock                   *ui.Signal[string]
 
 	// Tier 1: Realtime / Primary Tutor Model
 	Provider                *ui.Signal[string]
@@ -192,6 +194,7 @@ type SettingsState struct {
 	ExecMode             *ui.Signal[bool]
 	ExecStartupMode      *ui.Signal[config.ExecutionStartupMode]
 	ExecApprovalTier     *ui.Signal[config.ApprovalPolicyTier]
+	MouseTakeoverMode    *ui.Signal[string]
 	ExecPermNeeded       *ui.Signal[string]
 	OutputRoute          *ui.Signal[string]
 	ToggleMaxSecs        *ui.Signal[string]
@@ -251,6 +254,7 @@ type SettingsState struct {
 	OnRequestEnableExec               func()
 	OnRequestDisableExec              func()
 	OnApplyExecSettings               func(mode config.ExecutionStartupMode, tier config.ApprovalPolicyTier)
+	OnMouseTakeoverModeChange         func(mode string)
 	OnOpenExecPermSettings            func(target string)
 	OnRetryEnableExec                 func()
 
@@ -355,102 +359,105 @@ func NewSettingsState(langSig *ui.Signal[Language], initialCfg config.Config, ke
 	}
 	builtinSkillsReg, _ := skills.NewRegistry(skills.RegistryOptions{IncludeBuiltin: true})
 	return &SettingsState{
-		Lang:                    langSig,
-		LangPref:                ui.NewSignal(langPref),
-		Theme:                   ui.NewSignal(NormalizeThemeMode(cfg.UI.Theme)),
-		ActiveTab:               ui.NewSignal(TabModels),
-		ModelsSub:               ui.NewSignal(ModelsSubRealtime),
-		Provider:                ui.NewSignal(string(cfg.Provider.Active)),
-		QwenRegion:              ui.NewSignal(string(cfg.Provider.QwenRegion)),
-		QwenModel:               ui.NewSignal(qwenModel),
-		WorkspaceID:             ui.NewSignal(cfg.Provider.WorkspaceID),
-		GeminiModel:             ui.NewSignal(geminiModel),
-		OpenAIModel:             ui.NewSignal(openaiModel),
-		DoubaoModel:             ui.NewSignal(doubaoModel),
-		DoubaoVoice:             ui.NewSignal(doubaoVoice),
-		CustomProtocol:          ui.NewSignal(customProto),
-		CustomBaseURL:           ui.NewSignal(customURL),
-		CustomModel:             ui.NewSignal(customModel),
-		PrimaryLocalMode:        ui.NewSignal(primaryLocalMode),
-		ShowMoreCustomPresets:   ui.NewSignal(false),
-		ShowMoreDecisionPresets: ui.NewSignal(false),
-		cloudCustomProtocol:     cloudProto,
-		cloudCustomURL:          cloudURL,
-		cloudCustomModel:        cloudMod,
-		KeyDraft:                ui.NewSignal(""),
-		KeyConfigured:           ui.NewSignal(keyConfigured),
-		TestingConn:             ui.NewSignal(false),
-		ConnResultText:          ui.NewSignal(""),
-		ConnResultError:         ui.NewSignal(false),
-		DecisionStrategy:        ui.NewSignal(string(cfg.Decision.EffectiveStrategy())),
-		DecisionBackend:         ui.NewSignal(string(cfg.Decision.EffectiveBackend())),
-		DecisionGeminiModel:     ui.NewSignal(decGeminiModel),
-		DecisionClefAccountID:   ui.NewSignal(cfg.Decision.ClefAccountID),
-		DecisionClefModel:       ui.NewSignal(decClefModel),
-		DecisionStructuredURL:   ui.NewSignal(decStructURL),
-		DecisionStructuredModel: ui.NewSignal(decStructModel),
-		DecisionKeyDraft:        ui.NewSignal(""),
-		DecisionKeyConfigured:   ui.NewSignal(false),
-		DecisionTesting:         ui.NewSignal(false),
-		DecisionConnText:        ui.NewSignal(""),
-		DecisionConnError:       ui.NewSignal(false),
-		PlannerEnabled:          ui.NewSignal(cfg.Planner.Enabled),
-		PlannerProtocol:         ui.NewSignal(string(cfg.Planner.EffectiveProtocol())),
-		PlannerBaseURL:          ui.NewSignal(planURL),
-		PlannerModel:            ui.NewSignal(planModel),
-		PlannerKeyDraft:         kv.DraftFor(config.SecretKeyPlannerAPIKey),
-		PlannerKeyConfigured:    ui.NewSignal(false),
-		PlannerTesting:          ui.NewSignal(false),
-		PlannerConnText:         ui.NewSignal(""),
-		PlannerConnError:        ui.NewSignal(false),
-		GroundingTesting:        ui.NewSignal(false),
-		GroundingConnText:       ui.NewSignal(""),
-		GroundingConnError:      ui.NewSignal(false),
-		STTTesting:              ui.NewSignal(false),
-		STTConnText:             ui.NewSignal(""),
-		STTConnError:            ui.NewSignal(false),
-		TTSTesting:              ui.NewSignal(false),
-		TTSConnText:             ui.NewSignal(""),
-		TTSConnError:            ui.NewSignal(false),
-		probeCancels:            make(map[string]context.CancelFunc),
-		V030:                    NewV030ModelSection(cfg),
-		V041:                    NewV041ControlSection(cfg),
-		KeyVault:                kv,
-		LocalLLM:                NewLocalLLMUISection(cfg),
-		Skills:                  NewSkillsPanelState(langSig, builtinSkillsReg),
-		Displays:                ui.NewSignal(&dispCopy),
-		ShareConfig:             ui.NewSignal(&shareCopy),
-		MicEnabled:              ui.NewSignal(cfg.Audio.MicEnabled),
-		HandsFree:               ui.NewSignal(cfg.Audio.HandsFreeEnabled),
-		LauncherConnected:       ui.NewSignal(false),
-		ExecMode:                ui.NewSignal(false),
-		ExecStartupMode:         ui.NewSignal(execStartupMode),
-		ExecApprovalTier:        ui.NewSignal(execApprovalTier),
-		ExecPermNeeded:          ui.NewSignal(""),
-		OutputRoute:             ui.NewSignal(route),
-		ToggleMaxSecs:           ui.NewSignal(strconv.Itoa(cfg.Audio.MaxTogglePTTDurationSec)),
-		ProtectTerminal:         ui.NewSignal(cfg.Privacy.ProtectTerminals),
-		HideFromScreenShare:     ui.NewSignal(cfg.Privacy.HideWindowsFromScreenShare),
-		ConsentedAIProviders:    newStringSliceSignal(cfg.Privacy.ConsentedAIProviders),
-		AIConsentRevokeMsg:      ui.NewSignal(""),
-		MaxSessionMin:           ui.NewSignal(strconv.Itoa(cfg.Budget.MaxSessionMinutes)),
-		SoftCostUSD:             ui.NewSignal(fmt.Sprintf("%.2f", cfg.Budget.SoftCostWarningUSD)),
-		HardCostUSD:             ui.NewSignal(fmt.Sprintf("%.2f", cfg.Budget.HardCostLimitUSD)),
-		ReduceMotion:            ui.NewSignal(cfg.UI.ReduceMotion),
-		ActionFeedbackMotion:    ui.NewSignal(cfg.UI.EffectiveActionFeedbackMotion()),
-		LiveBarDock:             ui.NewSignal(string(cfg.UI.EffectiveLiveBarDock())),
-		FeedbackText:            ui.NewSignal(""),
-		FeedbackError:           ui.NewSignal(false),
-		Saving:                  ui.NewSignal(false),
-		ScreenPermStatus:        ui.NewSignal("unknown"),
-		MicPermStatus:           ui.NewSignal("unknown"),
-		ShowRestartButton:       ui.NewSignal(false),
-		PermStatusMsg:           ui.NewSignal(""),
-		CompletedSandboxes:      ui.NewSignal(&emptySB),
-		SupportReportPreview:    ui.NewSignal(""),
-		SupportReportStatus:     ui.NewSignal(""),
-		SupportReportError:      ui.NewSignal(false),
-		baseCfg:                 cfg,
+		Lang:                          langSig,
+		LangPref:                      ui.NewSignal(langPref),
+		Theme:                         ui.NewSignal(NormalizeThemeMode(cfg.UI.Theme)),
+		ActiveTab:                     ui.NewSignal(TabModels),
+		ModelsSub:                     ui.NewSignal(ModelsSubRealtime),
+		Provider:                      ui.NewSignal(string(cfg.Provider.Active)),
+		QwenRegion:                    ui.NewSignal(string(cfg.Provider.QwenRegion)),
+		QwenModel:                     ui.NewSignal(qwenModel),
+		WorkspaceID:                   ui.NewSignal(cfg.Provider.WorkspaceID),
+		GeminiModel:                   ui.NewSignal(geminiModel),
+		OpenAIModel:                   ui.NewSignal(openaiModel),
+		DoubaoModel:                   ui.NewSignal(doubaoModel),
+		DoubaoVoice:                   ui.NewSignal(doubaoVoice),
+		CustomProtocol:                ui.NewSignal(customProto),
+		CustomBaseURL:                 ui.NewSignal(customURL),
+		CustomModel:                   ui.NewSignal(customModel),
+		PrimaryLocalMode:              ui.NewSignal(primaryLocalMode),
+		ShowMoreCustomPresets:         ui.NewSignal(false),
+		ShowMoreDecisionPresets:       ui.NewSignal(false),
+		cloudCustomProtocol:           cloudProto,
+		cloudCustomURL:                cloudURL,
+		cloudCustomModel:              cloudMod,
+		KeyDraft:                      ui.NewSignal(""),
+		KeyConfigured:                 ui.NewSignal(keyConfigured),
+		TestingConn:                   ui.NewSignal(false),
+		ConnResultText:                ui.NewSignal(""),
+		ConnResultError:               ui.NewSignal(false),
+		DecisionStrategy:              ui.NewSignal(string(cfg.Decision.EffectiveStrategy())),
+		DecisionBackend:               ui.NewSignal(string(cfg.Decision.EffectiveBackend())),
+		DecisionGeminiModel:           ui.NewSignal(decGeminiModel),
+		DecisionClefAccountID:         ui.NewSignal(cfg.Decision.ClefAccountID),
+		DecisionClefModel:             ui.NewSignal(decClefModel),
+		DecisionStructuredURL:         ui.NewSignal(decStructURL),
+		DecisionStructuredModel:       ui.NewSignal(decStructModel),
+		DecisionKeyDraft:              ui.NewSignal(""),
+		DecisionKeyConfigured:         ui.NewSignal(false),
+		DecisionTesting:               ui.NewSignal(false),
+		DecisionConnText:              ui.NewSignal(""),
+		DecisionConnError:             ui.NewSignal(false),
+		PlannerEnabled:                ui.NewSignal(cfg.Planner.Enabled),
+		PlannerProtocol:               ui.NewSignal(string(cfg.Planner.EffectiveProtocol())),
+		PlannerBaseURL:                ui.NewSignal(planURL),
+		PlannerModel:                  ui.NewSignal(planModel),
+		PlannerKeyDraft:               kv.DraftFor(config.SecretKeyPlannerAPIKey),
+		PlannerKeyConfigured:          ui.NewSignal(false),
+		PlannerTesting:                ui.NewSignal(false),
+		PlannerConnText:               ui.NewSignal(""),
+		PlannerConnError:              ui.NewSignal(false),
+		GroundingTesting:              ui.NewSignal(false),
+		GroundingConnText:             ui.NewSignal(""),
+		GroundingConnError:            ui.NewSignal(false),
+		STTTesting:                    ui.NewSignal(false),
+		STTConnText:                   ui.NewSignal(""),
+		STTConnError:                  ui.NewSignal(false),
+		TTSTesting:                    ui.NewSignal(false),
+		TTSConnText:                   ui.NewSignal(""),
+		TTSConnError:                  ui.NewSignal(false),
+		probeCancels:                  make(map[string]context.CancelFunc),
+		V030:                          NewV030ModelSection(cfg),
+		V041:                          NewV041ControlSection(cfg),
+		KeyVault:                      kv,
+		LocalLLM:                      NewLocalLLMUISection(cfg),
+		Skills:                        NewSkillsPanelState(langSig, builtinSkillsReg),
+		Displays:                      ui.NewSignal(&dispCopy),
+		ShareConfig:                   ui.NewSignal(&shareCopy),
+		MicEnabled:                    ui.NewSignal(cfg.Audio.MicEnabled),
+		HandsFree:                     ui.NewSignal(cfg.Audio.HandsFreeEnabled),
+		LauncherConnected:             ui.NewSignal(false),
+		ExecMode:                      ui.NewSignal(false),
+		ExecStartupMode:               ui.NewSignal(execStartupMode),
+		ExecApprovalTier:              ui.NewSignal(execApprovalTier),
+		MouseTakeoverMode:             ui.NewSignal(cfg.UI.EffectiveMouseTakeoverMode()),
+		ExecPermNeeded:                ui.NewSignal(""),
+		OutputRoute:                   ui.NewSignal(route),
+		ToggleMaxSecs:                 ui.NewSignal(strconv.Itoa(cfg.Audio.MaxTogglePTTDurationSec)),
+		ProtectTerminal:               ui.NewSignal(cfg.Privacy.ProtectTerminals),
+		HideFromScreenShare:           ui.NewSignal(cfg.Privacy.HideWindowsFromScreenShare),
+		ConsentedAIProviders:          newStringSliceSignal(cfg.Privacy.ConsentedAIProviders),
+		AIConsentRevokeMsg:            ui.NewSignal(""),
+		MaxSessionMin:                 ui.NewSignal(strconv.Itoa(cfg.Budget.MaxSessionMinutes)),
+		SoftCostUSD:                   ui.NewSignal(fmt.Sprintf("%.2f", cfg.Budget.SoftCostWarningUSD)),
+		HardCostUSD:                   ui.NewSignal(fmt.Sprintf("%.2f", cfg.Budget.HardCostLimitUSD)),
+		ReduceMotion:                  ui.NewSignal(cfg.UI.ReduceMotion),
+		ActionFeedbackMotion:          ui.NewSignal(cfg.UI.EffectiveActionFeedbackMotion()),
+		ExperimentalSystemFluidCursor: ui.NewSignal(cfg.UI.ExperimentalSystemFluidCursor),
+		SystemFluidCursorPreset:       ui.NewSignal(cfg.UI.EffectiveSystemFluidCursorPreset()),
+		LiveBarDock:                   ui.NewSignal(string(cfg.UI.EffectiveLiveBarDock())),
+		FeedbackText:                  ui.NewSignal(""),
+		FeedbackError:                 ui.NewSignal(false),
+		Saving:                        ui.NewSignal(false),
+		ScreenPermStatus:              ui.NewSignal("unknown"),
+		MicPermStatus:                 ui.NewSignal("unknown"),
+		ShowRestartButton:             ui.NewSignal(false),
+		PermStatusMsg:                 ui.NewSignal(""),
+		CompletedSandboxes:            ui.NewSignal(&emptySB),
+		SupportReportPreview:          ui.NewSignal(""),
+		SupportReportStatus:           ui.NewSignal(""),
+		SupportReportError:            ui.NewSignal(false),
+		baseCfg:                       cfg,
 	}
 }
 
@@ -894,6 +901,9 @@ func (st *SettingsState) syncFromConfigCore(cfg config.Config, keyConfigured boo
 		}
 		st.ExecApprovalTier.Set(tier)
 	}
+	if st.MouseTakeoverMode != nil {
+		st.MouseTakeoverMode.Set(clean.UI.EffectiveMouseTakeoverMode())
+	}
 	route := string(clean.Audio.OutputRoute)
 	if route == "" {
 		route = string(config.AudioRouteUnknown)
@@ -914,6 +924,12 @@ func (st *SettingsState) syncFromConfigCore(cfg config.Config, keyConfigured boo
 	st.ReduceMotion.Set(clean.UI.ReduceMotion)
 	if st.ActionFeedbackMotion != nil {
 		st.ActionFeedbackMotion.Set(clean.UI.EffectiveActionFeedbackMotion())
+	}
+	if st.ExperimentalSystemFluidCursor != nil {
+		st.ExperimentalSystemFluidCursor.Set(clean.UI.ExperimentalSystemFluidCursor)
+	}
+	if st.SystemFluidCursorPreset != nil {
+		st.SystemFluidCursorPreset.Set(clean.UI.EffectiveSystemFluidCursorPreset())
 	}
 	if st.LiveBarDock != nil {
 		st.LiveBarDock.Set(string(clean.UI.EffectiveLiveBarDock()))
@@ -1517,8 +1533,21 @@ func (st *SettingsState) BuildConfig() (config.Config, error) {
 	if st.ActionFeedbackMotion != nil {
 		cfg.UI.ActionFeedbackMotion = st.ActionFeedbackMotion.Get()
 	}
+	if !buildflags.IsStoreBuild() {
+		if st.ExperimentalSystemFluidCursor != nil {
+			cfg.UI.ExperimentalSystemFluidCursor = st.ExperimentalSystemFluidCursor.Get()
+		}
+		if st.SystemFluidCursorPreset != nil {
+			cfg.UI.SystemFluidCursorPreset = strings.TrimSpace(st.SystemFluidCursorPreset.Get())
+		}
+	} else {
+		cfg.UI.ExperimentalSystemFluidCursor = false
+	}
 	if st.LiveBarDock != nil {
 		cfg.UI.LiveBarDock = config.LiveBarDock(strings.TrimSpace(st.LiveBarDock.Get()))
+	}
+	if st.MouseTakeoverMode != nil {
+		cfg.UI.MouseTakeoverMode = config.NormalizeMouseTakeoverMode(st.MouseTakeoverMode.Get())
 	}
 	if buildflags.DisableControlledExecution {
 		cfg.Execution.StartupMode = config.ExecutionModeReadOnly
@@ -2534,6 +2563,29 @@ func renderGeneralTab(state *SettingsState, c Copy) {
 				})
 			})
 		}
+
+		// Experimental Windows Direct System FluidCursor toggle & theme preset (v0.7.8 Option 2B)
+		if runtime.GOOS == "windows" && !buildflags.IsStoreBuild() && state.ExperimentalSystemFluidCursor != nil {
+			v78 := v078For(state.Lang.Get())
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+				ui.Text(v78.SettingsWinFluidCursor).Style(styleBodyLabel)
+				ui.Spacer()
+				ui.Switch(state.ExperimentalSystemFluidCursor, "").Label(v78.SettingsWinFluidCursor)
+			})
+			ui.Show(func() bool { return state.ExperimentalSystemFluidCursor.Get() && state.SystemFluidCursorPreset != nil }, func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
+					ui.Text(v78.SettingsWinFluidPreset).Style(styleBodyLabel)
+					ui.Spacer()
+					renderSegmentedControl([]struct{ Value, Label string }{
+						{"skydive", v78.WinFluidPresetSkydive},
+						{"mist", v78.WinFluidPresetMist},
+						{"obsidian", v78.WinFluidPresetObsidian},
+					}, state.SystemFluidCursorPreset.Get(), func(val string) {
+						state.SystemFluidCursorPreset.Set(val)
+					})
+				})
+			})
+		}
 	})
 
 	// Global Shortcuts Card (MyGo beta.14 interactive ShortcutRecorder + conflict guard)
@@ -2579,7 +2631,7 @@ func renderAboutTab(ctx *ui.Context, state *SettingsState, c Copy, reduceFn func
 			for _, badge := range []string{
 				c.AboutVersionLabel + " v" + AppVersion,
 				runtime.GOOS + "/" + runtime.GOARCH,
-				"Apache-2.0",
+				"MITNC-1.0",
 			} {
 				b := badge
 				ui.Box().Style(
@@ -3223,6 +3275,40 @@ func renderExecutionSafetyCard(state *SettingsState) {
 							state.OnApplyExecSettings(curMode, nextTier)
 						}
 					})
+				})
+
+				v78 := v078For(curLang)
+				curTakeover := "coexist"
+				if state.MouseTakeoverMode != nil {
+					if m := strings.ToLower(strings.TrimSpace(state.MouseTakeoverMode.Get())); m == "strict" || m == "coexist" {
+						curTakeover = m
+					}
+				}
+				takeoverDesc := v78.MouseTakeoverCoexistDesc
+				if curTakeover == "strict" {
+					takeoverDesc = v78.MouseTakeoverStrictDesc
+				}
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10), s.Wrap(true)).Children(func() {
+						ui.Text(v78.SettingsMouseTakeoverTitle).Style(styleBodySub)
+						ui.Spacer()
+						takeoverOpts := []struct{ Value, Label string }{
+							{"coexist", v78.MouseTakeoverCoexist},
+							{"strict", v78.MouseTakeoverStrict},
+						}
+						renderCompactSegmentedControl(takeoverOpts, curTakeover, func(val string) {
+							if val != "strict" {
+								val = "coexist"
+							}
+							if state.MouseTakeoverMode != nil {
+								state.MouseTakeoverMode.Set(val)
+							}
+							if state.OnMouseTakeoverModeChange != nil {
+								state.OnMouseTakeoverModeChange(val)
+							}
+						})
+					})
+					ui.Text(takeoverDesc).Style(s.FontSize(11.5), s.TextColor(tokInkMuted))
 				})
 			}
 

@@ -14,17 +14,24 @@ import (
 )
 
 const (
-	overlayBorderWidth  float32 = 2
-	overlayHaloWidth    float32 = 8
-	overlayStrokeWidth  float32 = 3
-	overlayRectStroke   float32 = 2.5
-	overlayArrowMinLen  float32 = 14
-	overlayArrowWingLen float32 = 11
-	overlayMaxLabelW    float32 = 320
-	overlayArrowSpread          = 28.0 * math.Pi / 180.0
-	overlayMaxArcSteps          = 512
-	overlayMinArcSteps          = 16
-	overlayBadgeRadius  float32 = 12
+	overlayBorderWidth   float32 = 2
+	overlayHaloWidth     float32 = 8
+	overlayStrokeWidth   float32 = 3
+	overlayRectStroke    float32 = 2.5
+	overlayArrowMinLen   float32 = 14
+	overlayArrowWingLen  float32 = 11
+	overlayMaxLabelW     float32 = 320
+	overlayArrowSpread           = 28.0 * math.Pi / 180.0
+	overlayMaxArcSteps           = 512
+	overlayMinArcSteps           = 16
+	overlayBadgeRadius   float32 = 12
+	fluidMorphStartSpeed         = 240.0
+	fluidMorphFullSpeed          = 1050.0
+	fluidMorphSpeedSpan          = fluidMorphFullSpeed - fluidMorphStartSpeed
+	fluidCometMaxHeadW   float32 = 10.5
+	fluidCometMinTailW   float32 = 1.8
+	fluidCometPeakAlpha  float32 = 0.44
+	fluidDartMeltCut             = 0.85
 )
 
 var (
@@ -63,19 +70,34 @@ type ClickRippleVisual struct {
 
 // ActionFeedbackVisual renders M1.5 action-execution lifecycle cues without replacing the OS cursor.
 type ActionFeedbackVisual struct {
-	Phase      string       // "idle", "pending_approval", "executing", "completed", "denied", "takeover"
-	ActionKind string       // "click", "double_click", "right_click", "drag", "scroll", "hotkey", "type", "focus_window"
-	From       domain.Point // Optional drag origin
-	Target     domain.Point // Target point in overlay DIP coordinates
-	TargetRect *domain.Rect // Optional target bounding box
-	Progress   float64      // [0,1] animation progress
-	PillAlpha  float64      // [0,1] pill opacity for calm fade-out (0 defaults to 1.0; <0 hides)
-	BadgeText  string       // Sanitized micro-label (NEVER plaintext typing/secrets)
-	Lang       Language
+	Phase         string       // "idle", "thinking", "pending_approval", "executing", "completed", "denied", "takeover"
+	ActionKind    string       // "click", "double_click", "right_click", "drag", "scroll", "hotkey", "type", "focus_window", "open_url", "open_app"
+	From          domain.Point // Optional drag origin
+	Target        domain.Point // Target point in overlay DIP coordinates
+	TargetRect    *domain.Rect // Optional target bounding box
+	Progress      float64      // [0,1] animation progress
+	PillAlpha     float64      // [0,1] pill opacity for calm fade-out (0 defaults to 1.0; <0 hides)
+	BadgeText     string       // Sanitized micro-label (NEVER plaintext typing/secrets)
+	Lang          Language
+	GlideOrigin   *domain.Point // Optional prior cursor anchor for FluidCursor comet glide
+	GlideProgress float64       // [0..1] during comet approach; 0 or >= 1 means arrived at Target
+	MorphFactor   float64       // [0..1] speed-driven comet fusion factor (0 = crisp dart/ring, 1 = sleek comet)
+	SpinAngleDeg  float64       // Continuous rotation angle in degrees for "thinking" 270° scan ring
+}
+
+// SystemFluidCursorVisual renders the optional experimental Windows FluidCursor comet trail
+// and shape-morphing pointer follower on the transparent click-through overlay (v0.7.8 Option 2B).
+type SystemFluidCursorVisual struct {
+	Position   domain.Point
+	Trail      []domain.Point // Recent sampled cursor positions (oldest -> newest)
+	SpeedPxSec float64        // Instantaneous logical speed (px/s) driving comet morph [240..1050]
+	Shape      string         // "arrow" (default), "ibeam", "hand", "crosshair", "resize_ew", "resize_ns"
+	ClickPulse float64        // [0,1] active click micro-press & soft halo pulse (0 = none)
+	Preset     string         // "skydive" (default ice-blue), "mist", "obsidian"
 }
 
 // OverlayPaintOptions configures spotlight scrim, numbered badges, ghost cursor, ripples, action feedback,
-// progressive polyline drawing, and accessibility contrast/transparency overrides for PaintAnnotationsWithOptions.
+// optional experimental system FluidCursor, progressive polyline drawing, and accessibility contrast overrides.
 type OverlayPaintOptions struct {
 	ReduceMotion        bool
 	HighContrast        bool
@@ -87,6 +109,7 @@ type OverlayPaintOptions struct {
 	GhostCursor         *GhostCursorVisual
 	ClickRipples        []ClickRippleVisual
 	ActionFeedback      *ActionFeedbackVisual
+	SystemFluidCursor   *SystemFluidCursorVisual
 }
 
 func resolveEffectiveActionMotion(mode config.ActionMotionMode, reduceMotion bool) string {
@@ -107,11 +130,18 @@ func resolveEffectiveActionMotion(mode config.ActionMotionMode, reduceMotion boo
 
 func isActiveActionPhase(phase string) bool {
 	switch phase {
-	case "pending_approval", "executing", "completed", "denied", "takeover":
+	case "thinking", "pending_approval", "executing", "completed", "denied", "takeover":
 		return true
 	default:
 		return false
 	}
+}
+
+func fluidMorphFactor(speedPxSec float64) float64 {
+	if !isFiniteFloat64(speedPxSec) || speedPxSec <= fluidMorphStartSpeed {
+		return 0
+	}
+	return clamp01Finite((speedPxSec-fluidMorphStartSpeed)/fluidMorphSpeedSpan, 0)
 }
 
 func clamp01Finite(v, fallback float64) float64 {
@@ -143,12 +173,20 @@ func effectiveActionPillAlpha(alpha float64) float32 {
 func (o OverlayPaintOptions) hasVisualEffects() bool {
 	effMotion := resolveEffectiveActionMotion(o.ActionMotionMode, o.ReduceMotion)
 	hasMotion := effMotion != "off" &&
-		((o.GhostCursor != nil && len(o.GhostCursor.Waypoints) > 0) ||
+		((o.GhostCursor != nil && len(o.ghostCursorWaypoints()) > 0) ||
 			len(o.ClickRipples) > 0 ||
-			(o.ActionFeedback != nil && isActiveActionPhase(o.ActionFeedback.Phase)))
+			(o.ActionFeedback != nil && isActiveActionPhase(o.ActionFeedback.Phase)) ||
+			(o.SystemFluidCursor != nil && o.SystemFluidCursor.Position.Valid()))
 	return (o.SpotlightRect != nil && !o.SpotlightRect.Empty()) ||
 		len(o.Badges) > 0 ||
 		hasMotion
+}
+
+func (o OverlayPaintOptions) ghostCursorWaypoints() []domain.Point {
+	if o.GhostCursor == nil {
+		return nil
+	}
+	return o.GhostCursor.Waypoints
 }
 
 type overlayContrastPalette struct {
@@ -356,9 +394,14 @@ func PaintAnnotationsWithOptions(p *ui.Painter, bounds ui.Rect, items []dsl.Anno
 			paintGhostCursor(p, bounds, opts.GhostCursor, opts, pal)
 		}
 
-		// 5. M1.5 action execution feedback (pending_approval / executing / completed / denied / takeover).
+		// 5. M1.5 action execution feedback (thinking / pending_approval / executing / completed / denied / takeover).
 		if opts.ActionFeedback != nil {
 			paintActionFeedback(p, bounds, opts.ActionFeedback, opts, pal, effMotion)
+		}
+
+		// 5b. Optional experimental Windows System FluidCursor (yields automatically whenever AI feedback or GhostCursor is active).
+		if opts.SystemFluidCursor != nil && opts.ActionFeedback == nil && opts.GhostCursor == nil {
+			paintSystemFluidCursor(p, bounds, opts.SystemFluidCursor, pal, effMotion)
 		}
 	}
 
@@ -474,10 +517,33 @@ func strokeDualContrastPolyline(p *ui.Painter, pts [][2]float32, col s.Color, pa
 }
 
 func paintLogoCursorDart(p *ui.Painter, tipX, tipY, sizeDIP float32, fillCol s.Color, pal overlayContrastPalette, alpha float32) {
+	paintLogoCursorDartRotated(p, tipX, tipY, sizeDIP, 0, fillCol, pal, alpha)
+}
+
+func paintLogoCursorDartRotated(p *ui.Painter, tipX, tipY, sizeDIP float32, rotRad float64, fillCol s.Color, pal overlayContrastPalette, alpha float32) {
 	if p == nil || alpha <= 0.01 {
 		return
 	}
-	dart := BuildLogoCursorDartPath(tipX, tipY, sizeDIP)
+	var dart *ui.Path
+	if math.Abs(rotRad) <= 1e-4 {
+		dart = BuildLogoCursorDartPath(tipX, tipY, sizeDIP)
+	} else if isFiniteFloat64(rotRad) {
+		pts := BuildLogoCursorDartPoints(0, 0, sizeDIP)
+		if len(pts) >= 3 {
+			cosA, sinA := math.Cos(rotRad), math.Sin(rotRad)
+			path := (&ui.Path{}).Cap(ui.RoundCap).Join(ui.RoundJoin)
+			for i, pt := range pts {
+				rx := float32(float64(pt[0])*cosA-float64(pt[1])*sinA) + tipX
+				ry := float32(float64(pt[0])*sinA+float64(pt[1])*cosA) + tipY
+				if i == 0 {
+					path.MoveTo(rx, ry)
+				} else {
+					path.LineTo(rx, ry)
+				}
+			}
+			dart = path.Close()
+		}
+	}
 	if dart == nil {
 		return
 	}
@@ -815,6 +881,14 @@ func paintTargetRectOutline(p *ui.Painter, bounds ui.Rect, tr *domain.Rect, col 
 }
 
 func paintActionBadgePill(p *ui.Painter, bounds ui.Rect, rawX, rawY float32, text string, borderCol s.Color, pal overlayContrastPalette, alpha float32, withLogoGlyph bool, glyphCol s.Color) {
+	paintActionBadgePillAligned(p, bounds, rawX, rawY, text, borderCol, pal, alpha, withLogoGlyph, glyphCol, false)
+}
+
+func paintActionBadgePillCentered(p *ui.Painter, bounds ui.Rect, centerX, topY float32, text string, borderCol s.Color, pal overlayContrastPalette, alpha float32, withLogoGlyph bool, glyphCol s.Color) {
+	paintActionBadgePillAligned(p, bounds, centerX, topY, text, borderCol, pal, alpha, withLogoGlyph, glyphCol, true)
+}
+
+func paintActionBadgePillAligned(p *ui.Painter, bounds ui.Rect, rawX, rawY float32, text string, borderCol s.Color, pal overlayContrastPalette, alpha float32, withLogoGlyph bool, glyphCol s.Color, centered bool) {
 	label := strings.TrimSpace(text)
 	if p == nil || label == "" || alpha <= 0.01 {
 		return
@@ -832,6 +906,9 @@ func paintActionBadgePill(p *ui.Painter, bounds ui.Rect, rawX, rawY float32, tex
 	cardW := layout.Width + padX*2 + glyphW
 	cardH := layout.Height + padY*2
 	lx, ly := rawX, rawY
+	if centered {
+		lx = rawX - cardW/2
+	}
 	if bounds.W > cardW+8 {
 		lx = clampFloat32(lx, bounds.X+4, bounds.X+bounds.W-cardW-4)
 	} else if bounds.W > 0 {
@@ -869,8 +946,80 @@ func actionFeedbackDefaultLabel(phase string, lang Language) string {
 	}
 }
 
+func evalQuadraticBezier(p0, ctrl, p1 domain.Point, t float64) domain.Point {
+	mt := 1.0 - t
+	return domain.Point{
+		X: mt*mt*p0.X + 2.0*mt*t*ctrl.X + t*t*p1.X,
+		Y: mt*mt*p0.Y + 2.0*mt*t*ctrl.Y + t*t*p1.Y,
+	}
+}
+
+func evalQuadraticBezierTangent(p0, ctrl, p1 domain.Point, t float64) (dx, dy float64) {
+	mt := 1.0 - t
+	dx = 2.0*mt*(ctrl.X-p0.X) + 2.0*t*(p1.X-ctrl.X)
+	dy = 2.0*mt*(ctrl.Y-p0.Y) + 2.0*t*(p1.Y-ctrl.Y)
+	return dx, dy
+}
+
+func paintTaperedCometRibbon(p *ui.Painter, bounds ui.Rect, pts []domain.Point, morph float64, headScale float32, headCol, tailCol s.Color) {
+	if p == nil || len(pts) < 2 || !isFiniteRect(bounds) {
+		return
+	}
+	m := clamp01Finite(morph, 0)
+	headW := fluidCometMaxHeadW * float32(0.6+0.4*m) * headScale
+	peakAlpha := fluidCometPeakAlpha * float32(0.35+0.65*m)
+	n := len(pts) - 1
+	for i := 0; i < n; i++ {
+		p0, p1 := pts[i], pts[i+1]
+		if !p0.Valid() || !p1.Valid() {
+			continue
+		}
+		frac := float32(i+1) / float32(n)
+		w := fluidCometMinTailW + (headW-fluidCometMinTailW)*frac*frac
+		a := peakAlpha * (0.10 + 0.90*frac)
+		col := tailCol
+		if frac > 0.55 {
+			col = headCol
+		}
+		seg := (&ui.Path{}).Cap(ui.RoundCap).Join(ui.RoundJoin).
+			MoveTo(bounds.X+float32(p0.X), bounds.Y+float32(p0.Y)).
+			LineTo(bounds.X+float32(p1.X), bounds.Y+float32(p1.Y))
+		p.StrokePath(seg, w, col.Alpha(a))
+	}
+	head := pts[len(pts)-1]
+	if head.Valid() {
+		hx := bounds.X + float32(head.X)
+		hy := bounds.Y + float32(head.Y)
+		p.FillPath((&ui.Path{}).Circle(hx, hy, headW*0.5), headCol.Alpha(peakAlpha*float32(0.65+0.35*m)))
+	}
+}
+
+func paintSemanticTypeIBeam(p *ui.Painter, cx, cy float32, col s.Color, pal overlayContrastPalette, alpha float32) {
+	beam := (&ui.Path{}).Cap(ui.RoundCap).Join(ui.RoundJoin).
+		MoveTo(cx-3.0, cy-6.5).LineTo(cx+3.0, cy-6.5).
+		MoveTo(cx, cy-6.5).LineTo(cx, cy+6.5).
+		MoveTo(cx-3.0, cy+6.5).LineTo(cx+3.0, cy+6.5)
+	darkAlpha := (float32(pal.darkRim.A) / 255.0) * alpha
+	haloAlpha := (float32(pal.whiteHalo.A) / 255.0) * alpha
+	p.StrokePath(beam, 4.8, s.RGBA(pal.darkRim.R, pal.darkRim.G, pal.darkRim.B, darkAlpha))
+	p.StrokePath(beam, 3.6, s.RGBA(pal.whiteHalo.R, pal.whiteHalo.G, pal.whiteHalo.B, haloAlpha))
+	p.StrokePath(beam, 2.2, col.Alpha(0.96*alpha))
+}
+
+func paintSemanticScrollChevrons(p *ui.Painter, cx, cy, offset float32, col s.Color, pal overlayContrastPalette) {
+	up := (&ui.Path{}).Cap(ui.RoundCap).Join(ui.RoundJoin).
+		MoveTo(cx-3.8, cy-2.6-offset).LineTo(cx, cy-6.4-offset).LineTo(cx+3.8, cy-2.6-offset)
+	down := (&ui.Path{}).Cap(ui.RoundCap).Join(ui.RoundJoin).
+		MoveTo(cx-3.8, cy+2.6+offset).LineTo(cx, cy+6.4+offset).LineTo(cx+3.8, cy+2.6+offset)
+	for _, chev := range []*ui.Path{up, down} {
+		p.StrokePath(chev, 4.4, pal.darkRim)
+		p.StrokePath(chev, 3.2, pal.whiteHalo)
+		p.StrokePath(chev, 1.9, col.Alpha(0.95))
+	}
+}
+
 func paintActionFeedback(p *ui.Painter, bounds ui.Rect, fb *ActionFeedbackVisual, opts OverlayPaintOptions, pal overlayContrastPalette, effMotion string) {
-	if p == nil || effMotion == "off" || fb == nil || !isActiveActionPhase(fb.Phase) || !fb.Target.Valid() {
+	if p == nil || effMotion == "off" || fb == nil || !isActiveActionPhase(fb.Phase) || !fb.Target.Valid() || !isFiniteRect(bounds) {
 		return
 	}
 	tx := bounds.X + float32(fb.Target.X)
@@ -886,6 +1035,30 @@ func paintActionFeedback(p *ui.Painter, bounds ui.Rect, fb *ActionFeedbackVisual
 	}
 
 	switch fb.Phase {
+	case "thinking":
+		ringCol := s.Hex(LogoRingMidHex)
+		ringStart := s.Hex(LogoRingStartHex)
+		radius := float32(14.0)
+		spinDeg := float32(0)
+		if effMotion == "full" {
+			radius = float32(13.5 + 1.5*math.Sin(prog*2.0*math.Pi))
+			if isFiniteFloat64(fb.SpinAngleDeg) {
+				spinDeg = float32(math.Mod(fb.SpinAngleDeg, 360.0))
+			}
+		}
+		if arc := BuildLogoGuidanceArcPathRotated(tx, ty, radius, spinDeg, 48); arc != nil {
+			if effMotion == "full" {
+				p.StrokePath(arc, 6.8, ringStart.Alpha(0.24))
+			}
+			p.StrokePath(arc, 5.5, pal.darkRim)
+			p.StrokePath(arc, 3.8, pal.whiteHalo)
+			p.StrokePath(arc, 2.5, ringCol.Alpha(0.95))
+			if effMotion == "full" {
+				p.StrokePath(arc, 1.3, ringStart.Alpha(0.75))
+			}
+		}
+		paintActionBadgePillCentered(p, bounds, tx, ty+22, badge, ringCol, pal, pillAlpha, true, s.Hex(LogoCursorMidHex))
+
 	case "pending_approval":
 		amber := s.Hex(ActionPendingAmberHex)
 		paintTargetRectOutline(p, bounds, fb.TargetRect, amber, pal, 1.0)
@@ -896,6 +1069,50 @@ func paintActionFeedback(p *ui.Painter, bounds ui.Rect, fb *ActionFeedbackVisual
 	case "executing":
 		ringCol := s.Hex(LogoRingMidHex)
 		ringStart := s.Hex(LogoRingStartHex)
+		glideProg := clamp01Finite(fb.GlideProgress, 0)
+		inFlightGlide := effMotion == "full" &&
+			fb.GlideOrigin != nil && fb.GlideOrigin.Valid() &&
+			glideProg > 0 && glideProg < 1.0 &&
+			fb.ActionKind != "drag"
+		if inFlightGlide {
+			origin := *fb.GlideOrigin
+			target := fb.Target
+			dx, dy := target.X-origin.X, target.Y-origin.Y
+			dist := math.Hypot(dx, dy)
+			ctrl := domain.Point{X: (origin.X + target.X) * 0.5, Y: (origin.Y + target.Y) * 0.5}
+			if dist > 1e-3 {
+				bow := math.Min(26.0, dist*0.10)
+				ctrl.X += (-dy / dist) * bow
+				ctrl.Y += (dx / dist) * bow
+			}
+			const samples = 10
+			tailStart := math.Max(0, glideProg-0.55)
+			ribbonPts := make([]domain.Point, samples)
+			for i := 0; i < samples; i++ {
+				u := tailStart + (glideProg-tailStart)*(float64(i)/float64(samples-1))
+				ribbonPts[i] = evalQuadraticBezier(origin, ctrl, target, u)
+			}
+			morph := clamp01Finite(fb.MorphFactor, 0)
+			// Subtle destination ring anticipation so the eye tracks arrival cleanly.
+			if destArc := BuildLogoGuidanceArcPath(tx, ty, 14, 48); destArc != nil {
+				p.StrokePath(destArc, 2.0, ringCol.Alpha(float32(0.25+0.45*glideProg)))
+			}
+			paintTaperedCometRibbon(p, bounds, ribbonPts, morph, 1.0, ringStart, ringCol)
+			if morph < fluidDartMeltCut {
+				head := ribbonPts[len(ribbonPts)-1]
+				tdx, tdy := evalQuadraticBezierTangent(origin, ctrl, target, glideProg)
+				rotRad := 0.0
+				if math.Hypot(tdx, tdy) > 1e-4 {
+					// Canonical Dive dart points toward -135° (-3π/4); align apex along tangent.
+					rotRad = math.Atan2(tdy, tdx) + 3.0*math.Pi/4.0
+				}
+				dartAlpha := float32(1.0 - morph/fluidDartMeltCut)
+				paintLogoCursorDartRotated(p, bounds.X+float32(head.X), bounds.Y+float32(head.Y), 21, rotRad, s.Hex(LogoCursorMidHex), pal, dartAlpha)
+			}
+			paintActionBadgePill(p, bounds, tx+20, ty+18, badge, ringCol, pal, pillAlpha, true, s.Hex(LogoCursorMidHex))
+			return
+		}
+
 		// Optional drag trajectory line before guidance ring.
 		if fb.ActionKind == "drag" && fb.From.Valid() {
 			dragPts := []domain.Point{fb.From, fb.Target}
@@ -919,13 +1136,39 @@ func paintActionFeedback(p *ui.Painter, bounds ui.Rect, fb *ActionFeedbackVisual
 				p.StrokePath(halo, 1.4, ringStart.Alpha(0.65))
 			}
 		}
-		if effMotion == "full" && (fb.ActionKind == "click" || fb.ActionKind == "double_click" || fb.ActionKind == "right_click") {
-			paintClickRipple(p, bounds, ClickRippleVisual{
-				X:        fb.Target.X,
-				Y:        fb.Target.Y,
-				Progress: prog,
-				Color:    LogoRingMidHex,
-			}, opts, pal)
+		switch fb.ActionKind {
+		case "click", "double_click", "right_click":
+			if effMotion == "full" {
+				paintClickRipple(p, bounds, ClickRippleVisual{
+					X:        fb.Target.X,
+					Y:        fb.Target.Y,
+					Progress: prog,
+					Color:    LogoRingMidHex,
+				}, opts, pal)
+			}
+		case "type":
+			caretAlpha := float32(1.0)
+			if effMotion == "full" {
+				caretAlpha = float32(0.68 + 0.32*math.Abs(math.Cos(prog*math.Pi)))
+			}
+			paintSemanticTypeIBeam(p, tx, ty, ringCol, pal, caretAlpha)
+		case "scroll":
+			chevOff := float32(0)
+			if effMotion == "full" {
+				chevOff = float32(1.4 * math.Sin(prog*2.0*math.Pi))
+			}
+			paintSemanticScrollChevrons(p, tx, ty, chevOff, ringCol, pal)
+		case "open_url", "open_app":
+			launchR := float32(19.0)
+			launchAlpha := float32(0.75)
+			if effMotion == "full" {
+				launchR = float32(14.0 + 10.0*prog)
+				launchAlpha = float32(0.85 * (1.0 - 0.55*prog))
+			}
+			if launchArc := BuildLogoGuidanceArcPath(tx, ty, launchR, 48); launchArc != nil {
+				p.StrokePath(launchArc, 3.6, s.RGBA(255, 255, 255, launchAlpha*0.75))
+				p.StrokePath(launchArc, 2.1, ringStart.Alpha(launchAlpha))
+			}
 		}
 		paintActionBadgePill(p, bounds, tx+20, ty+18, badge, ringCol, pal, pillAlpha, true, s.Hex(LogoCursorMidHex))
 
@@ -963,7 +1206,178 @@ func paintActionFeedback(p *ui.Painter, bounds ui.Rect, fb *ActionFeedbackVisual
 	case "takeover":
 		// Strictly NO blue halo, NO trail, NO overlapping cursor dart — calm amber pill only.
 		calmAmber := s.Hex(ActionTakeoverAmberHex)
-		paintActionBadgePill(p, bounds, tx+12, ty+12, badge, calmAmber, pal, pillAlpha, true, calmAmber)
+		paintActionBadgePillCentered(p, bounds, tx, ty, badge, calmAmber, pal, pillAlpha, true, calmAmber)
+	}
+}
+
+func resolveFluidCursorPreset(preset string) (fill, trail, rim, dark s.Color) {
+	switch strings.ToLower(strings.TrimSpace(preset)) {
+	case "mist":
+		return s.Hex("#F8FAFC"), s.Hex("#E2E8F0"), s.RGBA(15, 23, 42, 0.72), s.RGBA(15, 23, 42, 0.42)
+	case "obsidian":
+		return s.Hex("#1E293B"), s.Hex("#475569"), s.RGBA(255, 255, 255, 0.96), s.RGBA(2, 6, 23, 0.55)
+	default: // "skydive"
+		return s.Hex("#38BDF8"), s.Hex("#0EA5E9"), s.RGBA(255, 255, 255, 0.95), s.RGBA(15, 23, 42, 0.50)
+	}
+}
+
+func smoothCatmullRomTrail(raw []domain.Point, subSteps int) []domain.Point {
+	if len(raw) < 3 || subSteps < 2 {
+		return raw
+	}
+	out := make([]domain.Point, 0, (len(raw)-1)*subSteps+1)
+	for i := 0; i < len(raw)-1; i++ {
+		p0 := raw[max(0, i-1)]
+		p1 := raw[i]
+		p2 := raw[i+1]
+		p3 := raw[min(len(raw)-1, i+2)]
+		for sIdx := 0; sIdx < subSteps; sIdx++ {
+			t := float64(sIdx) / float64(subSteps)
+			t2 := t * t
+			t3 := t2 * t
+			x := 0.5 * ((2 * p1.X) +
+				(-p0.X+p2.X)*t +
+				(2*p0.X-5*p1.X+4*p2.X-p3.X)*t2 +
+				(-p0.X+3*p1.X-3*p2.X+p3.X)*t3)
+			y := 0.5 * ((2 * p1.Y) +
+				(-p0.Y+p2.Y)*t +
+				(2*p0.Y-5*p1.Y+4*p2.Y-p3.Y)*t2 +
+				(-p0.Y+3*p1.Y-3*p2.Y+p3.Y)*t3)
+			out = append(out, domain.Point{X: x, Y: y})
+		}
+	}
+	out = append(out, raw[len(raw)-1])
+	return out
+}
+
+func paintSystemFluidCursorShape(p *ui.Painter, shape string, px, py, scale float32, velRotRad float64, fill, rim, dark s.Color, pal overlayContrastPalette, alpha float32) {
+	if p == nil || alpha <= 0.01 {
+		return
+	}
+	darkCol := s.RGBA(dark.R, dark.G, dark.B, (float32(dark.A)/255.0)*alpha)
+	rimCol := s.RGBA(rim.R, rim.G, rim.B, (float32(rim.A)/255.0)*alpha)
+	strokeShape := func(path *ui.Path, coreW float32) {
+		p.StrokePath(path, coreW+3.0, darkCol)
+		p.StrokePath(path, coreW+1.8, rimCol)
+		p.StrokePath(path, coreW, fill.Alpha(0.96*alpha))
+	}
+
+	switch strings.ToLower(strings.TrimSpace(shape)) {
+	case "ibeam":
+		halfH := 9.0 * scale
+		serif := 3.5 * scale
+		beam := (&ui.Path{}).Cap(ui.RoundCap).Join(ui.RoundJoin).
+			MoveTo(px-serif, py-halfH).LineTo(px+serif, py-halfH).
+			MoveTo(px, py-halfH).LineTo(px, py+halfH).
+			MoveTo(px-serif, py+halfH).LineTo(px+serif, py+halfH)
+		strokeShape(beam, 2.2)
+
+	case "hand":
+		// Compact rounded pointing-hand silhouette anchored at index fingertip (px, py).
+		palm := (&ui.Path{}).Circle(px+6.5*scale, py+8.5*scale, 5.2*scale)
+		finger := (&ui.Path{}).Cap(ui.RoundCap).Join(ui.RoundJoin).
+			MoveTo(px, py).LineTo(px+4.8*scale, py+6.2*scale)
+		p.StrokePath(finger, 6.2*scale, darkCol)
+		p.StrokePath(palm, 3.2, darkCol)
+		p.StrokePath(finger, 4.6*scale, rimCol)
+		p.StrokePath(palm, 2.0, rimCol)
+		p.FillPath(palm, fill.Alpha(0.96*alpha))
+		p.StrokePath(finger, 3.2*scale, fill.Alpha(0.96*alpha))
+
+	case "crosshair":
+		inG := 3.0 * scale
+		outG := 9.5 * scale
+		cross := (&ui.Path{}).Cap(ui.RoundCap).Join(ui.RoundJoin).
+			MoveTo(px-outG, py).LineTo(px-inG, py).
+			MoveTo(px+inG, py).LineTo(px+outG, py).
+			MoveTo(px, py-outG).LineTo(px, py-inG).
+			MoveTo(px, py+inG).LineTo(px, py+outG)
+		strokeShape(cross, 2.0)
+		p.FillPath((&ui.Path{}).Circle(px, py, 1.5*scale), fill.Alpha(0.96*alpha))
+
+	case "resize_ew":
+		span := 9.5 * scale
+		wing := 3.6 * scale
+		path := (&ui.Path{}).Cap(ui.RoundCap).Join(ui.RoundJoin).
+			MoveTo(px-span, py).LineTo(px+span, py).
+			MoveTo(px-span+wing, py-wing).LineTo(px-span, py).LineTo(px-span+wing, py+wing).
+			MoveTo(px+span-wing, py-wing).LineTo(px+span, py).LineTo(px+span-wing, py+wing)
+		strokeShape(path, 2.0)
+
+	case "resize_ns":
+		span := 9.5 * scale
+		wing := 3.6 * scale
+		path := (&ui.Path{}).Cap(ui.RoundCap).Join(ui.RoundJoin).
+			MoveTo(px, py-span).LineTo(px, py+span).
+			MoveTo(px-wing, py-span+wing).LineTo(px, py-span).LineTo(px+wing, py-span+wing).
+			MoveTo(px-wing, py+span-wing).LineTo(px, py+span).LineTo(px+wing, py+span-wing)
+		strokeShape(path, 2.0)
+
+	default: // "arrow"
+		customPal := pal
+		customPal.darkRim = dark
+		customPal.whiteHalo = rim
+		paintLogoCursorDartRotated(p, px, py, 22*scale, velRotRad, fill, customPal, alpha)
+	}
+}
+
+func paintSystemFluidCursor(p *ui.Painter, bounds ui.Rect, sfc *SystemFluidCursorVisual, pal overlayContrastPalette, effMotion string) {
+	if p == nil || effMotion == "off" || sfc == nil || !sfc.Position.Valid() || !isFiniteRect(bounds) {
+		return
+	}
+	fill, trailCol, rim, dark := resolveFluidCursorPreset(sfc.Preset)
+	px := bounds.X + float32(sfc.Position.X)
+	py := bounds.Y + float32(sfc.Position.Y)
+
+	clickP := clamp01Finite(sfc.ClickPulse, 0)
+	pressScale := float32(1.0)
+	if clickP > 0 && clickP < 1.0 {
+		pressScale = float32(1.0 - 0.14*math.Sin(math.Pi*clickP))
+		haloR := float32(9.0 + 18.0*clickP)
+		haloAlpha := float32(0.55 * (1.0 - clickP))
+		halo := (&ui.Path{}).Circle(px, py, haloR)
+		p.StrokePath(halo, 3.4, s.RGBA(rim.R, rim.G, rim.B, haloAlpha*0.65))
+		p.StrokePath(halo, 2.0, trailCol.Alpha(haloAlpha))
+	}
+
+	morph := fluidMorphFactor(sfc.SpeedPxSec)
+	velRotRad := 0.0
+	if effMotion == "full" && morph > 0 {
+		raw := make([]domain.Point, 0, len(sfc.Trail)+1)
+		for _, pt := range sfc.Trail {
+			if !pt.Valid() {
+				continue
+			}
+			if len(raw) > 0 && math.Hypot(pt.X-raw[len(raw)-1].X, pt.Y-raw[len(raw)-1].Y) < 0.5 {
+				continue
+			}
+			raw = append(raw, pt)
+		}
+		if len(raw) == 0 || math.Hypot(sfc.Position.X-raw[len(raw)-1].X, sfc.Position.Y-raw[len(raw)-1].Y) >= 0.5 {
+			raw = append(raw, sfc.Position)
+		}
+		if len(raw) >= 2 {
+			prev := raw[len(raw)-2]
+			curr := raw[len(raw)-1]
+			dx, dy := curr.X-prev.X, curr.Y-prev.Y
+			if math.Hypot(dx, dy) > 1e-3 {
+				velRotRad = math.Atan2(dy, dx) + 3.0*math.Pi/4.0
+			}
+			smoothed := smoothCatmullRomTrail(raw, 4)
+			paintTaperedCometRibbon(p, bounds, smoothed, morph, pressScale, fill, trailCol)
+		}
+	}
+
+	shapeAlpha := float32(1.0)
+	if effMotion == "full" && morph > 0 {
+		if morph >= fluidDartMeltCut {
+			shapeAlpha = 0
+		} else {
+			shapeAlpha = float32(1.0 - morph/fluidDartMeltCut)
+		}
+	}
+	if shapeAlpha > 0.01 {
+		paintSystemFluidCursorShape(p, sfc.Shape, px, py, pressScale, velRotRad, fill, rim, dark, pal, shapeAlpha)
 	}
 }
 

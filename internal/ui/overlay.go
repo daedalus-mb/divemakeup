@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/web-casa/divemakeup/internal/config"
+	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/dsl"
 )
 
@@ -47,6 +48,7 @@ type OverlayStore struct {
 	ghostCursor         *GhostCursorVisual
 	clickRipples        []ClickRippleVisual
 	actionFeedback      *ActionFeedbackVisual
+	systemFluidCursor   *SystemFluidCursorVisual
 	animProgress        float64
 	highContrast        bool
 	reducedTransparency bool
@@ -228,7 +230,39 @@ func cloneActionFeedback(fb *ActionFeedbackVisual) *ActionFeedbackVisual {
 		tr := *fb.TargetRect
 		cp.TargetRect = &tr
 	}
+	if fb.GlideOrigin != nil {
+		orig := *fb.GlideOrigin
+		cp.GlideOrigin = &orig
+	}
 	return &cp
+}
+
+func cloneSystemFluidCursor(sfc *SystemFluidCursorVisual) *SystemFluidCursorVisual {
+	if sfc == nil || !sfc.Position.Valid() {
+		return nil
+	}
+	cp := *sfc
+	cp.Trail = slices.Clone(sfc.Trail)
+	return &cp
+}
+
+func equalPointPtr(a, b *domain.Point) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func equalSystemFluidCursor(a, b *SystemFluidCursorVisual) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Position == b.Position &&
+		a.SpeedPxSec == b.SpeedPxSec &&
+		a.Shape == b.Shape &&
+		a.ClickPulse == b.ClickPulse &&
+		a.Preset == b.Preset &&
+		slices.Equal(a.Trail, b.Trail)
 }
 
 func equalFloat64Ptr(a, b *float64) bool {
@@ -244,7 +278,11 @@ func equalActionFeedback(a, b *ActionFeedbackVisual) bool {
 	}
 	if a.Phase != b.Phase || a.ActionKind != b.ActionKind || a.From != b.From ||
 		a.Target != b.Target || a.Progress != b.Progress || a.PillAlpha != b.PillAlpha ||
-		a.BadgeText != b.BadgeText || a.Lang != b.Lang {
+		a.BadgeText != b.BadgeText || a.Lang != b.Lang ||
+		!equalPointPtr(a.GlideOrigin, b.GlideOrigin) ||
+		a.GlideProgress != b.GlideProgress ||
+		a.MorphFactor != b.MorphFactor ||
+		a.SpinAngleDeg != b.SpinAngleDeg {
 		return false
 	}
 	if a.TargetRect == nil || b.TargetRect == nil {
@@ -258,7 +296,8 @@ func (o *OverlayStore) hasVisualOverlaysLocked() bool {
 	hasMotion := effMotion != "off" &&
 		((o.ghostCursor != nil && len(o.ghostCursor.Waypoints) > 0) ||
 			len(o.clickRipples) > 0 ||
-			(o.actionFeedback != nil && isActiveActionPhase(o.actionFeedback.Phase)))
+			(o.actionFeedback != nil && isActiveActionPhase(o.actionFeedback.Phase)) ||
+			(o.systemFluidCursor != nil && o.systemFluidCursor.Position.Valid()))
 	return (o.spotlightRect != nil && !o.spotlightRect.Empty()) ||
 		len(o.numberedBadges) > 0 ||
 		hasMotion
@@ -269,7 +308,8 @@ func (o *OverlayStore) hasAnyVisualStateLocked() bool {
 		len(o.numberedBadges) > 0 ||
 		(o.ghostCursor != nil && len(o.ghostCursor.Waypoints) > 0) ||
 		len(o.clickRipples) > 0 ||
-		o.actionFeedback != nil
+		o.actionFeedback != nil ||
+		o.systemFluidCursor != nil
 }
 
 func (o *OverlayStore) clearVisualsLocked() {
@@ -278,6 +318,7 @@ func (o *OverlayStore) clearVisualsLocked() {
 	o.ghostCursor = nil
 	o.clickRipples = nil
 	o.actionFeedback = nil
+	o.systemFluidCursor = nil
 	o.animProgress = 0
 	o.announcement = ""
 }
@@ -448,6 +489,27 @@ func (o *OverlayStore) setActionFeedbackQuiet(fb *ActionFeedbackVisual) bool {
 	return changed
 }
 
+// SetSystemFluidCursor updates the optional experimental Windows FluidCursor overlay visual (deep-cloned).
+func (o *OverlayStore) SetSystemFluidCursor(sfc *SystemFluidCursorVisual) {
+	o.mu.Lock()
+	next := cloneSystemFluidCursor(sfc)
+	changed := !equalSystemFluidCursor(o.systemFluidCursor, next)
+	o.systemFluidCursor = next
+	o.mu.Unlock()
+	if changed {
+		o.notifySubscribers()
+	}
+}
+
+func (o *OverlayStore) setSystemFluidCursorQuiet(sfc *SystemFluidCursorVisual) bool {
+	o.mu.Lock()
+	next := cloneSystemFluidCursor(sfc)
+	changed := !equalSystemFluidCursor(o.systemFluidCursor, next)
+	o.systemFluidCursor = next
+	o.mu.Unlock()
+	return changed
+}
+
 func (o *OverlayStore) setGhostCursorAndRipplesQuiet(gc *GhostCursorVisual, ripples []ClickRippleVisual) {
 	o.mu.Lock()
 	o.ghostCursor = cloneGhostCursor(gc)
@@ -541,6 +603,7 @@ func (o *OverlayStore) VisualOptions() OverlayPaintOptions {
 		GhostCursor:         cloneGhostCursor(o.ghostCursor),
 		ClickRipples:        slices.Clone(o.clickRipples),
 		ActionFeedback:      cloneActionFeedback(o.actionFeedback),
+		SystemFluidCursor:   cloneSystemFluidCursor(o.systemFluidCursor),
 	}
 }
 
@@ -665,6 +728,7 @@ type OverlayState struct {
 	ClickRipples        *ui.Signal[[]ClickRippleVisual]
 	ActionMotionMode    *ui.Signal[config.ActionMotionMode]
 	ActionFeedback      *ui.Signal[*ActionFeedbackVisual]
+	SystemFluidCursor   *ui.Signal[*SystemFluidCursorVisual]
 	AnimProgress        *ui.Signal[float64]
 	HighContrast        *ui.Signal[bool]
 	ReducedTransparency *ui.Signal[bool]
@@ -706,6 +770,7 @@ func newOverlayStateFromStore(store *OverlayStore) *OverlayState {
 		ClickRipples:        ui.NewSignalFunc[[]ClickRippleVisual](opts.ClickRipples, slices.Equal),
 		ActionMotionMode:    ui.NewSignal(opts.ActionMotionMode),
 		ActionFeedback:      ui.NewSignalFunc[*ActionFeedbackVisual](opts.ActionFeedback, equalActionFeedback),
+		SystemFluidCursor:   ui.NewSignalFunc[*SystemFluidCursorVisual](opts.SystemFluidCursor, equalSystemFluidCursor),
 		AnimProgress:        ui.NewSignal(opts.Progress),
 		HighContrast:        ui.NewSignal(opts.HighContrast),
 		ReducedTransparency: ui.NewSignal(opts.ReducedTransparency),
@@ -725,6 +790,7 @@ func (st *OverlayState) SyncFromStore(store *OverlayStore) {
 	st.ClickRipples.Set(opts.ClickRipples)
 	st.ActionMotionMode.Set(opts.ActionMotionMode)
 	st.ActionFeedback.Set(opts.ActionFeedback)
+	st.SystemFluidCursor.Set(opts.SystemFluidCursor)
 	st.AnimProgress.Set(opts.Progress)
 	st.HighContrast.Set(opts.HighContrast)
 	st.ReducedTransparency.Set(opts.ReducedTransparency)
@@ -747,6 +813,7 @@ func (st *OverlayState) PaintOptions(reduceMotion bool) OverlayPaintOptions {
 		GhostCursor:         st.GhostCursor.Get(),
 		ClickRipples:        st.ClickRipples.Get(),
 		ActionFeedback:      st.ActionFeedback.Get(),
+		SystemFluidCursor:   st.SystemFluidCursor.Get(),
 	}
 }
 

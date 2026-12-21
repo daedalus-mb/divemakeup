@@ -1,7 +1,10 @@
 package broker
 
 import (
+	"context"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/web-casa/divemakeup/internal/domain"
 )
@@ -173,4 +176,221 @@ func TestV071HotkeyAliasDriftHardFloors(t *testing.T) {
 			t.Fatalf("close combo %v expected window_close hard floor, got %+v", keys, v)
 		}
 	}
+}
+
+func TestV078WebTaintCalibrationAndActiveWork(t *testing.T) {
+	if MaxPreDispatchSampleTimeout != 5*time.Second {
+		t.Fatalf("MaxPreDispatchSampleTimeout = %v, want 5s", MaxPreDispatchSampleTimeout)
+	}
+	safariWin := domain.WindowIdentity{
+		WindowID:             "win-safari",
+		PID:                  800,
+		ProcessStartUnixNano: 5000,
+		AppID:                "com.apple.Safari",
+		Title:                "Search",
+		Integrity:            domain.IntegrityMedium,
+	}
+
+	// 1. In ApprovalTierRelaxedSafe + webTainted, ordinary browser interactions proceed smoothly.
+	smoothActions := []domain.Action{
+		{Kind: domain.ActionClick, Summary: "Search box", BaseRisk: domain.RiskL2Interactive},
+		{Kind: domain.ActionText, Text: "golang generics", Summary: "Type query", BaseRisk: domain.RiskL2Interactive},
+		{Kind: domain.ActionPress, Keys: []string{"enter"}, Summary: "Press Enter to search", BaseRisk: domain.RiskL2Interactive},
+		{Kind: domain.ActionScroll, DeltaY: -5, Summary: "Scroll results", BaseRisk: domain.RiskL1LowImpact},
+	}
+	for _, act := range smoothActions {
+		v := ClassifyActionFloor(act, safariWin, ApprovalTierRelaxedSafe, true)
+		if v.HardFloor || v.RequireApproval || v.Reason != "relaxed_safe_verified_low_risk" {
+			t.Fatalf("RelaxedSafe + webTainted expected smooth pass for %+v, got %+v", act, v)
+		}
+	}
+
+	// 2. Hard safety floors & cross-boundary actions MUST still escalate in RelaxedSafe + webTainted.
+	pwWin := domain.WindowIdentity{
+		WindowID:  "win-pw",
+		PID:       801,
+		AppID:     "com.1password.1password",
+		Title:     "1Password",
+		Integrity: domain.IntegrityMedium,
+	}
+	escalateCases := []struct {
+		name string
+		act  domain.Action
+		win  domain.WindowIdentity
+	}{
+		{"pay", domain.Action{Kind: domain.ActionClick, Summary: "Pay $20", BaseRisk: domain.RiskL1LowImpact}, safariWin},
+		{"delete", domain.Action{Kind: domain.ActionClick, Summary: "Delete repository", BaseRisk: domain.RiskL1LowImpact}, safariWin},
+		{"send", domain.Action{Kind: domain.ActionClick, Summary: "Send email", BaseRisk: domain.RiskL1LowImpact}, safariWin},
+		{"unnamed_click", domain.Action{Kind: domain.ActionClick, Summary: "", BaseRisk: domain.RiskL1LowImpact}, safariWin},
+		{"password_target", domain.Action{Kind: domain.ActionClick, Summary: "Unlock", BaseRisk: domain.RiskL1LowImpact}, pwWin},
+		{"irreversible", domain.Action{Kind: domain.ActionClick, Summary: "Apply setting", Irreversible: true, BaseRisk: domain.RiskL1LowImpact}, safariWin},
+		{"open_terminal", domain.Action{Kind: domain.ActionOpenApp, Text: "Terminal", Summary: "Open Terminal", BaseRisk: domain.RiskL1LowImpact}, safariWin},
+		{"open_external_app_web_tainted", domain.Action{Kind: domain.ActionOpenApp, Text: "TextEdit", Summary: "Open TextEdit", BaseRisk: domain.RiskL1LowImpact}, safariWin},
+	}
+	for _, tc := range escalateCases {
+		t.Run("relaxed_floor_"+tc.name, func(t *testing.T) {
+			v := ClassifyActionFloor(tc.act, tc.win, ApprovalTierRelaxedSafe, true)
+			if !v.HardFloor || !v.NeedsHand || !v.RequireApproval {
+				t.Fatalf("expected HardFloor+NeedsHand+RequireApproval for %s, got %+v", tc.name, v)
+			}
+		})
+	}
+
+	// 3. Standard and Strict tiers still enforce web_tainted_escalation on all interactive actions.
+	for _, tier := range []ApprovalTier{ApprovalTierStandard, ApprovalTierStrict} {
+		for _, act := range smoothActions {
+			v := ClassifyActionFloor(act, safariWin, tier, true)
+			if !v.HardFloor || !v.NeedsHand || !v.RequireApproval || v.FloorCategory != "web_tainted_escalation" {
+				t.Fatalf("tier=%s expected web_tainted_escalation for %+v, got %+v", tier, act, v)
+			}
+		}
+	}
+
+	// 4. HasActiveWork reflects write lease and owned ledger state without altering HandleTakeover.
+	sb, err := NewSafetyBroker(Config{
+		SessionID: "sess-active-work",
+		Executor:  &hookExecutor{},
+		Verifier: func(_ context.Context, p domain.ActionProposal) (domain.ObservationSnapshot, error) {
+			return v051ValidObs("sess-active-work", p.Epoch), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewSafetyBroker: %v", err)
+	}
+	if sb.HasActiveWork() {
+		t.Fatal("fresh idle broker must report HasActiveWork()=false")
+	}
+	if err := sb.AcquireWriteLease("rt-1", domain.RoleRuntime); err != nil {
+		t.Fatalf("AcquireWriteLease: %v", err)
+	}
+	if !sb.HasActiveWork() {
+		t.Fatal("broker with active write lease must report HasActiveWork()=true")
+	}
+	sb.OnPrincipalDisconnect("rt-1")
+	if sb.HasActiveWork() {
+		t.Fatal("broker after write-lease release must report HasActiveWork()=false")
+	}
+	if err := sb.ledger.MarkKeyDown(sb.CurrentEpoch(), "shift"); err != nil {
+		t.Fatalf("MarkKeyDown: %v", err)
+	}
+	if !sb.HasActiveWork() {
+		t.Fatal("broker with owned ledger entry must report HasActiveWork()=true")
+	}
+}
+
+func TestWebTaintBrowserScopingAndHoldButtonNormalization(t *testing.T) {
+	// 1. Browser identity classification avoids substring false positives.
+	for _, appID := range []string{"com.apple.Safari", "com.google.Chrome", "org.mozilla.firefox", "msedge.exe", "Arc", "Zen Browser", "com.brave.Browser"} {
+		if !isBrowserWindowIdentity(domain.WindowIdentity{AppID: appID}) {
+			t.Fatalf("expected %q to be recognized as browser", appID)
+		}
+	}
+	for _, appID := range []string{"com.apple.finder", "com.microsoft.VSCode", "com.example.archive", "com.example.frozen", "com.example.ledger"} {
+		if isBrowserWindowIdentity(domain.WindowIdentity{AppID: appID}) {
+			t.Fatalf("expected %q NOT to be recognized as browser", appID)
+		}
+	}
+	if !isBrowserWindowIdentity(domain.WindowIdentity{AppID: "sandbox-proc", Integrity: domain.IntegrityLow}) {
+		t.Fatal("IntegrityLow target should be treated as browser sandbox")
+	}
+
+	// 2. ActionFocusWindow escalates across ALL tiers under webTainted even inside Safari.
+	safariWin := domain.WindowIdentity{AppID: "com.apple.Safari", Title: "Docs", Integrity: domain.IntegrityMedium}
+	focusAct := domain.Action{Kind: domain.ActionFocusWindow, TargetWindowID: "win-2", Summary: "Switch window", BaseRisk: domain.RiskL1LowImpact}
+	for _, tier := range []ApprovalTier{ApprovalTierStandard, ApprovalTierStrict, ApprovalTierRelaxedSafe} {
+		v := ClassifyActionFloor(focusAct, safariWin, tier, true)
+		if !v.HardFloor || !v.NeedsHand || !v.RequireApproval || v.FloorCategory != "web_tainted_escalation" {
+			t.Fatalf("tier=%s expected ActionFocusWindow web_tainted_escalation, got %+v", tier, v)
+		}
+	}
+
+	// 3. Non-browser apps escalate under webTainted even in ApprovalTierRelaxedSafe.
+	for _, appID := range []string{"com.apple.finder", "com.microsoft.VSCode"} {
+		win := domain.WindowIdentity{AppID: appID, Title: "Workspace", Integrity: domain.IntegrityMedium}
+		act := domain.Action{Kind: domain.ActionClick, Summary: "Menu item", BaseRisk: domain.RiskL1LowImpact}
+		v := ClassifyActionFloor(act, win, ApprovalTierRelaxedSafe, true)
+		if !v.HardFloor || !v.NeedsHand || !v.RequireApproval || v.FloorCategory != "web_tainted_escalation" {
+			t.Fatalf("non-browser %q expected web_tainted_escalation in RelaxedSafe, got %+v", appID, v)
+		}
+	}
+
+	// 4. ActionClick{Hold: true, MouseButton: ""} records "left" in InputLedger and releases it on takeover.
+	exec := &recordingReleaseExecutor{}
+	sb, err := NewSafetyBroker(Config{
+		SessionID:       "sess-hold-norm",
+		Executor:        exec,
+		RelaxedApproval: true,
+		Verifier: func(_ context.Context, p domain.ActionProposal) (domain.ObservationSnapshot, error) {
+			return v051ValidObs("sess-hold-norm", p.Epoch), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewSafetyBroker: %v", err)
+	}
+	sb.SetTakeoverMonitorHealthy(true)
+	if err := sb.AcquireWriteLease("rt-1", domain.RoleRuntime); err != nil {
+		t.Fatalf("AcquireWriteLease: %v", err)
+	}
+	res, err := sb.Propose(context.Background(), domain.ActionProposal{
+		SessionID:     "sess-hold-norm",
+		Epoch:         sb.CurrentEpoch(),
+		PrincipalID:   "rt-1",
+		PrincipalRole: domain.RoleRuntime,
+		ActionID:      "hold-empty-btn",
+		ObservationID: "obs-1",
+		Action: domain.Action{
+			Kind:        domain.ActionClick,
+			TargetPoint: domain.Point{X: 120, Y: 120},
+			Hold:        true,
+			MouseButton: "",
+			Summary:     "Hold drag handle",
+			BaseRisk:    domain.RiskL1LowImpact,
+		},
+	})
+	if err != nil || res.Outcome != domain.OutcomeVerified {
+		t.Fatalf("hold click propose failed: res=%+v err=%v", res, err)
+	}
+	if !sb.ledger.HasOwned() {
+		t.Fatal("expected normalized 'left' button hold recorded in InputLedger")
+	}
+	snap := sb.ledger.Snapshot()
+	if len(snap.OwnedButtons) != 1 || snap.OwnedButtons[0] != "left" || len(snap.ButtonEntries) != 1 || snap.ButtonEntries[0].Name != "left" || snap.ButtonEntries[0].State != InputOwned {
+		t.Fatalf("expected InputLedger owned button 'left', got %+v", snap)
+	}
+	timing := sb.HandleTakeover(domain.RevokeHumanTakeover, "release normalized hold")
+	if timing.CleanupErr != nil {
+		t.Fatalf("HandleTakeover cleanup error: %v", timing.CleanupErr)
+	}
+	if sb.ledger.HasOwned() {
+		t.Fatal("expected InputLedger empty after takeover release")
+	}
+	exec.mu.Lock()
+	releasedBtns := append([]string(nil), exec.releasedButtons...)
+	exec.mu.Unlock()
+	if len(releasedBtns) != 1 || releasedBtns[0] != "left" {
+		t.Fatalf("expected ReleaseButton('left') on takeover, got %v", releasedBtns)
+	}
+
+	if got := effectiveHoldMouseButton(domain.Action{Kind: domain.ActionRightClick}); got != "right" {
+		t.Fatalf("ActionRightClick hold button = %q, want right", got)
+	}
+	if got := effectiveHoldMouseButton(domain.Action{Kind: domain.ActionDrag}); got != "left" {
+		t.Fatalf("ActionDrag hold button = %q, want left", got)
+	}
+}
+
+type recordingReleaseExecutor struct {
+	mu              sync.Mutex
+	releasedButtons []string
+}
+
+func (r *recordingReleaseExecutor) Execute(context.Context, domain.Action) (domain.Outcome, error) {
+	return domain.OutcomeVerified, nil
+}
+func (r *recordingReleaseExecutor) ReleaseKey(string) error { return nil }
+func (r *recordingReleaseExecutor) ReleaseButton(btn string) error {
+	r.mu.Lock()
+	r.releasedButtons = append(r.releasedButtons, btn)
+	r.mu.Unlock()
+	return nil
 }

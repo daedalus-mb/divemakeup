@@ -279,7 +279,7 @@ Name:           divemakeup
 Version:        ${RPM_VER}
 Release:        ${RPM_REL}
 Summary:        Dive Makeup AI Computer Use Companion (Linux Preview)
-License:        Apache-2.0
+License:        LicenseRef-MITNC-1.0
 URL:            https://github.com/web-casa/divemakeup
 AutoReqProv:    no
 

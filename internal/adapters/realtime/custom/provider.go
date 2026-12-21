@@ -83,9 +83,24 @@ type Options struct {
 	ConfirmShortUtterance bool                  // Opt-in guard: route <=2 CJK / 1-word STT transcripts to QuickInput draft before LLM call (v0.5.3).
 }
 
+type openAIToolCall struct {
+	ID           string          `json:"id,omitempty"`
+	Type         string          `json:"type,omitempty"`
+	Function     json.RawMessage `json:"function,omitempty"`
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
+}
+
+type openAIChatMessage struct {
+	Role         string           `json:"role"`
+	Content      any              `json:"content,omitempty"`
+	ExtraContent json.RawMessage  `json:"extra_content,omitempty"`
+	ToolCalls    []openAIToolCall `json:"tool_calls,omitempty"`
+}
+
 type chatHistoryItem struct {
-	Role string
-	Text string
+	Role         string
+	Text         string
+	ExtraContent json.RawMessage
 }
 
 // Provider implements realtime.Provider over OpenAI-compat or Anthropic-compat multimodal HTTP APIs.
@@ -471,6 +486,7 @@ func (p *Provider) runTurn(turnCtx, parentCtx context.Context, sid string, turnS
 	}
 
 	var replyText string
+	var assistantExtra json.RawMessage
 	var inTok, outTok int64
 	switch protocol {
 	case config.CustomProtocolAnthropic:
@@ -478,7 +494,7 @@ func (p *Provider) runTurn(turnCtx, parentCtx context.Context, sid string, turnS
 	case config.CustomProtocolOpenAIResponses:
 		replyText, inTok, outTok, err = p.callOpenAIResponses(turnCtx, sid, baseURL, model, apiKey, sysPrompt, history, userText, jpegB64)
 	default:
-		replyText, inTok, outTok, err = p.callOpenAI(turnCtx, sid, baseURL, model, apiKey, sysPrompt, history, userText, jpegB64)
+		replyText, assistantExtra, inTok, outTok, err = p.callOpenAI(turnCtx, sid, baseURL, model, apiKey, sysPrompt, history, userText, jpegB64)
 	}
 	if err != nil {
 		// Distinguish explicit cancellation/revocation from adapter turn timeout (Astra R03):
@@ -521,7 +537,7 @@ func (p *Provider) runTurn(turnCtx, parentCtx context.Context, sid string, turnS
 
 	p.mu.Lock()
 	if in.Epoch > p.revokedEpoch && !p.closed && turnSeq == p.turnSeq {
-		p.history = appendAndPruneHistory(p.history, rawUserText, cleanText)
+		p.history = appendAndPruneHistoryWithExtra(p.history, rawUserText, cleanText, assistantExtra)
 	}
 	p.mu.Unlock()
 
@@ -599,13 +615,23 @@ func (p *Provider) runTurn(turnCtx, parentCtx context.Context, sid string, turnS
 // blocks to maximize provider prompt-cache prefix reuse across consecutive turns, and enforces
 // a hard total byte ceiling without breaking role alternation (v0.5.3 / Codex P1-10).
 func appendAndPruneHistory(history []chatHistoryItem, userText, assistantText string) []chatHistoryItem {
+	return appendAndPruneHistoryWithExtra(history, userText, assistantText, nil)
+}
+
+func appendAndPruneHistoryWithExtra(history []chatHistoryItem, userText, assistantText string, assistantExtra json.RawMessage) []chatHistoryItem {
 	// Cap individual message length to half the total ceiling so a single pair can never blow maxHistoryBytes.
 	halfCap := maxHistoryBytes / 2
 	userText = truncateUTF8Bytes(userText, halfCap)
 	assistantText = truncateUTF8Bytes(assistantText, halfCap)
+	var extra json.RawMessage
+	if trimmed := bytes.TrimSpace(assistantExtra); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		if avail := maxHistoryBytes - len(userText) - len(assistantText); avail > 0 && len(trimmed) <= avail {
+			extra = append(json.RawMessage(nil), trimmed...)
+		}
+	}
 	history = append(history,
 		chatHistoryItem{Role: "user", Text: userText},
-		chatHistoryItem{Role: "assistant", Text: assistantText},
+		chatHistoryItem{Role: "assistant", Text: assistantText, ExtraContent: extra},
 	)
 	// Block-prune oldest historyPruneBatchTurns pairs when exceeding maxHistoryTurns pairs.
 	if len(history) > maxHistoryTurns*2 {
@@ -628,7 +654,7 @@ func appendAndPruneHistory(history []chatHistoryItem, userText, assistantText st
 func historyTotalBytes(history []chatHistoryItem) int {
 	total := 0
 	for _, item := range history {
-		total += len(item.Text)
+		total += len(item.Text) + len(item.ExtraContent)
 	}
 	return total
 }
@@ -644,24 +670,29 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 	return s[:n]
 }
 
-func (p *Provider) callOpenAI(ctx context.Context, sessionID, baseURL, model string, apiKey []byte, sysPrompt string, history []chatHistoryItem, userText, jpegB64 string) (string, int64, int64, error) {
-	messages := make([]map[string]any, 0, len(history)+2)
-	messages = append(messages, map[string]any{"role": "system", "content": sysPrompt})
+func (p *Provider) callOpenAI(ctx context.Context, sessionID, baseURL, model string, apiKey []byte, sysPrompt string, history []chatHistoryItem, userText, jpegB64 string) (string, json.RawMessage, int64, int64, error) {
+	messages := make([]openAIChatMessage, 0, len(history)+2)
+	messages = append(messages, openAIChatMessage{Role: "system", Content: sysPrompt})
 	for _, h := range history {
-		if strings.TrimSpace(h.Text) != "" {
-			messages = append(messages, map[string]any{"role": h.Role, "content": h.Text})
+		if strings.TrimSpace(h.Text) == "" && len(h.ExtraContent) == 0 {
+			continue
 		}
+		msg := openAIChatMessage{Role: h.Role, Content: h.Text}
+		if h.Role == "assistant" && len(h.ExtraContent) > 0 {
+			msg.ExtraContent = h.ExtraContent
+		}
+		messages = append(messages, msg)
 	}
 	if jpegB64 != "" {
-		messages = append(messages, map[string]any{
-			"role": "user",
-			"content": []map[string]any{
+		messages = append(messages, openAIChatMessage{
+			Role: "user",
+			Content: []map[string]any{
 				{"type": "text", "text": userText},
 				{"type": "image_url", "image_url": map[string]string{"url": "data:image/jpeg;base64," + jpegB64}},
 			},
 		})
 	} else {
-		messages = append(messages, map[string]any{"role": "user", "content": userText})
+		messages = append(messages, openAIChatMessage{Role: "user", Content: userText})
 	}
 
 	payloadObj := map[string]any{
@@ -713,7 +744,7 @@ func (p *Provider) callOpenAI(ctx context.Context, sessionID, baseURL, model str
 
 	statusCode, raw, err := doRequest(payloadObj)
 	if err != nil {
-		return "", 0, 0, err
+		return "", nil, 0, 0, err
 	}
 	// At most ONE bounded compatibility retry without non-standard thinking fields if a strict third-party
 	// OpenAI-compatible gateway rejects them with HTTP 400 (Issue #10).
@@ -721,18 +752,16 @@ func (p *Provider) callOpenAI(ctx context.Context, sessionID, baseURL, model str
 		config.StripDisableThinkingPayload(payloadObj)
 		statusCode, raw, err = doRequest(payloadObj)
 		if err != nil {
-			return "", 0, 0, err
+			return "", nil, 0, 0, err
 		}
 	}
 	if err := classifyHTTPStatus(statusCode); err != nil {
-		return "", 0, 0, err
+		return "", nil, 0, 0, err
 	}
 
 	var parsed struct {
 		Choices []struct {
-			Message struct {
-				Content any `json:"content"`
-			} `json:"message"`
+			Message openAIChatMessage `json:"message"`
 		} `json:"choices"`
 		Usage struct {
 			PromptTokens     int64 `json:"prompt_tokens"`
@@ -740,12 +769,19 @@ func (p *Provider) callOpenAI(ctx context.Context, sessionID, baseURL, model str
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return "", 0, 0, errors.New("custom: malformed upstream JSON response")
+		return "", nil, 0, 0, errors.New("custom: malformed upstream JSON response")
 	}
 	if len(parsed.Choices) == 0 {
-		return "", parsed.Usage.PromptTokens, parsed.Usage.CompletionTokens, nil
+		return "", nil, parsed.Usage.PromptTokens, parsed.Usage.CompletionTokens, nil
 	}
-	return flattenOpenAIContent(parsed.Choices[0].Message.Content), parsed.Usage.PromptTokens, parsed.Usage.CompletionTokens, nil
+	// Preserve assistant-level extra_content (e.g. Gemini 3.x extra_content.google.thought_signature)
+	// verbatim across multi-turn /chat/completions round-trips. Dive's custom adapter does not send
+	// tools or execute role:"tool" replies, so orphan tool_calls are intentionally not echoed into history.
+	var extraCopy json.RawMessage
+	if trimmed := bytes.TrimSpace(parsed.Choices[0].Message.ExtraContent); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		extraCopy = append(json.RawMessage(nil), trimmed...)
+	}
+	return flattenOpenAIContent(parsed.Choices[0].Message.Content), extraCopy, parsed.Usage.PromptTokens, parsed.Usage.CompletionTokens, nil
 }
 
 func flattenOpenAIContent(v any) string {

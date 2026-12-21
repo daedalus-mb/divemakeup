@@ -4,11 +4,11 @@ description: >-
   Guides the user step-by-step in the Proxmox VE Web UI to take a safe pre-change VM
   snapshot and verify TASK OK in the task log before making infrastructure changes. Use
   when the user asks how to snapshot a VM in Proxmox VE.
-license: Apache-2.0
+license: LicenseRef-MITNC-1.0
 compatibility: Proxmox VE 8/9 Web UI in any modern desktop browser on macOS, Windows, or Linux (read-only ops guidance)
 metadata:
   author: divemakeup-official
-  version: "1.0.1"
+  version: "1.0.2"
   category: devops
   tags: "proxmox,pve,vm,snapshot,backup,virtual-machine"
 dive_desktop:

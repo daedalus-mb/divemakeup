@@ -1080,10 +1080,16 @@ func TestTutorEngineShareFollowActiveBudgetReservationSessionExpiryAndAnisotropy
 		emit(realtime.Event{Kind: realtime.EventTurnComplete, SessionID: in.SessionID, Epoch: in.Epoch, TurnID: in.TurnID})
 		return nil
 	})
+	turnDoneCh := make(chan struct{}, 2)
 	engAck, err := NewTutorEngine(Options{
 		Policy:   polAck,
 		Provider: provAck,
 		Overlay:  ovAck,
+		Callbacks: Callbacks{
+			OnTurnComplete: func(uint64, string) {
+				turnDoneCh <- struct{}{}
+			},
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewTutorEngine(ack) failed: %v", err)
@@ -1111,6 +1117,11 @@ func TestTutorEngineShareFollowActiveBudgetReservationSessionExpiryAndAnisotropy
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for Applied ack")
+	}
+	select {
+	case <-turnDoneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for turn 1 completion")
 	}
 	// Bump live display revision so next batch fails with stale_geometry.
 	ovAck.mu.Lock()

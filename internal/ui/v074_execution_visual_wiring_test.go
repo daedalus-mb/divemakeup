@@ -442,7 +442,7 @@ func TestV074_ExecutionVisualCoordinateProjectionAndConcurrentLifecycle(t *testi
 		t.Fatalf("windows DPI projection got %+v, want (500,300)", got)
 	}
 
-	// Takeover with empty DisplayID and (0,0) target centers cleanly on primary display (720, 450), never (0,0).
+	// Takeover with empty DisplayID and (0,0) target anchors centered near top below LiveBar (720, 76), never vertically centered.
 	if !app.applyExecutionVisualStatus(ctx, uiclient.BrokerStatus{
 		ActionVisual: &uiclient.ActionVisualFeedback{
 			Seq: 3, Epoch: 1, Phase: "takeover", DisplayID: "", TargetX: 0, TargetY: 0,
@@ -451,8 +451,11 @@ func TestV074_ExecutionVisualCoordinateProjectionAndConcurrentLifecycle(t *testi
 		t.Fatal("expected takeover event to apply")
 	}
 	fbTO := stMain.VisualOptions().ActionFeedback
-	if fbTO == nil || fbTO.Target != (domain.Point{X: 720, Y: 450}) {
-		t.Fatalf("expected takeover centered at (720,450), got %+v", fbTO)
+	if fbTO == nil || fbTO.Target != (domain.Point{X: 720, Y: 76}) {
+		t.Fatalf("expected takeover anchored at (720,76), got %+v", fbTO)
+	}
+	if fbTO.Target.Y >= 900.0/4.0 {
+		t.Fatalf("expected takeover pill near top (< %.1f), got Y=%.1f", 900.0/4.0, fbTO.Target.Y)
 	}
 
 	// Concurrent start/stop/close under -race; start after close must be rejected cleanly.

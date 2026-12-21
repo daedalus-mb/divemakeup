@@ -4,11 +4,11 @@ description: >-
   Guides the user step-by-step in macOS Finder or Windows File Explorer to safely
   select multiple files, optionally organize them into a subfolder, and batch-rename
   them without losing file extensions. Use when renaming a group of files cleanly.
-license: Apache-2.0
+license: LicenseRef-MITNC-1.0
 compatibility: macOS Finder or Windows 10/11 File Explorer (read-only guide mode works without Accessibility write)
 metadata:
   author: divemakeup-official
-  version: "1.0.1"
+  version: "1.0.2"
   category: productivity
   tags: "finder,explorer,files,batch-rename,organize,folder"
 dive_desktop:

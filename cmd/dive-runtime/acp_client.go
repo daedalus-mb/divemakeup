@@ -486,7 +486,7 @@ func (s *acpSession) initializeAndCreateSession(workdir string) error {
 		"clientCapabilities": map[string]any{},
 		"clientInfo": map[string]any{
 			"name":    "dive-makeup",
-			"version": "0.7.6",
+			"version": "0.7.8",
 		},
 	})
 	if err != nil {

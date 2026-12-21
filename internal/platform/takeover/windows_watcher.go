@@ -27,9 +27,15 @@ const (
 	wmSysKeyUp    = 0x0105
 	wmMouseMove   = 0x0200
 	wmLButtonDown = 0x0201
+	wmLButtonUp   = 0x0202
 	wmRButtonDown = 0x0204
+	wmRButtonUp   = 0x0205
 	wmMButtonDown = 0x0207
+	wmMButtonUp   = 0x0208
 	wmMouseWheel  = 0x020A
+	wmXButtonDown = 0x020B
+	wmXButtonUp   = 0x020C
+	wmMouseHWheel = 0x020E
 	wmTimer       = 0x0113
 	wmQuit        = 0x0012
 	pmNoRemove    = 0x0000
@@ -164,7 +170,7 @@ func winMouseHookThunk(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 		if st != nil {
 			ms := (*msLLHookStruct)(unsafe.Pointer(lParam))
 			switch wParam {
-			case wmLButtonDown, wmRButtonDown, wmMButtonDown:
+			case wmLButtonDown, wmRButtonDown, wmMButtonDown, wmXButtonDown:
 				st.emit(rawInputEvent{
 					kind:      rawMouseClick,
 					sourceTag: uint64(ms.ExtraInfo),
@@ -172,7 +178,12 @@ func winMouseHookThunk(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 					point:     domain.Point{X: float64(ms.Pt.X), Y: float64(ms.Pt.Y)},
 					detail:    "windows physical mouse click",
 				})
-			case wmMouseWheel:
+			case wmLButtonUp, wmRButtonUp, wmMButtonUp, wmXButtonUp:
+				st.emit(rawInputEvent{
+					kind:      rawMouseButtonUp,
+					sourceTag: uint64(ms.ExtraInfo),
+				})
+			case wmMouseWheel, wmMouseHWheel:
 				st.emit(rawInputEvent{kind: rawMouseWheel, sourceTag: uint64(ms.ExtraInfo), detail: "windows physical scroll wheel"})
 			case wmMouseMove:
 				st.emit(rawInputEvent{

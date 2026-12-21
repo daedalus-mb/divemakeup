@@ -4,11 +4,11 @@ description: >-
   Guides the user step-by-step in Figma (Desktop or Browser) to apply Auto Layout to a
   selected frame and configure a clean scaled PNG or SVG export setting. Use when the
   user wants to organize a frame with Auto Layout and export crisp assets from Figma.
-license: Apache-2.0
+license: LicenseRef-MITNC-1.0
 compatibility: Figma Desktop or modern desktop browser on macOS, Windows, or Linux (read-only guide mode works without Accessibility write)
 metadata:
   author: divemakeup-official
-  version: "1.0.1"
+  version: "1.0.2"
   category: design
   tags: "figma,auto-layout,export,png,svg,design,frame"
 dive_desktop:

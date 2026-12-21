@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -243,27 +245,114 @@ func resolveImageTargetPointForSpace(p domain.ActionProposal, snap domain.Observ
 	return domain.Point{}, "", false
 }
 
+// computeStructuralWindowDigest hashes immutable window/topology identity metadata so
+// non-pointer actions fail closed on window/PID/bounds/display/target drift without false
+// rejections from 1s menu-bar clock ticks or blinking carets.
+func computeStructuralWindowDigest(snap domain.ObservationSnapshot) string {
+	w := snap.ActiveWindow
+	raw := fmt.Sprintf("win-struct:v1|disp=%d|tget=%d|wid=%s|pid=%d|pstart=%d|app=%s|bounds=%v",
+		snap.DisplayRevision, snap.TargetRevision,
+		w.WindowID, w.PID, w.ProcessStartUnixNano, w.AppID, w.Bounds)
+	sum := sha256.Sum256([]byte(raw))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
 // computeSnapshotTargetDigest hashes a local ±48px patch around the action target inside the
-// decoded JPEG when valid target coordinates are available, falling back to full-frame digest
-// only when the action has no target coordinate, mapping fails, or JPEG decoding fails.
+// decoded JPEG for targeted pointer actions (falling back strictly to the full-frame pixel digest
+// if JPEG decoding or mapping fails — never to pixel-blind structural metadata), and uses the
+// deterministic structural target window digest strictly for non-pointer actions.
 func computeSnapshotTargetDigest(p domain.ActionProposal, snap domain.ObservationSnapshot) string {
 	return computeSnapshotTargetDigestForSpace(p, snap, domain.DesktopUsesPhysicalCoords(runtime.GOOS))
 }
 
 func computeSnapshotTargetDigestForSpace(p domain.ActionProposal, snap domain.ObservationSnapshot, physicalSpace bool) string {
-	if len(snap.EncodedJPEG) == 0 {
-		return ""
-	}
 	if actionHasTargetPoint(p.Action) {
-		if img, err := jpeg.Decode(bytes.NewReader(snap.EncodedJPEG)); err == nil && img != nil {
-			if targetPx, displayID, ok := resolveImageTargetPointForSpace(p, snap, img.Bounds(), physicalSpace); ok {
-				if dig := privacy.ComputeScopedTargetDigest(img, displayID, snap.ActiveWindow, snap.TargetRevision, targetPx, defaultTargetDigestHalfSizePx); dig != "" {
-					return dig
+		if len(snap.EncodedJPEG) > 0 {
+			if img, err := jpeg.Decode(bytes.NewReader(snap.EncodedJPEG)); err == nil && img != nil {
+				if targetPx, displayID, ok := resolveImageTargetPointForSpace(p, snap, img.Bounds(), physicalSpace); ok {
+					if dig := privacy.ComputeScopedTargetDigest(img, displayID, snap.ActiveWindow, snap.TargetRevision, targetPx, defaultTargetDigestHalfSizePx); dig != "" {
+						return dig
+					}
 				}
 			}
 		}
+		return broker.ComputeFrameDigest(snap.EncodedJPEG)
 	}
-	return broker.ComputeFrameDigest(snap.EncodedJPEG)
+	return computeStructuralWindowDigest(snap)
+}
+
+type brokerExcludeTracker struct {
+	mu          sync.Mutex
+	launcherPID int
+	uiPID       int
+	approvalPID int
+}
+
+func (t *brokerExcludeTracker) updateAndSync(fn func(*brokerExcludeTracker), apply func([]int)) []int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if fn != nil {
+		fn(t)
+	}
+	pids := t.pidsLocked()
+	if apply != nil {
+		apply(pids)
+	}
+	return pids
+}
+
+func (t *brokerExcludeTracker) setLauncherAndUI(launcherPID, uiPID int, apply func([]int)) []int {
+	return t.updateAndSync(func(tr *brokerExcludeTracker) {
+		if launcherPID > 0 {
+			tr.launcherPID = launcherPID
+		}
+		if uiPID > 0 {
+			tr.uiPID = uiPID
+		}
+	}, apply)
+}
+
+func (t *brokerExcludeTracker) setUIPID(uiPID int, apply func([]int)) []int {
+	return t.updateAndSync(func(tr *brokerExcludeTracker) {
+		if uiPID > 0 {
+			tr.uiPID = uiPID
+		}
+	}, apply)
+}
+
+func (t *brokerExcludeTracker) setApprovalPID(approvalPID int, apply func([]int)) []int {
+	return t.updateAndSync(func(tr *brokerExcludeTracker) {
+		if approvalPID > 0 {
+			tr.approvalPID = approvalPID
+		} else {
+			tr.approvalPID = 0
+		}
+	}, apply)
+}
+
+func (t *brokerExcludeTracker) clearApprovalPIDIfMatch(pid int, apply func([]int)) []int {
+	return t.updateAndSync(func(tr *brokerExcludeTracker) {
+		if pid <= 0 || tr.approvalPID == pid {
+			tr.approvalPID = 0
+		}
+	}, apply)
+}
+
+func (t *brokerExcludeTracker) pidsLocked() []int {
+	out := make([]int, 0, 3)
+	for _, pid := range []int{t.launcherPID, t.uiPID, t.approvalPID} {
+		if pid > 0 && !slices.Contains(out, pid) {
+			out = append(out, pid)
+		}
+	}
+	return out
+}
+
+func shouldHandleTakeoverSignal(sig ports.TakeoverSignal, hasActiveWork bool) bool {
+	if sig.Reason == domain.RevokeEscPause || sig.Reason == domain.RevokeEscTerminate {
+		return true
+	}
+	return hasActiveWork
 }
 
 // smokeNoopExecutor is strictly for M0 structural smoke checks — it performs NO OS input injection.
@@ -432,7 +521,7 @@ func parseApprovalTierFlag(raw string) (broker.ApprovalTier, error) {
 	}
 }
 
-func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPath string, stdinBootstrap bool, approvalTier broker.ApprovalTier) int {
+func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPath, configPath string, stdinBootstrap bool, approvalTier broker.ApprovalTier) int {
 	if _, err := parseApprovalTierFlag(string(approvalTier)); err != nil {
 		logger.Error("fail-closed: invalid approval tier", "tier", approvalTier, "err", err)
 		return 1
@@ -534,6 +623,11 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 	obs := observe.New(observe.Options{})
 	defer obs.Close()
 
+	var excludeTracker brokerExcludeTracker
+	if stdinBootstrap {
+		excludeTracker.setLauncherAndUI(boot.LauncherPID, boot.UIPID, obs.SetExtraExcludePIDs)
+	}
+
 	var watcher *takeover.Watcher
 	var layoutMu sync.RWMutex
 	var lastTiles []domain.DisplayTransform
@@ -543,6 +637,9 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 			if watcher != nil {
 				watcher.SetAutomationActive(active)
 			}
+		},
+		IsUserMouseButtonHeld: func() bool {
+			return watcher != nil && watcher.IsMouseButtonHeld()
 		},
 	})
 
@@ -634,13 +731,19 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 			}
 		},
 		OnApprovalConnected: func(pid int) {
-			// Codex P1-25: exclude isolated dive-approval from broker's own live verifier captures too!
+			// Codex P1-25: exclude isolated dive-approval alongside dive-launcher and dive UI.
 			if pid > 0 {
-				obs.SetExtraExcludePIDs([]int{pid})
+				excludeTracker.setApprovalPID(pid, obs.SetExtraExcludePIDs)
 			}
 		},
-		OnApprovalDisconnect: func(_ int) {
-			obs.SetExtraExcludePIDs(nil)
+		OnApprovalDisconnect: func(pid int) {
+			// Clear ONLY approvalPID when it matches the disconnecting peer; keep LauncherPID and UIPID excluded.
+			excludeTracker.clearApprovalPIDIfMatch(pid, obs.SetExtraExcludePIDs)
+		},
+		OnUIPIDUpdated: func(pid int) {
+			if pid > 0 {
+				excludeTracker.setUIPID(pid, obs.SetExtraExcludePIDs)
+			}
 		},
 		OnShutdown: func() {
 			stopSig()
@@ -689,11 +792,50 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 			}
 		},
 	})
-	// Wire opt-in bounded mouse micro-jitter dead-zone from persisted user config (default 0 = disabled, Pi Shard 3 P2-3).
-	if cfgStore, err := config.NewStore(""); err == nil {
-		if loadRes, loadErr := cfgStore.Load(); loadErr == nil && loadRes.Config.UI.GentleMouseDeadZonePx > 0 {
-			watcher.SetGentleMouseDeadZone(float64(loadRes.Config.UI.GentleMouseDeadZonePx), takeover.MaxGentleMouseDeadZoneDur)
+	// Default to Opensky-style mouse coexistence mode in production daemon, then sync user config
+	// (including GentleMouseDeadZonePx and live MouseTakeoverMode toggles from Settings).
+	watcher.SetMouseMode(takeover.MouseModeCoexist)
+	if cfgStore, err := config.NewStore(configPath); err == nil {
+		applyBrokerTakeoverCfg := func() bool {
+			loadRes, loadErr := cfgStore.Load()
+			if loadErr != nil {
+				logger.Warn("broker config reload failed; retrying on next poll", "err", loadErr)
+				return false
+			}
+			watcher.SetMouseMode(takeover.ParseMouseMode(loadRes.Config.UI.EffectiveMouseTakeoverMode()))
+			if loadRes.Config.UI.GentleMouseDeadZonePx > 0 {
+				watcher.SetGentleMouseDeadZone(float64(loadRes.Config.UI.GentleMouseDeadZonePx), takeover.MaxGentleMouseDeadZoneDur)
+			} else {
+				watcher.SetGentleMouseDeadZone(0, 0)
+			}
+			return true
 		}
+		var lastCfgMod time.Time
+		if fi, stErr := os.Stat(cfgStore.Path()); stErr == nil {
+			if applyBrokerTakeoverCfg() {
+				lastCfgMod = fi.ModTime()
+			}
+		} else {
+			_ = applyBrokerTakeoverCfg()
+		}
+		go func() {
+			ticker := time.NewTicker(1500 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					fi, stErr := os.Stat(cfgStore.Path())
+					if stErr != nil || fi.ModTime().Equal(lastCfgMod) {
+						continue
+					}
+					if applyBrokerTakeoverCfg() {
+						lastCfgMod = fi.ModTime()
+					}
+				}
+			}
+		}()
 	}
 	// Reset dead-zone baseline/window on EVERY monotonic epoch revocation (Pi Shard 1 P2-3).
 	epochCh, unsubEpoch := epochs.Subscribe()
@@ -712,6 +854,9 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 		}
 	}()
 	if err := watcher.Start(ctx, func(sig ports.TakeoverSignal) {
+		if !shouldHandleTakeoverSignal(sig, daemon.Broker().HasActiveWork()) {
+			return
+		}
 		timing := daemon.Broker().HandleTakeover(sig.Reason, sig.Detail)
 		logger.Info("human takeover handled",
 			"reason", sig.Reason,
@@ -758,6 +903,7 @@ func main() {
 	excludePID := flag.Int("exclude-pid", 0, "Optional external GUI PID to exclude during -probe capture self-pollution verification")
 	probeFrames := flag.Int("probe-frames", 1, "Number of captures (1..10) to run within one warm Observer during -probe")
 	ledgerPath := flag.String("ledger-snapshot", "", "Optional path to persist InputLedger crash-recovery snapshot")
+	configFlag := flag.String("config", "", "Optional path to config.json")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -774,7 +920,7 @@ func main() {
 		os.Exit(runHardwareProbe(logger, *excludePID, *probeFrames))
 	}
 	if *serve {
-		os.Exit(runServeDaemon(logger, *socketPath, *sessionID, *dbPath, *ledgerPath, *stdinBootstrap, parsedTier))
+		os.Exit(runServeDaemon(logger, *socketPath, *sessionID, *dbPath, *ledgerPath, *configFlag, *stdinBootstrap, parsedTier))
 	}
 
 	epochs := domain.NewEpochController()

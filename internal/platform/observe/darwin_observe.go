@@ -131,29 +131,31 @@ type darwinSyms struct {
 	clsSCStreamConfig      objc.Class
 	clsSCScreenshotManager objc.Class
 
-	selAlloc             objc.SEL
-	selInit              objc.SEL
-	selDrain             objc.SEL
-	selRetain            objc.SEL
-	selRelease           objc.SEL
-	selCount             objc.SEL
-	selObjectAtIndex     objc.SEL
-	selAddObject         objc.SEL
-	selWindows           objc.SEL
-	selDisplays          objc.SEL
-	selDisplayID         objc.SEL
-	selWindowID          objc.SEL
-	selOwningApplication objc.SEL
-	selProcessID         objc.SEL
-	selGetShareable      objc.SEL
-	selInitWithDispExcl  objc.SEL
-	selSetWidth          objc.SEL
-	selSetHeight         objc.SEL
-	selSetPixelFormat    objc.SEL
-	selSetShowsCursor    objc.SEL
-	selCaptureImage      objc.SEL
-	selLocalizedDesc     objc.SEL
-	selUTF8String        objc.SEL
+	selAlloc                objc.SEL
+	selInit                 objc.SEL
+	selDrain                objc.SEL
+	selRetain               objc.SEL
+	selRelease              objc.SEL
+	selCount                objc.SEL
+	selObjectAtIndex        objc.SEL
+	selAddObject            objc.SEL
+	selWindows              objc.SEL
+	selApplications         objc.SEL
+	selDisplays             objc.SEL
+	selDisplayID            objc.SEL
+	selWindowID             objc.SEL
+	selOwningApplication    objc.SEL
+	selProcessID            objc.SEL
+	selGetShareable         objc.SEL
+	selInitWithDispExcl     objc.SEL
+	selInitWithDispExclApps objc.SEL
+	selSetWidth             objc.SEL
+	selSetHeight            objc.SEL
+	selSetPixelFormat       objc.SEL
+	selSetShowsCursor       objc.SEL
+	selCaptureImage         objc.SEL
+	selLocalizedDesc        objc.SEL
+	selUTF8String           objc.SEL
 }
 
 var globalDarwinSyms darwinSyms
@@ -267,6 +269,7 @@ func (d *darwinSyms) init() error {
 		d.selObjectAtIndex = objc.RegisterName("objectAtIndex:")
 		d.selAddObject = objc.RegisterName("addObject:")
 		d.selWindows = objc.RegisterName("windows")
+		d.selApplications = objc.RegisterName("applications")
 		d.selDisplays = objc.RegisterName("displays")
 		d.selDisplayID = objc.RegisterName("displayID")
 		d.selWindowID = objc.RegisterName("windowID")
@@ -274,6 +277,7 @@ func (d *darwinSyms) init() error {
 		d.selProcessID = objc.RegisterName("processID")
 		d.selGetShareable = objc.RegisterName("getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:")
 		d.selInitWithDispExcl = objc.RegisterName("initWithDisplay:excludingWindows:")
+		d.selInitWithDispExclApps = objc.RegisterName("initWithDisplay:excludingApplications:exceptingWindows:")
 		d.selSetWidth = objc.RegisterName("setWidth:")
 		d.selSetHeight = objc.RegisterName("setHeight:")
 		d.selSetPixelFormat = objc.RegisterName("setPixelFormat:")
@@ -754,6 +758,7 @@ func (b *darwinBackend) CaptureDisplays(
 
 	type ownWindowRec struct {
 		id     uint64
+		pid    int
 		bounds domain.Rect
 	}
 	var ownVisible []ownWindowRec
@@ -761,7 +766,7 @@ func (b *darwinBackend) CaptureDisplays(
 	for _, e := range visibleWins {
 		wid, _ := strconv.ParseUint(e.ident.WindowID, 10, 64)
 		if slices.Contains(excludePIDs, e.ident.PID) || slices.Contains(excludeWindowIDs, wid) {
-			ownVisible = append(ownVisible, ownWindowRec{id: wid, bounds: e.ident.Bounds})
+			ownVisible = append(ownVisible, ownWindowRec{id: wid, pid: e.ident.PID, bounds: e.ident.Bounds})
 			continue
 		}
 		if isSensitive != nil && isSensitive(e.ident) {
@@ -776,6 +781,54 @@ func (b *darwinBackend) CaptureDisplays(
 			return err
 		}
 		defer content.Send(b.syms.selRelease)
+
+		var exclApps objc.ID
+		excludedAppPIDs := make(map[int]struct{}, len(excludePIDs))
+		if len(excludeWindowIDs) == 0 && len(excludePIDs) > 0 {
+			if scApps := content.Send(b.syms.selApplications); scApps != 0 {
+				exclApps = objc.ID(b.syms.clsMutableArray).Send(b.syms.selAlloc).Send(b.syms.selInit)
+				if exclApps == 0 {
+					return errors.New("darwin: failed to allocate exclusion apps NSMutableArray")
+				}
+				defer exclApps.Send(b.syms.selRelease)
+				appCount := objc.Send[uint64](scApps, b.syms.selCount)
+				for i := uint64(0); i < appCount; i++ {
+					scApp := objc.Send[objc.ID](scApps, b.syms.selObjectAtIndex, i)
+					if scApp == 0 {
+						continue
+					}
+					pid := int(objc.Send[int32](scApp, b.syms.selProcessID))
+					if pid > 0 && slices.Contains(excludePIDs, pid) {
+						exclApps.Send(b.syms.selAddObject, scApp)
+						excludedAppPIDs[pid] = struct{}{}
+					}
+				}
+			}
+		}
+
+		ownVisiblePIDs := make([]int, len(ownVisible))
+		for i, ow := range ownVisible {
+			ownVisiblePIDs[i] = ow.pid
+		}
+		useAppExclusion := canUseDarwinAppExclusion(
+			excludePIDs,
+			excludeWindowIDs,
+			excludedAppPIDs,
+			ownVisiblePIDs,
+			func(pid int) bool {
+				_, _, ok := darwinProcessMeta(pid)
+				return ok
+			},
+		)
+
+		var emptyExceptWins objc.ID
+		if useAppExclusion {
+			emptyExceptWins = objc.ID(b.syms.clsMutableArray).Send(b.syms.selAlloc).Send(b.syms.selInit)
+			if emptyExceptWins == 0 {
+				return errors.New("darwin: failed to allocate exceptingWindows NSMutableArray")
+			}
+			defer emptyExceptWins.Send(b.syms.selRelease)
+		}
 
 		exclArr := objc.ID(b.syms.clsMutableArray).Send(b.syms.selAlloc).Send(b.syms.selInit)
 		if exclArr == 0 {
@@ -806,11 +859,14 @@ func (b *darwinBackend) CaptureDisplays(
 
 		// Compare exact WindowIDs (never window counts!) so only genuinely unmatched own windows
 		// receive fallback masking, preventing an SCK-excluded full-screen transparent Overlay
-		// from blacking out the entire desktop workspace.
+		// from blacking out the entire desktop workspace. When app-level exclusion is active,
+		// ScreenCaptureKit excludes every window of excludedAppPIDs including newly created ones.
 		var unmatchedOwnGlobal []domain.Rect
-		for _, ow := range ownVisible {
-			if _, matched := excludedWinIDs[ow.id]; !matched {
-				unmatchedOwnGlobal = append(unmatchedOwnGlobal, ow.bounds)
+		if !useAppExclusion {
+			for _, ow := range ownVisible {
+				if _, matched := excludedWinIDs[ow.id]; !matched {
+					unmatchedOwnGlobal = append(unmatchedOwnGlobal, ow.bounds)
+				}
 			}
 		}
 
@@ -835,12 +891,40 @@ func (b *darwinBackend) CaptureDisplays(
 			if !ok {
 				continue
 			}
-			img, err := b.captureOneDisplay(ctx, scDisp, exclArr, disp)
+			img, err := b.captureOneDisplay(ctx, scDisp, exclArr, useAppExclusion, exclApps, emptyExceptWins, disp)
 			if err != nil {
 				return err
 			}
+			// Re-enumerate on-screen windows immediately after capture and union any newly appeared
+			// or moved sensitive window bounds (plus any newly opened own window whose PID was not in
+			// excludedAppPIDs) before privacy masking (fail-closed if listing fails).
+			postSensitive := sensitiveGlobal
+			postUnmatchedOwn := slices.Clone(unmatchedOwnGlobal)
+			postSecure := b.syms.isSecureEventInputEnabled()
+			postVisibleWins, postErr := b.listOnScreenWindows(postSecure)
+			if postErr != nil {
+				return postErr
+			}
+			for _, e := range postVisibleWins {
+				wid, _ := strconv.ParseUint(e.ident.WindowID, 10, 64)
+				if slices.Contains(excludePIDs, e.ident.PID) || slices.Contains(excludeWindowIDs, wid) {
+					stillExcluded := false
+					if useAppExclusion {
+						_, stillExcluded = excludedAppPIDs[e.ident.PID]
+					} else if wid > 0 {
+						_, stillExcluded = excludedWinIDs[wid]
+					}
+					if !stillExcluded && !slices.Contains(postUnmatchedOwn, e.ident.Bounds) {
+						postUnmatchedOwn = append(postUnmatchedOwn, e.ident.Bounds)
+					}
+					continue
+				}
+				if isSensitive != nil && isSensitive(e.ident) && !slices.Contains(postSensitive, e.ident.Bounds) {
+					postSensitive = append(postSensitive, e.ident.Bounds)
+				}
+			}
 			ib := img.Bounds()
-			ownMaskRects := projectLogicalRectsToImage(unmatchedOwnGlobal, disp, ib.Dx(), ib.Dy())
+			ownMaskRects := projectLogicalRectsToImage(postUnmatchedOwn, disp, ib.Dx(), ib.Dy())
 			dispExcl := privacy.ExclusionConfigured
 			if len(ownMaskRects) > 0 {
 				dispExcl = privacy.ExclusionFallbackMasked
@@ -857,7 +941,7 @@ func (b *darwinBackend) CaptureDisplays(
 			out = append(out, privacy.RawDisplayFrame{
 				Display:                disp,
 				Image:                  img,
-				SensitiveRegions:       projectLogicalRectsToImage(sensitiveGlobal, disp, ib.Dx(), ib.Dy()),
+				SensitiveRegions:       projectLogicalRectsToImage(postSensitive, disp, ib.Dx(), ib.Dy()),
 				OwnWindowRegions:       ownMaskRects,
 				WindowBoundsInPhysical: false,
 				Exclusion:              dispExcl,
@@ -936,10 +1020,26 @@ func (b *darwinBackend) fetchShareableContent(ctx context.Context) (objc.ID, err
 	}
 }
 
-func (b *darwinBackend) captureOneDisplay(ctx context.Context, scDisp objc.ID, exclWindows objc.ID, disp domain.DisplayInfo) (*image.RGBA, error) {
-	filter := objc.ID(b.syms.clsSCContentFilter).Send(b.syms.selAlloc).Send(b.syms.selInitWithDispExcl, scDisp, exclWindows)
-	if filter == 0 {
-		return nil, errors.New("darwin: SCContentFilter initWithDisplay:excludingWindows: failed")
+func (b *darwinBackend) captureOneDisplay(
+	ctx context.Context,
+	scDisp objc.ID,
+	exclWindows objc.ID,
+	useAppExclusion bool,
+	exclApps objc.ID,
+	exceptWindows objc.ID,
+	disp domain.DisplayInfo,
+) (*image.RGBA, error) {
+	var filter objc.ID
+	if useAppExclusion {
+		filter = objc.ID(b.syms.clsSCContentFilter).Send(b.syms.selAlloc).Send(b.syms.selInitWithDispExclApps, scDisp, exclApps, exceptWindows)
+		if filter == 0 {
+			return nil, errors.New("darwin: SCContentFilter initWithDisplay:excludingApplications:exceptingWindows: failed")
+		}
+	} else {
+		filter = objc.ID(b.syms.clsSCContentFilter).Send(b.syms.selAlloc).Send(b.syms.selInitWithDispExcl, scDisp, exclWindows)
+		if filter == 0 {
+			return nil, errors.New("darwin: SCContentFilter initWithDisplay:excludingWindows: failed")
+		}
 	}
 	defer filter.Send(b.syms.selRelease)
 

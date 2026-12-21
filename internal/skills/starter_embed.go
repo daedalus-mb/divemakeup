@@ -11,7 +11,7 @@ import (
 //go:embed starter/*/SKILL.md
 var builtinStarterFS embed.FS
 
-// LoadBuiltinStarterSkills parses and returns all curated Apache-2.0 Desktop Skills
+// LoadBuiltinStarterSkills parses and returns all curated MITNC-1.0 Desktop Skills
 // embedded inside the Dive Makeup binary (TrustBuiltinVerified).
 func LoadBuiltinStarterSkills() ([]*SkillDocument, error) {
 	entries, err := fs.Glob(builtinStarterFS, "starter/*/SKILL.md")

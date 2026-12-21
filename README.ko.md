@@ -5,11 +5,11 @@
 </p>
 
 <p>
-  <img src="./docs/assets/readme/en/hero.svg" width="100%" alt="Dive Makeup — 오픈소스 크로스플랫폼 Skydive 대안, 100% Go + MyGo 네이티브 GPU 실시간 화면 튜터 및 제어 가능한 AI Computer Use 컴패니언" />
+  <img src="./docs/assets/readme/en/hero.svg" width="100%" alt="Dive Makeup — 소스 공개(Source-Available) 크로스플랫폼 Skydive 대안, 100% Go + MyGo 네이티브 GPU 실시간 화면 튜터 및 제어 가능한 AI Computer Use 컴패니언" />
 </p>
 
 <p>
-  <strong>오픈소스 크로스플랫폼 Skydive 대안 (Skydive Alternative)</strong> — 100% 순수 Go + MyGo 네이티브 GPU로 제작된 실시간 화면 안내 튜터 및 안전한 AI Computer Use 컴패니언. macOS 14+, Windows 10/11, Linux(Wayland &amp; X11)를 네이티브로 지원합니다.
+  <strong>소스 공개(Source-Available) 크로스플랫폼 Skydive 대안 (Skydive Alternative)</strong> — 100% 순수 Go + MyGo 네이티브 GPU로 제작된 실시간 화면 안내 튜터 및 안전한 AI Computer Use 컴패니언. macOS 14+, Windows 10/11, Linux(Wayland &amp; X11)를 네이티브로 지원합니다.
 </p>
 
 <p>
@@ -18,13 +18,13 @@
   <a href="https://github.com/web-casa/divemakeup/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/web-casa/divemakeup/ci.yml?branch=main&style=flat&label=CI&labelColor=E8F3FF&color=059669" alt="CI 상태" /></a>
   <a href="./go.mod"><img src="https://img.shields.io/badge/Go-1.27.5%20%C2%B7%20CGO%3D0-0284C7?style=flat&labelColor=E8F3FF" alt="Go 1.27.5 CGO=0" /></a>
   <a href="./docs/adr/0002-m1-readonly-boundaries.md"><img src="https://img.shields.io/badge/Default%20Mode-M1%20Read--Only-059669?style=flat&labelColor=ECFDF5" alt="기본 M1 읽기 전용" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-4F46E5?style=flat&labelColor=EEF2FF" alt="Apache-2.0 라이선스" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0" /></a>
 </p>
 
 <p>
-  <a href="#오픈소스-skydive-대안을-찾고-계신가요">Skydive 비교</a> ·
+  <a href="#소스-공개-skydive-대안을-찾고-계신가요">Skydive 비교</a> ·
   <a href="#제품-스크린샷">스크린샷</a> ·
-  <a href="#v076-주요-업데이트">v0.7.6 새 기능</a> ·
+  <a href="#v078-주요-업데이트">v0.7.8 새 기능</a> ·
   <a href="https://dive.makeup/ko/skills">스킬 카탈로그</a> ·
   <a href="#다운로드-및-지원-플랫폼">다운로드</a> ·
   <a href="#빠른-시작">빠른 시작</a> ·
@@ -45,16 +45,16 @@
 >
 > `divemakeup.cn`, `divemakeup.com` 및 기타 유사 도메인은 **본 프로젝트와 전혀 무관**하며 악성코드, 변조된 설치 파일 또는 사기 위험이 있을 수 있습니다. 반드시 [GitHub Releases](https://github.com/web-casa/divemakeup/releases) 또는 공식 사이트 [https://dive.makeup](https://dive.makeup) 에서만 다운로드하고 `SHA256SUMS.txt`를 확인하세요.
 
-## 오픈소스 Skydive 대안을 찾고 계신가요?
+## 소스 공개 Skydive 대안을 찾고 계신가요?
 
-**OpenAI Skydive**가 선보인 실시간 화면 주석과 음성 데스크톱 가이드 워크플로를 좋아하지만 **Windows 10/11 및 Linux 지원**, **macOS 14+ 호환성**, **완전한 오픈소스 감사 가능성**, 또는 **BYOK(개인 API 키 사용) 및 내장 로컬 모델 기반 $0 튜터링**이 필요하다면 **Dive Makeup**이 바로 그 목적을 위해 클린룸 방식으로 처음부터 설계된 대안입니다.
+**OpenAI Skydive**가 선보인 실시간 화면 주석과 음성 데스크톱 가이드 워크플로를 좋아하지만 **Windows 10/11 및 Linux 지원**, **macOS 14+ 호환성**, **소스 코드 감사 가능성**, 또는 **BYOK(개인 API 키 사용) 및 내장 로컬 모델 기반 $0 튜터링**이 필요하다면 **Dive Makeup**이 바로 그 목적을 위해 클린룸 방식으로 처음부터 설계된 대안입니다.
 
-| 비교 항목 | OpenAI Skydive (독점 소프트웨어) | Dive Makeup v0.7.6 (오픈소스 대안) |
+| 비교 항목 | OpenAI Skydive (독점 소프트웨어) | Dive Makeup v0.7.8 (소스 공개 대안) |
 | :--- | :--- | :--- |
 | **지원 OS** | 출시 기준 macOS 26+ 전용 | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
-| **라이선스 및 런타임** | ChatGPT 내장 클로즈드 클라이언트 | **100% 클린룸 Apache-2.0** 순수 Go + MyGo `v1.0.0-beta.14` 네이티브 GPU (~30 MB RSS, Electron/WebView 없음) |
+| **라이선스 및 런타임** | ChatGPT 내장 클로즈드 클라이언트 | **100% 클린룸 MITNC-1.0** (`LicenseRef-MITNC-1.0`, 소스 공개) 순수 Go + MyGo `v1.0.0-beta.14` 네이티브 GPU (~30 MB RSS, Electron/WebView 없음) |
 | **모델 및 비용** | ChatGPT Pro / Business Premium 종속 | **Master-Detail 2단 모델 스튜디오 + 5백엔드 로컬 엔진** — 실시간(Qwen Omni, Gemini Live, OpenAI `gpt-realtime-2.1`, Doubao, Custom), L1 의사결정, L2 그라운딩(AX/UIA + SoM + VLM), L3 플래너, 내장 / Ollama / LM Studio / Lemonade / oMLX |
-| **데스크톱 스킬** | 폐쇄형 워크플로 | **13개 공식 서명 시각 스킬**([`dive.makeup/ko/skills`](https://dive.makeup/ko/skills)) — Apache-2.0, 읽기 전용(`guide_only` / `L0`), 무스크립트, 오프라인 Ed25519 서명·`agentskills.io` `SKILL.md` 호환·**Record a Skill** |
+| **데스크톱 스킬** | 폐쇄형 워크플로 | **13개 공식 서명 시각 스킬**([`dive.makeup/ko/skills`](https://dive.makeup/ko/skills)) — MITNC-1.0(`v0.6.0`–`v0.7.6`은 기존 Apache-2.0), 읽기 전용(`guide_only` / `L0`), 무스크립트, 오프라인 Ed25519 서명·`agentskills.io` `SKILL.md` 호환·**Record a Skill** |
 | **기본 권한 경계** | 높은 권한의 데스크톱 자동화 | **기본 M1 읽기 전용** (OS 쓰기 패키지 미링크, M1.5 쓰기 명시적 동의, 클라우드 AI 데이터 공유 동의 게이트, **S01–S32** 보안 매트릭스) |
 | **에이전트 연동** | 폐쇄형 런타임 | **MCP 2.0 (`stdio` + 루프백 HTTP/SSE)**, Observe-First 가드, `<15ms` 선점 중지, LIFO `ActionJournal` 실행 취소, SQLite WAL VFS |
 
@@ -62,7 +62,7 @@
 
 ## 제품 스크린샷
 
-아래 스크린샷은 모두 실제 macOS(2× Retina CoreText) 및 Windows 11 24H2(Direct3D 11) 환경에서 실행된 Dive Makeup `v0.7.6` 화면을 직접 캡처한 것입니다.
+아래 스크린샷은 모두 실제 macOS(2× Retina CoreText) 및 Windows 11 24H2(Direct3D 11) 환경에서 실행된 Dive Makeup `v0.7.8` 화면을 직접 캡처한 것입니다.
 
 <table>
   <tr>
@@ -157,7 +157,20 @@
 
 ---
 
-## v0.7.6 주요 업데이트
+## v0.7.8 주요 업데이트
+
+`v0.7.8` *(`v0.7.7`을 통합하여 바로 출시)*은 **10배 빠른 즉시 사용형 Skydive 실행 엔진**, **FluidCursor 2D 혜성 꼬리 모션 및 발화 후 0ms 시각 피드백**, **실시간 음성 실행·`<30ms` 로컬 음성 정지·명확화 재개**, 그리고 **macOS / Windows / Linux 심층 크로스플랫폼 하드닝**을 **`MIT + NO CLAUDE License (MITNC-1.0)`**으로 제공합니다.
+
+| 핵심 축 | v0.7.8 개선 사항 |
+| :--- | :--- |
+| **10x Skydive 실행 엔진** | Broker 감사 `open_url` / `open_app` (`<100ms` 직접 이동), 단일 턴 마이크로 배치(`actions[1..4]`), 실시간 Top-40 AX 컨트롤 인덱스 및 정확한 `element_id` 타기팅, 다중 신호 `PostVerifier`, 무변화 루프 차단기, 스크롤 후 안정화 대기, 단일 키 비전 기본값(Bailian/Gemini/OpenAI/OpenRouter/SiliconFlow/GLM `Planner.SendImage = true`, OpenRouter 업스트림 동의 안내 포함). |
+| **FluidCursor 2D 혜성 모션 &amp; 0ms 피드백** | 발화/Enter 직후 `0ms` 회전 270° 아이스블루 사고 스캔 링, 속도 연동 2D 혜성 꼬리 융합(`240–1050 px/s`), 5종 의미론적 커서(`Thinking`/`Arrow`/`PressPulse`/`IBeam`/`ScrollChevron`), 차분한 상단 중앙 제어권 안내 토스트(유휴 스팸 제로), 실험적 Windows Direct System FluidCursor. |
+| **실시간 음성 실행 &amp; 음성 정지** | Qwen Omni &amp; OpenAI Realtime `0ms` 음성 실행(`input_audio_transcription` + `item_id` 격리), `<30ms` 로컬 8개 언어 음성 정지(`"停" / "stop"`), 1턴 모호성 확인 및 재개, 원클릭 로컬 Whisper 음성 폴백, 메뉴 막대 실시간 타이머. |
+| **통합 원바 UX·마우스 공존·`<250ms` 마이크로 명령** | 단일 플로팅 바 호출(`호출 = 듣기 + 입력`, 타이핑 시 마이크 자동 중지)과 적응형 로컬 Speak-and-Go VAD(짧은 명령 `~340ms` / 문장 `~920ms` 자동 전송), 전송 즉시 대상 창으로 포커스 반환 및 고정 `중지` 슬롯 유지, 실패 시 원래 프롬프트를 유지한 자동 재오픈; 기본 `coexist` 마우스 공존 모드(우발적 미세 이동 무시, `Esc`/키보드/클릭/드래그/휠/음성 `"stop"`은 `<15ms` 선점, 제어 센터에서 `strict` 선택 가능); macOS 무커서 `AXPress` 직접 클릭 및 서식 보존 안전 클립보드 빠른 붙여넣기(`NSPasteboard` / Win32); `<250ms` 0토큰 마이크로 명령(스크롤, 15초 맥락 `"조금 더 / 되돌리기"`, 단일 URL/앱 열기, 안전 브라우저 단축키), `"번호 표시"`(데스크톱·Safari `AXWebArea` `1..24` 비동기 번호 오버레이 및 `"2 클릭"`)와 부드러운 브라우저 내 `AI 자동` 실행(결제·삭제·비밀번호·앱 전환/터미널 권한 상승은 L3 물리 승인 하한 유지). |
+| **크로스플랫폼 하드닝 &amp; MITNC-1.0** | macOS ScreenCaptureKit 앱 수준 자체 제외(`excludingApplications`, 자가 오염 오탐 제거), macOS 비-US 키보드 레이아웃(`UCKeyTranslate`: AZERTY/QWERTZ/Dvorak) 및 세분화된 권한 원인 전파, Windows 듀얼 모니터 포커스 대기, Linux 순수 Go Wayland(`zwlr_virtual_pointer_v1` + `zwp_virtual_keyboard_v1` + `RemoteDesktop` Portal + X11 `XTEST`) &amp; `evdev` 물리 제어권 가드, **`MITNC-1.0`** 전환. |
+
+<details>
+<summary><strong>v0.7.6 주요 업데이트 (AI 자동 조작 기본값, 원클릭 모드 전환기 &amp; 보안 강화)</strong></summary>
 
 `v0.7.6`는 **직접 빌드 기본값을 AI 자동 조작 모드로 전환**하고, 모든 화면에 **원클릭 모드 전환기**를 배치하며, 실행 모드 **자동 스크린샷 지원**, **macOS 손쉬운 사용 및 입력 모니터링 원클릭 안내**, 그리고 **보안 및 정책 일관성 강화**를 제공합니다.
 
@@ -168,6 +181,8 @@
 | **실행 모드 자동 스크린샷 지원** | `vendor_fallback` 및 `config.provider.custom`이 로컬 루프백 추론 또는 `&lt;provider&gt;:screen` 범위 동의 시 스크린샷을 자동 전송합니다(중복 `Planner.SendImage` 토글 제거, `ax_only` 엄격 준수). |
 | **macOS 권한 원클릭 이동 및 재시도** | LiveBar, QuickInput, QuickSettings, 제어 센터의 배너에서 허용 목록 기반 `dive-launcher` IPC로 macOS 시스템 설정(`Privacy_Accessibility` / `Privacy_ListenEvent`)을 바로 열고 즉시 재시도합니다. |
 | **보안 및 하드닝** | `executor.Execute` 전 원자적 `policyRevision` 전달, 손상된 설정 fail-closed 복구, `--mcp-stdio` 저장된 `approval_tier` 반영, 핫 스위치 오류 시 `reconcileBrokerTier`, 단일 진실 공급원 `ClassifyRemoteAIProviderID` 공유. |
+
+</details>
 
 <details>
 <summary><strong>v0.7.4 주요 업데이트 (로고형 AI 액션 커서 &amp; 270° 가이드 링)</strong></summary>
@@ -256,7 +271,7 @@
 | **키 영속성 및 OS 완성도 향상** | 재시작 시 API 키 유지 문제를 해결하고 OpenAI 호환 L2 VLM 그라운더를 추가했습니다. macOS 창은 기본적으로 스크린샷 캡처 가능(선택적 스텔스 모드 지원)하며, Windows GUI 바이너리에 네이티브 아이콘을 포함했습니다. |
 | **심층 방어 보안 (S01–S32)** | 우회 불가능한 **`window_close` 하드 플로어**, 신뢰 경계 단축키 정규화, `<=150ms` 안정화 검증 `VerifyTargetPatchStable`, 선택적 `<=24px` 마우스 미세 떨림 데드존을 제공합니다. |
 | **8개 언어 네이티브 지원** | 한국어 포함 8개 언어 및 OS 언어 자동 감지를 지원하며 네이티브 `ui.ShortcutRecorder`와 온디맨드 업데이트 확인을 제공합니다. |
-| **오픈소스 코드 서명 정책** | **[코드 서명 정책(CODE_SIGNING_POLICY.md)](docs/CODE_SIGNING_POLICY.md)**을 공개했으며 macOS 릴리스에 Apple Developer ID 서명과 공증을 적용합니다. |
+| **코드 서명 정책** | **[코드 서명 정책(CODE_SIGNING_POLICY.md)](docs/CODE_SIGNING_POLICY.md)**을 공개했으며 macOS 릴리스에 Apple Developer ID 서명과 공증을 적용합니다. `MITNC-1.0`은 OSI 승인 오픈소스가 아닌 소스 공개 라이선스이므로 향후 Windows 서명은 상용/조직 Authenticode 인증서 또는 Microsoft Store 서명을 사용합니다. |
 
 </details>
 
@@ -282,7 +297,7 @@
 | :--- | :--- | :--- | :--- |
 | **macOS 14+** | `arm64`, `amd64` | `.dmg`, `.app.tar.gz` | **완전 네이티브** — ScreenCaptureKit, CoreGraphics, AudioCapture, CGEventTap, 선택적 AX 그라운딩; Apple Developer ID 서명 및 공증 |
 | **Windows 10/11** | `amd64`, `arm64` | `.msix`, `-portable.zip` | **완전 네이티브** — DXGI Desktop Duplication, HDR LUT 톤매핑, `WDA` 제외, `SendInput`, Win32 UIA, 저수준 입력 훅 |
-| **Linux (Wayland &amp; X11)** | `amd64`, `arm64` | `-preview.deb`, `-preview.rpm`, `-preview.tar.gz` | **M1 읽기 전용 라이브 튜터 (`CGO_ENABLED=0` `purego`)** — 네이티브 Wayland(Portal/PipeWire + `restore_token` + D-Bus 잠금 확인) &amp; X11(`libX11`/`libXrandr` + 민감 창 마스킹), wlroots 8변환 좌표, `SO_PEERCRED` IPC, MCP 2.0. *M1.5 제어 실행은 Preview / 계획 중(macOS·Windows는 전체 M1.5 지원).* |
+| **Linux (Wayland &amp; X11)** | `amd64`, `arm64` | `-preview.deb`, `-preview.rpm`, `-preview.tar.gz` | **M1 읽기 전용 + 네이티브 Wayland/X11 M1.5 미리보기 (`CGO_ENABLED=0` `purego`)** — Wayland(Portal/PipeWire + `zwlr_virtual_pointer_v1` + `zwp_virtual_keyboard_v1` + `RemoteDesktop` Portal) &amp; X11(`libX11`/`libXrandr`/`XTEST`), `evdev` 물리 제어권 가드, wlroots 8변환 좌표, `SO_PEERCRED` IPC, MCP 2.0. |
 
 ---
 
@@ -315,9 +330,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.6 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.6 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.6 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.8 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.8 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.8 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -367,7 +382,8 @@ make visual-offline
 | **`v0.7.3`** | 출시됨 | **Linux M1 네이티브 읽기 전용 캡처 (Issue #14, Wayland Portal/PipeWire + X11 `purego`, `CGO_ENABLED=0`; M1.5 Preview/계획 중)**, 유휴 마이크 자동 시작, `ProxyFromEnvironment`, 한글 필러 차단, 추론 모델 `max_tokens` 확장, UTF-8 BOM 허용, Gemini Live `mediaResolution`, GitHub 403/429 폴백, `cloudflare/circl v1.6.3` |
 | **`v0.7.4`** | 출시됨 | **로고형 AI 액션 커서 &amp; 270° 가이드 링** (M1 고스트 커서 + M1.5 실시간 실행 피드백), 제로 평문 `입력 중` 배지, 4단계 모션 강도 제어 및 8개 언어 배지 |
 | **`v0.7.5`** | 출시됨 | **LiveBar 제어 실행 E2E** (`dive-runtime -stdin-bootstrap` + 영속 `MsgActionResult` 연속 처리 + 벤더 Chat/VL 폴백), **Qwen3.8-Omni-Flash-Realtime** 중첩 `tools` + 실제 `ApplyResultCh` 커밋 확인 + 환각 방지, `LocalLLMManager.CancelDownload` 즉시 중단, 8개 언어 오프라인 샌드박스(25px 오프셋 제거), macOS 순수 투명 LiveBar/QuickInput 및 제어 센터 클릭형 모드 필 |
-| **`v0.7.6`** | **출시됨 (최신)** | **직접 빌드 기본 AI 자동 조작** (`controlled_exec` + `ApprovalTierRelaxedSafe`; `SafetyBroker` 안전 하한 유지; MAS 엄격 읽기 전용), **원클릭 모드 전환기** (LiveBar/QuickInput 배지, QuickSettings 3단 전환, 제어 센터 카드), **자동 실행 스크린샷** (루프백 또는 `&lt;provider&gt;:screen` 동의; `ax_only` 준수), **macOS 손쉬운 사용/입력 모니터링 원클릭 안내** (허용 목록 IPC + 즉시 재시도), **원자적 `policyRevision` / fail-closed 설정 복구 / `--mcp-stdio` 등급 / `reconcileBrokerTier` / `ClassifyRemoteAIProviderID` 강화** |
+| **`v0.7.6`** | 출시됨 | **직접 빌드 기본 AI 자동 조작** (`controlled_exec` + `ApprovalTierRelaxedSafe`; `SafetyBroker` 안전 하한 유지; MAS 엄격 읽기 전용), **원클릭 모드 전환기** (LiveBar/QuickInput 배지, QuickSettings 3단 전환, 제어 센터 카드), **자동 실행 스크린샷** (루프백 또는 `&lt;provider&gt;:screen` 동의; `ax_only` 준수), **macOS 손쉬운 사용/입력 모니터링 원클릭 안내** (허용 목록 IPC + 즉시 재시도), **원자적 `policyRevision` / fail-closed 설정 복구 / `--mcp-stdio` 등급 / `reconcileBrokerTier` / `ClassifyRemoteAIProviderID` 강화** |
+| **`v0.7.8`** | **출시됨 (최신)** | **10x Skydive 실행 엔진** (`open_url`/`open_app` `<100ms`, `actions[1..4]` 배치, Top-40 AX `element_id`, 다중 신호 `PostVerifier`, 루프 차단기, 단일 키 비전 기본값), **FluidCursor 2D 혜성 모션** (`0ms` 270° 사고 링, `240–1050 px/s` 꼬리 융합, 5종 커서, 차분한 토스트, 실험적 Windows Direct System FluidCursor), **실시간 음성 실행** (Qwen Omni/OpenAI Realtime `0ms`, `<30ms` 8개 언어 음성 정지, 명확화 재개, Whisper 폴백, 라이브 타이머), **크로스플랫폼 하드닝** (macOS `excludingApplications`, `UCKeyTranslate` AZERTY/QWERTZ/Dvorak, Windows 듀얼 모니터 대기, Linux 순수 Go Wayland/X11 + `evdev` 가드) 및 **`MITNC-1.0`** *(`v0.7.7` 통합)* |
 | **`v0.8` – `v0.9`** | 계획됨 | 작업 범위 암호화 컨텍스트 메모리, **`Dive Runtime`** 헤드리스 Go SDK 및 **`Dive Benchmark`** 재현 가능한 공개 평가 스위트 |
 | **`v1.0`** | 계획됨 | 크로스플랫폼 안정성 인증, 외부 보안 감사 및 스토어·패키지 매니저 전체 배포 |
 
@@ -375,13 +391,13 @@ make visual-offline
 
 ## 설계 문서 및 컴플라이언스
 
-Dive Makeup은 AGPL, GPL, 미허가 또는 독점 코드와 자산을 전혀 포함하지 않는 **100% 클린룸 Apache-2.0** 구현체입니다.
+Dive Makeup은 AGPL, GPL, 미허가 또는 독점 코드와 자산을 전혀 포함하지 않는 **100% 클린룸 `MIT + NO CLAUDE License (MITNC-1.0)`**(`LicenseRef-MITNC-1.0`, 소스 공개: Anthropic, PBC 및 계열사·크롤러·학습 파이프라인을 제외한 모든 사용자에게 MIT 수준의 권한 부여) 구현체입니다. 기존 릴리스 **`v0.2.0`–`v0.7.6`**은 원래의 **Apache-2.0** 라이선스로 유지되며, 서드파티 의존성은 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)에 명시된 각자의 라이선스를 따릅니다.
 
 - [데스크톱 스킬 카탈로그 (`dive.makeup/ko/skills`)](https://dive.makeup/ko/skills)
 - [개인정보 처리방침 (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [지원 센터 (`dive.makeup/support`)](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass 디자인 사양](docs/DESIGN.md)
-- [제품 로드맵 (`v0.7.6` – `v1.0`)](docs/ROADMAP.md)
+- [제품 로드맵 (`v0.7.8` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: 아키텍처 베이스라인](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 읽기 전용 경계](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 제어 실행 및 SafetyBroker](docs/adr/0003-m15-controlled-execution.md)
@@ -391,6 +407,6 @@ Dive Makeup은 AGPL, GPL, 미허가 또는 독점 코드와 자산을 전혀 포
 - [Clean-Room 출처 및 컴플라이언스](docs/CLEANROOM.md)
 - [코드 서명 정책](docs/CODE_SIGNING_POLICY.md)
 - [Microsoft Store 7.20 공개 초안](docs/compliance/ms-store-7.20-draft.md)
-- [Apache-2.0 라이선스](LICENSE)
+- [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)
 
-> **상표 및 독립성 고지**: *Skydive*와 *ChatGPT*는 OpenAI의 제품/상표입니다. **Dive Makeup**은 독립적으로 개발된 클린룸 Apache-2.0 오픈소스 Skydive 대안이며 OpenAI와 제휴, 후원 또는 보증 관계가 없습니다.
+> **상표 및 독립성 고지**: *Skydive*와 *ChatGPT*는 OpenAI의 제품/상표입니다. **Dive Makeup**은 독립적으로 개발된 클린룸 `MITNC-1.0` 소스 공개 Skydive 대안이며 OpenAI와 제휴, 후원 또는 보증 관계가 없습니다.

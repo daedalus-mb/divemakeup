@@ -40,4 +40,4 @@ Rather than overclaiming "zero focus symbols anywhere inside upstream GUI binari
 
 ### 4. Phased Delivery & Clean-Room Hygiene
 - Execute **M1 Step 0** falsification spike before full M1 feature buildout, then land a single-display PTT + Mock vertical slice, followed by **Qwen3.8-Omni-Flash-Realtime** (official verified regional `wss://` endpoints, on-demand frames bound to user turns), then **Gemini 4 Live**, then multi-display / optional hands-free / remaining sandboxes.
-- Maintain strict physical Clean-Room separation: external research repositories remain read-only; all specifications and code in this repository are authored independently under Apache-2.0.
+- Maintain strict physical Clean-Room separation: external research repositories remain read-only; all specifications and code in this repository are authored independently (originally under Apache-2.0 for historical releases `v0.2.0`–`v0.7.6`; subsequently relicensed under `MIT + NO CLAUDE License (MITNC-1.0)` / `LicenseRef-MITNC-1.0`, Source-Available).

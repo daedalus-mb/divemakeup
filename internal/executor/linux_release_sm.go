@@ -83,6 +83,35 @@ func (t *LinuxKeyReleaseTracker) ReleaseAllWithRoundtrip(releaseFn func(key stri
 	return firstErr
 }
 
+// ReleaseOneWithRoundtrip releases a single key via non-nil releaseFn and clears it ONLY if the
+// roundtrip succeeds and its press generation did not advance concurrently.
+func (t *LinuxKeyReleaseTracker) ReleaseOneWithRoundtrip(key string, releaseFn func(key string) error, roundtripFn func() error) error {
+	if releaseFn == nil {
+		return ErrNilReleaseHandler
+	}
+	if roundtripFn == nil {
+		return ErrRoundtripUnconfirmed
+	}
+	t.mu.Lock()
+	gen, tracked := t.heldKeys[key]
+	t.mu.Unlock()
+
+	if err := releaseFn(key); err != nil {
+		return err
+	}
+	if err := roundtripFn(); err != nil {
+		return errors.Join(ErrRoundtripUnconfirmed, err)
+	}
+	if tracked {
+		t.mu.Lock()
+		if curGen, exists := t.heldKeys[key]; exists && curGen == gen {
+			delete(t.heldKeys, key)
+		}
+		t.mu.Unlock()
+	}
+	return nil
+}
+
 // HeldCount returns how many keys still await compositor-confirmed release.
 func (t *LinuxKeyReleaseTracker) HeldCount() int {
 	t.mu.Lock()

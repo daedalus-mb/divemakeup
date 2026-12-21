@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,11 +13,34 @@ import (
 	"github.com/web-casa/divemakeup/internal/ports"
 )
 
+// MouseMode controls how passive pointer movement (without click, drag, wheel, or key input)
+// is treated during active automation.
+type MouseMode uint8
+
 const (
-	defaultHeartbeatInterval = 250 * time.Millisecond
-	defaultHeartbeatTimeout  = 1500 * time.Millisecond
-	defaultDoubleEscWindow   = 800 * time.Millisecond
-	maxApprovalPauseTTL      = 60 * time.Second
+	// MouseModeStrict aborts on any physical pointer move outside the bounded dead-zone.
+	// Zero-value default for backward compatibility with existing unit tests.
+	MouseModeStrict MouseMode = 0
+	// MouseModeCoexist ignores passive pointer moves while keeping Escape, keyboard, clicks,
+	// drags, and wheel events immediately armed.
+	MouseModeCoexist MouseMode = 1
+)
+
+// ParseMouseMode maps a config string to MouseMode ("strict" -> MouseModeStrict; empty or
+// unrecognized -> MouseModeCoexist).
+func ParseMouseMode(s string) MouseMode {
+	if strings.EqualFold(strings.TrimSpace(s), "strict") {
+		return MouseModeStrict
+	}
+	return MouseModeCoexist
+}
+
+const (
+	defaultHeartbeatInterval  = 250 * time.Millisecond
+	defaultHeartbeatTimeout   = 1500 * time.Millisecond
+	defaultDoubleEscWindow    = 800 * time.Millisecond
+	defaultMouseButtonHeldTTL = 3 * time.Second
+	maxApprovalPauseTTL       = 60 * time.Second
 	// MaxGentleMouseDeadZonePx and MaxGentleMouseDeadZoneDur strictly bound the opt-in
 	// gentle pointer-jitter dead-zone so pointer takeover can NEVER be silently disabled (Codex P0-1).
 	MaxGentleMouseDeadZonePx  = 24.0
@@ -62,6 +86,10 @@ type nativeRunner interface {
 	Run(ctx context.Context, emit func(rawInputEvent), report func(monitorStatus)) error
 }
 
+type automationAwareRunner interface {
+	setAutomationChecker(fn func() bool)
+}
+
 type rawInputKind uint8
 
 const (
@@ -71,6 +99,7 @@ const (
 	rawPointerMove
 	rawMouseDrag
 	rawMouseClick
+	rawMouseButtonUp
 	rawMouseWheel
 )
 
@@ -110,7 +139,13 @@ type Watcher struct {
 	lastBeatOffsetNano atomic.Int64
 	beatCount          atomic.Uint64
 
-	automationActive atomic.Bool
+	automationActive         atomic.Bool
+	automationGraceUntilNano atomic.Int64  // monotonic offset from baseTime in ns for 250ms post-automation async OS tap drain; -1 when unset
+	mouseMode                atomic.Uint32 // 0 = MouseModeStrict (default), 1 = MouseModeCoexist
+
+	mouseButtonHeld          atomic.Bool
+	mouseButtonHeldCount     atomic.Int32
+	mouseButtonHeldSinceNano atomic.Int64 // monotonic offset from baseTime in ns; -1 when unset
 
 	approvalMu         sync.RWMutex
 	approvalUntil      time.Time
@@ -173,14 +208,134 @@ func newWithRunner(runner nativeRunner, opts Options) *Watcher {
 		nowFn:    nowFn,
 		baseTime: nowFn(),
 	}
+	if ar, ok := runner.(automationAwareRunner); ok {
+		ar.setAutomationChecker(w.automationActive.Load)
+	}
 	w.lastBeatOffsetNano.Store(-1)
+	w.mouseButtonHeldSinceNano.Store(-1)
+	w.automationGraceUntilNano.Store(-1)
 	return w
 }
 
+// SetMouseMode switches between MouseModeStrict and MouseModeCoexist atomically.
+func (w *Watcher) SetMouseMode(mode MouseMode) {
+	if mode == MouseModeCoexist {
+		w.mouseMode.Store(uint32(MouseModeCoexist))
+		return
+	}
+	w.mouseMode.Store(uint32(MouseModeStrict))
+}
+
+// MouseMode returns the active mouse takeover mode.
+func (w *Watcher) MouseMode() MouseMode {
+	if w.mouseMode.Load() == uint32(MouseModeCoexist) {
+		return MouseModeCoexist
+	}
+	return MouseModeStrict
+}
+
+func (w *Watcher) markMouseButtonDown() {
+	off := w.nowFn().Sub(w.baseTime)
+	if off < 0 {
+		off = 0
+	}
+	w.mouseButtonHeldCount.Add(1)
+	w.mouseButtonHeldSinceNano.Store(int64(off))
+	w.mouseButtonHeld.Store(true)
+}
+
+func (w *Watcher) refreshMouseButtonHeld() {
+	off := w.nowFn().Sub(w.baseTime)
+	if off < 0 {
+		off = 0
+	}
+	if w.mouseButtonHeldCount.Load() <= 0 {
+		w.mouseButtonHeldCount.Store(1)
+	}
+	w.mouseButtonHeldSinceNano.Store(int64(off))
+	w.mouseButtonHeld.Store(true)
+}
+
+func (w *Watcher) markMouseButtonUp() {
+	if w.mouseButtonHeldCount.Add(-1) <= 0 {
+		w.clearMouseButtonHeld()
+	}
+}
+
+func (w *Watcher) clearMouseButtonHeld() {
+	w.mouseButtonHeldCount.Store(0)
+	w.mouseButtonHeld.Store(false)
+	w.mouseButtonHeldSinceNano.Store(-1)
+}
+
+// IsMouseButtonHeld reports whether a physical mouse button is currently held down,
+// auto-expiring after defaultMouseButtonHeldTTL (3s) so a swallowed mouse-up can never stick.
+func (w *Watcher) IsMouseButtonHeld() bool {
+	if !w.mouseButtonHeld.Load() {
+		return false
+	}
+	since := w.mouseButtonHeldSinceNano.Load()
+	if since < 0 {
+		w.clearMouseButtonHeld()
+		return false
+	}
+	elapsed := w.nowFn().Sub(w.baseTime) - time.Duration(since)
+	if elapsed < 0 || elapsed >= defaultMouseButtonHeldTTL {
+		w.clearMouseButtonHeld()
+		return false
+	}
+	return true
+}
+
+// SetMouseButtonHeldForTest sets or clears physical mouse button held state for deterministic tests.
+func (w *Watcher) SetMouseButtonHeldForTest(held bool) {
+	if held {
+		w.mouseButtonHeldCount.Store(1)
+		off := w.nowFn().Sub(w.baseTime)
+		if off < 0 {
+			off = 0
+		}
+		w.mouseButtonHeldSinceNano.Store(int64(off))
+		w.mouseButtonHeld.Store(true)
+		return
+	}
+	w.clearMouseButtonHeld()
+}
+
 // SetAutomationActive indicates whether the broker is actively injecting synthetic OS input.
-// ExpectedSourceTag correlation is ONLY honored while this flag is true; Escape is NEVER filtered.
+// When transitioning from active (true) to inactive (false), a bounded 250ms trailing grace window
+// permits late-arriving OS EventTap callbacks that carry the exact CSPRNG ExpectedSourceTag to drain
+// without self-triggering takeover (real macOS CGEventTap lag is ~35-95ms). Calling SetAutomationActive(false)
+// when already inactive keeps grace disabled; Escape and untagged physical events are NEVER filtered.
 func (w *Watcher) SetAutomationActive(active bool) {
-	w.automationActive.Store(active)
+	if active {
+		w.automationGraceUntilNano.Store(-1)
+		w.automationActive.Store(true)
+		return
+	}
+	wasActive := w.automationActive.Swap(false)
+	if wasActive {
+		until := w.nowFn().Sub(w.baseTime) + 250*time.Millisecond
+		if until < 0 {
+			until = 0
+		}
+		w.automationGraceUntilNano.Store(int64(until))
+	}
+}
+
+func (w *Watcher) isExpectedSourceTagArmed(now time.Time) bool {
+	if w.automationActive.Load() {
+		return true
+	}
+	until := w.automationGraceUntilNano.Load()
+	if until < 0 {
+		return false
+	}
+	if int64(now.Sub(w.baseTime)) <= until {
+		return true
+	}
+	w.automationGraceUntilNano.CompareAndSwap(until, -1)
+	return false
 }
 
 // SetApprovalInProgress pauses pointer-move takeover for at most ttl (clamped to 60s)
@@ -255,8 +410,9 @@ func (w *Watcher) RecordPointerBaseline(pt domain.Point) {
 	w.deadZoneMu.Unlock()
 }
 
-// ResetDeadZoneOnEpochChange clears any active micro-jitter window on epoch revocation.
+// ResetDeadZoneOnEpochChange clears any active micro-jitter window and stuck mouse-button state on epoch revocation.
 func (w *Watcher) ResetDeadZoneOnEpochChange() {
+	w.clearMouseButtonHeld()
 	w.deadZoneMu.Lock()
 	w.hasPointerBase = false
 	w.resetDeadZoneWindowLocked()
@@ -621,6 +777,7 @@ func (w *Watcher) Start(ctx context.Context, onSignal func(ports.TakeoverSignal)
 		w.loopAlive.Store(false)
 		w.keyboardValid.Store(false)
 		w.pointerValid.Store(false)
+		w.clearMouseButtonHeld()
 		publishHealth(false)
 
 		workers.Wait()
@@ -705,14 +862,26 @@ func (w *Watcher) processRawEvent(ev rawInputEvent) (ports.TakeoverSignal, bool)
 		}, true
 	}
 
-	// Only correlate ExpectedSourceTag while automation injection is actively running.
-	if w.automationActive.Load() && w.opts.ExpectedSourceTag != 0 && ev.sourceTag == w.opts.ExpectedSourceTag {
+	// Correlate ExpectedSourceTag while automation injection is active or within the 250ms post-injection OS EventTap drain window.
+	if w.opts.ExpectedSourceTag != 0 && ev.sourceTag == w.opts.ExpectedSourceTag && w.isExpectedSourceTagArmed(now) {
 		if ev.hasPoint && ev.point.Valid() {
 			w.RecordPointerBaseline(ev.point)
 		}
 		return ports.TakeoverSignal{}, false
 	}
+	switch ev.kind {
+	case rawMouseButtonUp:
+		w.markMouseButtonUp()
+		return ports.TakeoverSignal{}, false
+	case rawMouseClick:
+		w.markMouseButtonDown()
+	case rawMouseDrag:
+		w.refreshMouseButtonHeld()
+	}
 	if w.approvalExcludesPointer(now, ev) {
+		return ports.TakeoverSignal{}, false
+	}
+	if w.MouseMode() == MouseModeCoexist && ev.kind == rawPointerMove && !w.IsMouseButtonHeld() {
 		return ports.TakeoverSignal{}, false
 	}
 	if ev.kind == rawPointerMove && w.absorbWithinGentleDeadZone(now, ev) {

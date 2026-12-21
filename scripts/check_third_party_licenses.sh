@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Verifies Go module dependencies for Apache-2.0 Clean-Room hygiene (blocks known AGPL/GPL modules).
+# Verifies Go module dependencies for MITNC-1.0 Clean-Room hygiene (blocks known AGPL/GPL modules).
 export GOTOOLCHAIN=local
 GO_BIN="${GO_BIN:-/home/ivmm/.local/go1.27.5/bin/go}"
 if ! command -v "$GO_BIN" >/dev/null 2>&1; then

@@ -48,6 +48,7 @@ type DaemonConfig struct {
 	OnApprovalEnd        func()
 	OnApprovalConnected  func(pid int)
 	OnApprovalDisconnect func(pid int)
+	OnUIPIDUpdated       func(pid int)
 	OnShutdown           func() // Invoked strictly AFTER MsgBrokerShutdown response writes or on RoleLauncher disconnect.
 }
 
@@ -71,6 +72,7 @@ type Daemon struct {
 	onApprovalEnd        func()
 	onApprovalConnected  func(int)
 	onApprovalDisconnect func(int)
+	onUIPIDUpdated       func(int)
 	onShutdown           func()
 }
 
@@ -104,6 +106,7 @@ func NewDaemon(cfg DaemonConfig) (*Daemon, error) {
 		onApprovalEnd:        cfg.OnApprovalEnd,
 		onApprovalConnected:  cfg.OnApprovalConnected,
 		onApprovalDisconnect: cfg.OnApprovalDisconnect,
+		onUIPIDUpdated:       cfg.OnUIPIDUpdated,
 		onShutdown:           cfg.OnShutdown,
 	}
 
@@ -722,8 +725,14 @@ func (d *Daemon) handleIPC(ctx context.Context, vp ipc.VerifiedPrincipal, msgTyp
 		if err := decodeStrictPayload(payload, &req); err != nil {
 			return nil, fmt.Errorf("broker: decode set approval tier request: %w", err)
 		}
+		if req.UIPID < 0 {
+			return nil, errors.New("broker: invalid ui_pid")
+		}
 		if err := d.broker.SetApprovalTier(ApprovalTier(strings.TrimSpace(req.Tier))); err != nil {
 			return nil, err
+		}
+		if req.UIPID > 0 && d.onUIPIDUpdated != nil {
+			d.onUIPIDUpdated(req.UIPID)
 		}
 		return ipc.SetApprovalTierResponse{
 			Tier: string(d.broker.ApprovalTier()),

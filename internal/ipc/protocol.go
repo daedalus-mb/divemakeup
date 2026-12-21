@@ -321,7 +321,8 @@ type BrokerStatusResponse struct {
 // SetApprovalTierRequest updates SafetyBroker's active approval tier (RoleLauncher-only).
 // Forbidden bypass tiers such as "never" are rejected fail-closed.
 type SetApprovalTierRequest struct {
-	Tier string `json:"tier"`
+	Tier  string `json:"tier"`
+	UIPID int    `json:"ui_pid,omitempty"`
 }
 
 // SetApprovalTierResponse confirms SafetyBroker's effective approval tier after an update.
@@ -495,6 +496,7 @@ type CLIBridgeResponse struct {
 type LauncherBootstrap struct {
 	PrincipalID    string `json:"principal_id"`
 	LauncherPID    int    `json:"launcher_pid"`
+	UIPID          int    `json:"ui_pid,omitempty"`
 	LauncherBinary string `json:"launcher_binary"`
 	SecretHex      string `json:"secret_hex"`
 	IssuedAtUnixMs int64  `json:"issued_at_unix_ms"`

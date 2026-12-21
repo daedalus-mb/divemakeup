@@ -455,7 +455,7 @@ func TestQuickSettingsEightRowsAndAllSevenSubpages(t *testing.T) {
 	tt.Frame()
 
 	// Root 8 rows check (ZH) + honest amber unconfigured & missing-permission labels + zero Save button.
-	for _, want := range []string{"你的 AI", "尚未配置", "桌面技能", "语音与音效", "操作安全", "权限", "有项目未打开", "快捷键", "显示在", "登录时打开", "更多", "v0.7.6"} {
+	for _, want := range []string{"你的 AI", "尚未配置", "桌面技能", "语音与音效", "操作安全", "权限", "有项目未打开", "快捷键", "显示在", "登录时打开", "更多", "v0.7.8"} {
 		if !tt.HasText(want) {
 			t.Fatalf("root ZH missing %q; texts=%v", want, tt.Texts())
 		}
@@ -661,6 +661,10 @@ func TestMatchLocalCommandAll13ENAndZHAndNoFalsePositives(t *testing.T) {
 		{"打开沙盒", LocalCmdOpenSandbox},
 		{"emergency stop", LocalCmdStop},
 		{"停止！", LocalCmdStop},
+		{"show numbers", LocalCmdShowNumbers},
+		{"显示编号", LocalCmdShowNumbers},
+		{"hide numbers", LocalCmdHideNumbers},
+		{"隐藏编号", LocalCmdHideNumbers},
 	}
 
 	seen := make(map[LocalCommandAction]bool)
@@ -671,8 +675,8 @@ func TestMatchLocalCommandAll13ENAndZHAndNoFalsePositives(t *testing.T) {
 		}
 		seen[got] = true
 	}
-	if len(seen) != 13 {
-		t.Fatalf("expected all 13 local commands tested, got %d", len(seen))
+	if len(seen) != 15 {
+		t.Fatalf("expected all 15 local commands tested, got %d", len(seen))
 	}
 
 	// Normal AI questions must NOT be intercepted.
@@ -693,8 +697,8 @@ func TestMatchLocalCommandAll13ENAndZHAndNoFalsePositives(t *testing.T) {
 
 	for _, lang := range []Language{LangZH, LangEN} {
 		sheet := LocalCommandCheatSheet(lang)
-		if len(sheet) != 13 {
-			t.Fatalf("LocalCommandCheatSheet(%s) returned %d items, want 13", lang, len(sheet))
+		if len(sheet) != 15 {
+			t.Fatalf("LocalCommandCheatSheet(%s) returned %d items, want 15", lang, len(sheet))
 		}
 		for _, item := range sheet {
 			if item.Action == LocalCmdNone || item.Phrase == "" || item.Description == "" {

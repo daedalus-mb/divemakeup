@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This repository (`github.com/web-casa/divemakeup`) is licensed under the Apache License, Version 2.0.
+This repository (`github.com/web-casa/divemakeup`) is licensed under the MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`).
 
 ## Direct Dependencies
 
@@ -10,5 +10,5 @@ This repository (`github.com/web-casa/divemakeup`) is licensed under the Apache 
 
 ## Clean-Room Compliance Policy
 
-All source code, UI assets, shaders, audio cues, and protocols in this repository are authored independently under Apache-2.0.
+All source code, UI assets, shaders, audio cues, and protocols in this repository are authored independently under MITNC-1.0 (`LicenseRef-MITNC-1.0`).
 No source code, binary assets, or trademarks from AGPL-3.0, GPL-3.0, unlicensed, or proprietary repositories are copied into this repository.

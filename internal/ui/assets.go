@@ -13,7 +13,7 @@ import (
 )
 
 // Original Clean-Room Fluent-style illustrations and color icons (generated for Dive Makeup,
-// Apache-2.0). Bitmaps are palette-compressed PNGs decoded lazily on first use and shared
+// MITNC-1.0). Bitmaps are palette-compressed PNGs decoded lazily on first use and shared
 // read-only across every window.
 //
 //go:embed assets/*.png

@@ -577,20 +577,53 @@ func runClassicTask(
 		OnProgress: func(stage string, step int, detail string) {
 			emitProgressLine(os.Stderr, &progressMu, stage, step, detail)
 		},
-		// Substantive PostVerifier: checks real UI/window/digest state change, NOT timestamp-based ObservationID (Codex P1-1, ZCode P1-1).
-		PostVerifier: func(_ context.Context, before, after domain.ObservationSnapshot, _ domain.Action) (bool, string) {
-			if after.SelfPolluted {
-				return false, "post-action frame self-polluted"
+		// Multi-signal PostVerifier: rejects self-polluted frames and missing post-action screenshots,
+		// checks window/revision/digest/local-patch/global-frame changes, and polls boundedly (<=2 x 180ms)
+		// for async open_app / open_url transitions so real launches observe the new window/frame state.
+		PostVerifier: func(pctx context.Context, before, after domain.ObservationSnapshot, act domain.Action) (bool, string) {
+			expectShot := len(before.EncodedJPEG) > 0
+			ok, detail := verifyClassicPostActionWithPolicy(before, after, act, expectShot)
+			if !ok {
+				return false, detail
 			}
-			digestChanged := before.TargetRegionDigest != "" && after.TargetRegionDigest != "" && after.TargetRegionDigest != before.TargetRegionDigest
-			windowChanged := after.ActiveWindow.WindowID != before.ActiveWindow.WindowID ||
-				after.ActiveWindow.Title != before.ActiveWindow.Title ||
-				after.TargetRevision != before.TargetRevision ||
-				after.DisplayRevision != before.DisplayRevision
-			if !digestChanged && !windowChanged {
-				return false, "no observable UI state change after submitted action"
+			if act.Kind == domain.ActionOpenApp || act.Kind == domain.ActionOpenURL {
+				latest := after
+				for attempt := 0; attempt < 2 && !hasObservablePostActionChange(before, latest, act); attempt++ {
+					t := time.NewTimer(180 * time.Millisecond)
+					select {
+					case <-pctx.Done():
+						t.Stop()
+						return ok, detail
+					case <-t.C:
+					}
+					if !epochCheck(lease.Epoch) {
+						return false, "execution epoch revoked during post-launch verification"
+					}
+					polled, capErr := obsAdapter.Capture(pctx, ports.CaptureRequest{
+						SessionID:            lease.SessionID,
+						Epoch:                lease.Epoch,
+						ShareMode:            shareMode,
+						AuthorizedDisplayIDs: authDisplays,
+					})
+					if !obsAdapter.Healthy() {
+						return false, "capture self-exclusion degraded during post-launch verification"
+					}
+					if capErr != nil {
+						continue
+					}
+					if polled.SelfPolluted {
+						return false, "post-action frame self-polluted"
+					}
+					if expectShot && len(polled.EncodedJPEG) == 0 {
+						return false, "post-action screenshot missing"
+					}
+					latest = polled
+					if hasObservablePostActionChange(before, latest, act) {
+						return verifyClassicPostActionWithPolicy(before, latest, act, expectShot)
+					}
+				}
 			}
-			return true, "post-action observation confirmed UI state change"
+			return ok, detail
 		},
 	})
 	if err != nil {

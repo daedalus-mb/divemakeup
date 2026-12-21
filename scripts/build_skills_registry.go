@@ -174,8 +174,8 @@ func run() error {
 			if doc.IsStandardFallback() {
 				return fmt.Errorf("skill %q rejected: standard fallback skills without dive_desktop are forbidden in official registry", doc.Name)
 			}
-			if doc.License != "Apache-2.0" {
-				return fmt.Errorf("skill %q rejected: license %q must be Apache-2.0", doc.Name, doc.License)
+			if doc.License != "LicenseRef-MITNC-1.0" {
+				return fmt.Errorf("skill %q rejected: license %q must be LicenseRef-MITNC-1.0", doc.Name, doc.License)
 			}
 			if doc.Desktop.ExecutionMode != skills.ExecModeGuideOnly {
 				return fmt.Errorf("skill %q rejected: execution_mode %q must be guide_only for official read-only catalog", doc.Name, doc.Desktop.ExecutionMode)

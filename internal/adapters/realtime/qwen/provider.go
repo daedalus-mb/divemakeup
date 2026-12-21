@@ -32,6 +32,7 @@ const (
 	defaultMaxToolContinuations = 4
 	maxRetiredResponses         = 64
 	maxRespBillingEntries       = 64
+	maxAudioItemBindings        = 64
 	eventChannelSize            = 128
 	ctrlQueueSize               = 32
 	mediaQueueSize              = 64
@@ -261,6 +262,7 @@ type qwenTurnState struct {
 	frameScaleX         float64
 	frameScaleY         float64
 	commitSentOnWire    bool
+	committedItemID     string
 	committedOnce       sync.Once
 	committedCh         chan struct{}
 	commitErrCh         chan error
@@ -311,6 +313,14 @@ type respBillingInfo struct {
 	contRes   *control.Reservation
 }
 
+type qwenAudioItemMeta struct {
+	sessionID string
+	epoch     uint64
+	turnID    string
+	seq       uint64
+	revoked   bool
+}
+
 // Provider implements realtime.Provider for Alibaba Cloud Qwen3.8-Omni-Flash-Realtime using
 // a single-use connection lifecycle, strict single-writer + bounded-reader WebSocket architecture,
 // explicit turn/response phase fencing, redirect rejection, and budget-admitted tool continuations.
@@ -342,10 +352,12 @@ type Provider struct {
 	handshake                 *handshakeWaiter
 	activeTurn                *qwenTurnState
 
-	retiredRespSet   map[string]struct{}
-	retiredRespOrder []string
-	respBillingMap   map[string]respBillingInfo
-	respBillingOrder []string
+	retiredRespSet    map[string]struct{}
+	retiredRespOrder  []string
+	respBillingMap    map[string]respBillingInfo
+	respBillingOrder  []string
+	audioItemBindings map[string]qwenAudioItemMeta
+	audioItemOrder    []string
 
 	eventSeq  atomic.Uint64
 	events    chan realtime.Event
@@ -386,16 +398,18 @@ func NewProvider(opts Options) (*Provider, error) {
 		opts.MaxToolContinuations = defaultMaxToolContinuations
 	}
 	return &Provider{
-		opts:             opts,
-		budget:           opts.Budget,
-		retiredRespSet:   make(map[string]struct{}, maxRetiredResponses),
-		retiredRespOrder: make([]string, 0, maxRetiredResponses),
-		respBillingMap:   make(map[string]respBillingInfo, maxRespBillingEntries),
-		respBillingOrder: make([]string, 0, maxRespBillingEntries),
-		events:           make(chan realtime.Event, eventChannelSize),
-		ctrlOut:          make(chan outboundFrame, ctrlQueueSize),
-		mediaOut:         make(chan outboundFrame, mediaQueueSize),
-		closeCh:          make(chan struct{}),
+		opts:              opts,
+		budget:            opts.Budget,
+		retiredRespSet:    make(map[string]struct{}, maxRetiredResponses),
+		retiredRespOrder:  make([]string, 0, maxRetiredResponses),
+		respBillingMap:    make(map[string]respBillingInfo, maxRespBillingEntries),
+		respBillingOrder:  make([]string, 0, maxRespBillingEntries),
+		audioItemBindings: make(map[string]qwenAudioItemMeta, maxAudioItemBindings),
+		audioItemOrder:    make([]string, 0, maxAudioItemBindings),
+		events:            make(chan realtime.Event, eventChannelSize),
+		ctrlOut:           make(chan outboundFrame, ctrlQueueSize),
+		mediaOut:          make(chan outboundFrame, mediaQueueSize),
+		closeCh:           make(chan struct{}),
 	}, nil
 }
 
@@ -422,6 +436,7 @@ func (p *Provider) Capabilities() realtime.ProviderCapabilities {
 		SupportsResponseCancel:        true,
 		SupportsAudioTruncate:         false, // conversation.item.truncate unverified on Qwen (Codex P0-11 B).
 		SupportsTextTurn:              true,
+		UserTranscriptCap:             realtime.UserTranscriptBatchFinal,
 		MaxImageBase64Bytes:           MaxImageBase64Bytes,
 		TargetMicSampleRate:           InputSampleRateHz,
 		OutputSampleRate:              OutputSampleRateHz,
@@ -826,6 +841,7 @@ func (p *Provider) SubmitTurn(ctx context.Context, in realtime.TurnInput) error 
 		if turn.seq > p.invalidatedTurnSeq {
 			p.invalidatedTurnSeq = turn.seq
 		}
+		p.revokeAudioItemsLocked(p.maxRevokedEpoch, p.invalidatedTurnSeq)
 		if p.activeTurn == turn {
 			turn.pendingToolOutputs = nil
 			turn.clearResponseToolBuffersLocked()
@@ -1037,6 +1053,7 @@ func (p *Provider) RevokeEpochSync(revokedEpoch, newEpoch uint64) {
 		}
 		turnCancel = t.cancel
 	}
+	p.revokeAudioItemsLocked(p.maxRevokedEpoch, p.invalidatedTurnSeq)
 	p.mu.Unlock()
 	if turnCancel != nil {
 		turnCancel()
@@ -1054,6 +1071,7 @@ func (p *Provider) retireActiveTurnLocked(t *qwenTurnState, prevEpoch uint64) (t
 	if t.seq > p.invalidatedTurnSeq {
 		p.invalidatedTurnSeq = t.seq
 	}
+	p.revokeAudioItemsLocked(p.maxRevokedEpoch, p.invalidatedTurnSeq)
 	turnCancel = t.cancel
 
 	connected := p.connected && !p.closed && p.conn != nil
@@ -1146,6 +1164,7 @@ func (p *Provider) CancelTurn(_ context.Context, prevEpoch, newEpoch uint64) err
 			tearDownCancel = p.connCancel
 		}
 	}
+	p.revokeAudioItemsLocked(p.maxRevokedEpoch, p.invalidatedTurnSeq)
 	budget := p.budget
 	p.mu.Unlock()
 
@@ -1546,14 +1565,55 @@ func (p *Provider) handleServerEvent(connCtx context.Context, ev serverEvent) {
 	switch ev.Type {
 	case "input_audio_buffer.committed":
 		// Require non-empty bounded item_id AND active turn in phaseAwaitingCommit after commit hit wire (Codex P1-02).
-		if _, ok := validBoundedServerID(ev.ItemID); !ok {
+		itemID, ok := validBoundedServerID(ev.ItemID)
+		if !ok {
 			p.emitWarning("invalid_commit_ack", "input_audio_buffer.committed missing valid item_id")
 			return
 		}
 		p.mu.Lock()
 		turn := p.activeTurn
-		if turn != nil && turn.phase == phaseAwaitingCommit && turn.commitSentOnWire {
+		if turn != nil && turn.phase == phaseAwaitingCommit && turn.commitSentOnWire && turn.committedItemID == "" {
+			turn.committedItemID = itemID
+			p.recordAudioItemLocked(itemID, qwenAudioItemMeta{
+				sessionID: turn.sessionID,
+				epoch:     turn.epoch,
+				turnID:    turn.turnID,
+				seq:       turn.seq,
+			})
 			turn.markCommitted()
+		} else if _, exists := p.audioItemBindings[itemID]; !exists {
+			// Unmatched/late commit ack: install revoked tombstone so it can never borrow a future turn.
+			p.recordAudioItemLocked(itemID, qwenAudioItemMeta{revoked: true})
+		}
+		p.mu.Unlock()
+
+	case "conversation.item.created":
+		if ev.Item == nil {
+			return
+		}
+		itemID, ok := validBoundedServerID(ev.Item.ID)
+		if !ok {
+			return
+		}
+		if ev.Item.Role != "" && ev.Item.Role != "user" {
+			return
+		}
+		if ev.Item.Type != "" && ev.Item.Type != "message" {
+			return
+		}
+		p.mu.Lock()
+		if _, exists := p.audioItemBindings[itemID]; !exists {
+			t := p.activeTurn
+			if t != nil && t.phase != phaseCancelling && t.phase != phaseTerminal &&
+				t.epoch > p.maxRevokedEpoch && t.seq > p.invalidatedTurnSeq &&
+				p.invalidatedTurnSeq == 0 && p.maxRevokedEpoch == 0 {
+				p.recordAudioItemLocked(itemID, qwenAudioItemMeta{
+					sessionID: t.sessionID,
+					epoch:     t.epoch,
+					turnID:    t.turnID,
+					seq:       t.seq,
+				})
+			}
 		}
 		p.mu.Unlock()
 
@@ -1611,6 +1671,78 @@ func (p *Provider) handleServerEvent(connCtx context.Context, ev serverEvent) {
 		if deferredCancelTearDown {
 			p.cancelConnectionOnBackpressure()
 		}
+
+	case "conversation.item.input_audio_transcription.completed":
+		if strings.TrimSpace(ev.Transcript) == "" {
+			return
+		}
+		rawItemID := strings.TrimSpace(ev.ItemID)
+		if rawItemID == "" && ev.Item != nil {
+			rawItemID = strings.TrimSpace(ev.Item.ID)
+		}
+		p.mu.Lock()
+		if rawItemID != "" {
+			itemID, valid := validBoundedServerID(rawItemID)
+			if !valid {
+				p.mu.Unlock()
+				return
+			}
+			if meta, found := p.audioItemBindings[itemID]; found {
+				if meta.revoked || meta.epoch <= p.maxRevokedEpoch || meta.seq <= p.invalidatedTurnSeq {
+					p.mu.Unlock()
+					return
+				}
+				respID := ""
+				if t := p.activeTurn; t != nil && t.seq == meta.seq {
+					respID = t.activeResponseID
+				}
+				p.mu.Unlock()
+				p.emitBestEffort(realtime.Event{
+					Kind:       realtime.EventUserTranscript,
+					SessionID:  meta.sessionID,
+					Epoch:      meta.epoch,
+					TurnID:     meta.turnID,
+					ResponseID: respID,
+					Text:       ev.Transcript,
+				})
+				return
+			}
+			t := p.activeTurn
+			if t == nil || t.phase == phaseCancelling || t.phase == phaseTerminal ||
+				t.epoch <= p.maxRevokedEpoch || t.seq <= p.invalidatedTurnSeq ||
+				t.committedItemID != "" ||
+				t.phase == phaseUploading || t.phase == phaseAwaitingCommit ||
+				p.invalidatedTurnSeq > 0 || p.maxRevokedEpoch > 0 {
+				p.mu.Unlock()
+				return
+			}
+			sid, ep, tid, respID := t.sessionID, t.epoch, t.turnID, t.activeResponseID
+			p.mu.Unlock()
+			p.emitBestEffort(realtime.Event{
+				Kind:       realtime.EventUserTranscript,
+				SessionID:  sid,
+				Epoch:      ep,
+				TurnID:     tid,
+				ResponseID: respID,
+				Text:       ev.Transcript,
+			})
+			return
+		}
+		t := p.activeTurn
+		if t == nil || t.phase == phaseCancelling || t.phase == phaseTerminal || t.epoch <= p.maxRevokedEpoch || t.seq <= p.invalidatedTurnSeq {
+			p.mu.Unlock()
+			return
+		}
+		sid, ep, tid, respID := t.sessionID, t.epoch, t.turnID, t.activeResponseID
+		p.mu.Unlock()
+		p.emitBestEffort(realtime.Event{
+			Kind:       realtime.EventUserTranscript,
+			SessionID:  sid,
+			Epoch:      ep,
+			TurnID:     tid,
+			ResponseID: respID,
+			Text:       ev.Transcript,
+		})
 
 	case "response.audio_transcript.delta", "response.text.delta":
 		sid, ep, tid, respID, ok := p.matchGeneratingResponse(ev.ResponseID)
@@ -2808,6 +2940,35 @@ func (p *Provider) popRespBillingLocked(respID string) (respBillingInfo, bool) {
 	}
 	delete(p.respBillingMap, respID)
 	return info, true
+}
+
+func (p *Provider) recordAudioItemLocked(itemID string, meta qwenAudioItemMeta) {
+	if itemID == "" {
+		return
+	}
+	if _, exists := p.audioItemBindings[itemID]; exists {
+		return
+	}
+	if p.audioItemBindings == nil {
+		p.audioItemBindings = make(map[string]qwenAudioItemMeta, maxAudioItemBindings)
+	}
+	for len(p.audioItemOrder) >= maxAudioItemBindings {
+		evict := p.audioItemOrder[0]
+		p.audioItemOrder[0] = ""
+		p.audioItemOrder = p.audioItemOrder[1:]
+		delete(p.audioItemBindings, evict)
+	}
+	p.audioItemBindings[itemID] = meta
+	p.audioItemOrder = append(p.audioItemOrder, itemID)
+}
+
+func (p *Provider) revokeAudioItemsLocked(revokedEpoch, invalidatedSeq uint64) {
+	for id, meta := range p.audioItemBindings {
+		if !meta.revoked && (meta.epoch <= revokedEpoch || meta.seq <= invalidatedSeq) {
+			meta.revoked = true
+			p.audioItemBindings[id] = meta
+		}
+	}
 }
 
 func (p *Provider) emitWarning(code, detail string) {

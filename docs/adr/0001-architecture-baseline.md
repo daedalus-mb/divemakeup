@@ -2,7 +2,7 @@
 
 - **Status**: Accepted (M0 Baseline)
 - **Date**: 2026-12-16
-- **Module**: `github.com/web-casa/divemakeup` (Apache-2.0)
+- **Module**: `github.com/web-casa/divemakeup` (originally Apache-2.0 at M0; relicensed to `MIT + NO CLAUDE License (MITNC-1.0)` / `LicenseRef-MITNC-1.0`, Source-Available, for releases after `v0.7.6`)
 
 ## Summary of Core Decisions
 
