@@ -3,7 +3,6 @@ package broker
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"runtime"
 	"sync"
 	"testing"
@@ -395,9 +394,9 @@ func TestBrokerDesktopApprovalReVerification(t *testing.T) {
 }
 
 func TestBrokerStatusExposesLockdownModeFlag(t *testing.T) {
-	dir := t.TempDir()
+	sock := shortActionVisualSockPath(t)
 	d, err := NewDaemon(DaemonConfig{
-		SocketPath: filepath.Join(dir, "ldm.sock"),
+		SocketPath: sock,
 		BrokerConfig: Config{
 			SessionID:           "s-ldm",
 			Epochs:              domain.NewEpochController(),

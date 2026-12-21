@@ -648,7 +648,13 @@ func (o *Observer) captureInternal(ctx context.Context, req ports.CaptureRequest
 			return snap, scan, excl, attemptTimings, err
 		}
 		if errors.Is(err, ErrObservationChanged) {
-			if obsRetries >= len(observationChangedBackoffs) || ctx.Err() != nil || o.closing.Load() {
+			if cErr := ctx.Err(); cErr != nil {
+				return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, attemptTimings, cErr
+			}
+			if o.closing.Load() {
+				return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, attemptTimings, errObserverClosed()
+			}
+			if obsRetries >= len(observationChangedBackoffs) {
 				return snap, scan, excl, attemptTimings, err
 			}
 			delay := observationChangedBackoffs[obsRetries]

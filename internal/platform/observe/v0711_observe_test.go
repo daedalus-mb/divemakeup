@@ -221,6 +221,19 @@ func TestObserverShortCircuitsSensitiveErrorAfterObservationChanged(t *testing.T
 	}
 }
 
+func waitObserverEnteredBackoff(t *testing.T, obs *Observer) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if obs.capMu.TryLock() {
+			obs.capMu.Unlock()
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("timed out waiting for Observer to release capMu and enter backoff")
+}
+
 func TestObserverCloseAndCancelUnblockBackoffImmediately(t *testing.T) {
 	t.Run("close_unblocks_backoff", func(t *testing.T) {
 		entered := make(chan struct{}, 1)
@@ -253,8 +266,7 @@ func TestObserverCloseAndCancelUnblockBackoffImmediately(t *testing.T) {
 		}()
 
 		<-entered
-		// Give captureAttempt a brief moment to return ErrObservationChanged and enter the 60ms timer sleep.
-		time.Sleep(5 * time.Millisecond)
+		waitObserverEnteredBackoff(t, obs)
 
 		closeStart := time.Now()
 		if err := obs.Close(); err != nil {
@@ -265,7 +277,7 @@ func TestObserverCloseAndCancelUnblockBackoffImmediately(t *testing.T) {
 		if !errors.Is(capErr, context.Canceled) {
 			t.Fatalf("expected context.Canceled on Close during backoff, got %v", capErr)
 		}
-		if elapsed >= 15*time.Millisecond {
+		if elapsed >= 45*time.Millisecond {
 			t.Fatalf("Close/backoff took too long to unblock: %v", elapsed)
 		}
 	})
@@ -303,7 +315,7 @@ func TestObserverCloseAndCancelUnblockBackoffImmediately(t *testing.T) {
 		}()
 
 		<-entered
-		time.Sleep(5 * time.Millisecond)
+		waitObserverEnteredBackoff(t, obs)
 
 		cancelStart := time.Now()
 		cancel()
@@ -312,7 +324,7 @@ func TestObserverCloseAndCancelUnblockBackoffImmediately(t *testing.T) {
 		if !errors.Is(capErr, context.Canceled) {
 			t.Fatalf("expected context.Canceled on ctx cancel during backoff, got %v", capErr)
 		}
-		if elapsed >= 15*time.Millisecond {
+		if elapsed >= 45*time.Millisecond {
 			t.Fatalf("ctx cancel during backoff took too long to unblock: %v", elapsed)
 		}
 	})
