@@ -19,17 +19,24 @@
 
 ---
 
-## Current Release — `v0.7.5` (LiveBar Controlled Execution E2E, Qwen Realtime Tooling & Pure-Transparent macOS UI)
+## Current Release — `v0.7.6` (AI Auto-Operate Defaults, One-Click Mode Switchers & Hardened Execution)
 
-- **`v0.7.5`**:
+- **`v0.7.6`**:
+  - **Direct Builds Default to AI Auto-Operate Mode**: Launches straight into `controlled_exec` + `ApprovalTierRelaxedSafe` while keeping `SafetyBroker` non-bypassable hard floors (passwords, payments, delete/send, window-close, terminal Enter, live mouse takeover, `Esc` emergency stop); MAS App Store builds stay strictly Read-Only.
+  - **Prominent One-Click Mode Switchers Everywhere**: Compact LiveBar & QuickInput mode badge, QuickSettings 3-segment switcher (`AI Auto` / `Approval` / `Read-Only`), and Control Center `Execution Mode & Safety` card (persisted across restarts without silently relaxing `strict`/`standard` tiers).
+  - **Automatic Screenshot Support in Execution Mode**: `vendor_fallback` and `config.provider.custom` automatically send screenshots when targeting loopback local inference or when capability-scoped `<provider>:screen` consent is granted (no redundant `Planner.SendImage` toggle; `ax_only` remains strictly respected).
+  - **One-Click macOS Accessibility & Input Monitoring Prompts**: Actionable banners across LiveBar, QuickInput, QuickSettings, and Control Center jump straight to macOS System Settings (`Privacy_Accessibility` / `Privacy_ListenEvent`) via allowlisted `dive-launcher` IPC with instant retry.
+  - **Security & Hardening**: Atomic `policyRevision` handoff before `executor.Execute`, fail-closed config corruption recovery, `--mcp-stdio` honors saved `approval_tier`, `reconcileBrokerTier` on hot-switch errors, shared `ClassifyRemoteAIProviderID` single source of truth, and Windows `AF_UNIX` reparse-point-safe owner-only DACL hardening (Fixes [#16](https://github.com/web-casa/divemakeup/issues/16)).
+
+---
+
+## Previous Releases — `v0.7.0` – `v0.7.5`
+
+- **`v0.7.5`** (LiveBar Controlled Execution E2E, Qwen Realtime Tooling & Pure-Transparent macOS UI):
   - **LiveBar Controlled Execution End-to-End**: Launches `dive-runtime` with `-stdin-bootstrap`, wires durable approval continuation via `MsgActionResult`, and adds automatic Vendor Chat/VL fallback so controlled execution completes reliably from the LiveBar.
   - **Qwen3.8-Omni-Flash-Realtime Tooling & Overlay-Commit Ack**: Nested `tools` schema alignment, real `ApplyResultCh` overlay-commit acknowledgements, and anti-hallucination prompts ensure spoken guidance reflects committed annotations only.
   - **Instant Local Model Download Cancel**: `LocalLLMManager.CancelDownload` aborts active downloads immediately with `downloadGen` generation fencing and chunked progress updates.
   - **8-Locale Offline Sandboxes, Pure-Transparent macOS LiveBar & Control Center UX**: All 8 locales deliver offline sandboxes with zero 25px offset, pure-transparent macOS LiveBar & QuickInput (zero grey vibrancy backdrop), and a clickable Control Center mode pill.
-
----
-
-## Previous Releases — `v0.7.0` – `v0.7.4`
 
 - **`v0.7.4`** (Logo-Echoing AI Action Cursor & 270° Guidance Ring):
   - **Logo-Echoing AI Action Cursor & 270° Guidance Ring**: Unified brand-derived vector cursor dart + 270° open-quadrant guidance ring shared between M1 read-only Tutor / Desktop Skills ghost cues and M1.5 real-time execution visual feedback (`SafetyBroker` → sanitized `uiclient.ActionVisualFeedback` → `OverlayManager`).

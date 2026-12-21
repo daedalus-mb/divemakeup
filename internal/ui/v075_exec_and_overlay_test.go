@@ -541,12 +541,19 @@ func TestV075_ControlCenterModePillTogglesEnableDisableCallbacks(t *testing.T) {
 		t.Fatalf("expected enableCalls=1 disableCalls=0, got %d/%d", enableCalls, disableCalls)
 	}
 
-	// Controlled Execution mode renders ModeExec and clicking calls OnRequestDisableExec.
+	// Controlled Execution mode renders SidebarAuto / SidebarApproval and clicking calls OnRequestDisableExec.
 	st.ExecMode.Set(true)
+	st.ExecApprovalTier.Set(config.ApprovalPolicyRelaxedSafe)
 	tt.Frame()
 	cEN := copyFor(LangEN)
-	if !tt.HasText(cEN.ModeExec) {
-		t.Fatalf("expected ModeExec badge %q", cEN.ModeExec)
+	v76EN := v076For(LangEN)
+	if !tt.HasText(v76EN.SidebarAuto) {
+		t.Fatalf("expected SidebarAuto badge %q", v76EN.SidebarAuto)
+	}
+	st.ExecApprovalTier.Set(config.ApprovalPolicyStandard)
+	tt.Frame()
+	if !tt.HasText(v76EN.SidebarApproval) {
+		t.Fatalf("expected SidebarApproval badge %q", v76EN.SidebarApproval)
 	}
 	if err := tt.Click(cEN.ModeSwitchTooltipToTutor); err != nil {
 		t.Fatalf("click Exec pill: %v", err)

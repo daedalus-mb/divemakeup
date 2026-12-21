@@ -125,43 +125,17 @@ func ConsentProviderDisplayName(id string) string {
 }
 
 func classifyRemoteAIURL(rawURL string, sendsScreen, sendsAudio, sendsText bool) (ThirdPartyAIProviderInfo, bool) {
-	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" || config.IsLoopbackEndpoint(trimmed) {
+	id := config.ClassifyRemoteAIProviderID(rawURL)
+	if id == "" {
 		return ThirdPartyAIProviderInfo{}, false
 	}
-	u, err := url.Parse(trimmed)
+	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return ThirdPartyAIProviderInfo{}, false
 	}
 	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
 	if host == "" {
 		return ThirdPartyAIProviderInfo{}, false
-	}
-	id := "custom:" + host
-	switch {
-	case host == "deepseek.com" || strings.HasSuffix(host, ".deepseek.com"):
-		id = "deepseek"
-	case host == "anthropic.com" || strings.HasSuffix(host, ".anthropic.com"):
-		id = "anthropic"
-	case host == "openrouter.ai" || strings.HasSuffix(host, ".openrouter.ai"):
-		id = "openrouter"
-	case host == "groq.com" || strings.HasSuffix(host, ".groq.com"):
-		id = "groq"
-	case host == "siliconflow.cn" || strings.HasSuffix(host, ".siliconflow.cn") ||
-		host == "siliconflow.com" || strings.HasSuffix(host, ".siliconflow.com"):
-		id = "siliconflow"
-	case host == "openai.com" || strings.HasSuffix(host, ".openai.com"):
-		id = "openai"
-	case host == "googleapis.com" || strings.HasSuffix(host, ".googleapis.com"):
-		id = "gemini"
-	case host == "aliyuncs.com" || strings.HasSuffix(host, ".aliyuncs.com"):
-		id = "qwen"
-	case host == "bytedance.com" || strings.HasSuffix(host, ".bytedance.com") ||
-		host == "volces.com" || strings.HasSuffix(host, ".volces.com") ||
-		host == "volcengine.com" || strings.HasSuffix(host, ".volcengine.com"):
-		id = "doubao"
-	case host == "cloudflare.com" || strings.HasSuffix(host, ".cloudflare.com"):
-		id = "cloudflare"
 	}
 	return ThirdPartyAIProviderInfo{
 		ID:           id,

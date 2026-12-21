@@ -30,7 +30,7 @@ import (
 )
 
 // Version is stamped at release build time via -ldflags "-X github.com/web-casa/divemakeup/internal/launcher.Version=...".
-var Version = "0.7.5"
+var Version = "0.7.6"
 
 const (
 	defaultControlHeartbeat = 5 * time.Second
@@ -201,10 +201,11 @@ type Config struct {
 
 // ExecutionStatus reports the sanitized state of the controlled-execution plane.
 type ExecutionStatus struct {
-	Mode        string
-	BrokerReady bool
-	ApprovalPID int
-	Epoch       uint64
+	Mode         string
+	BrokerReady  bool
+	ApprovalPID  int
+	ApprovalTier string
+	Epoch        uint64
 }
 
 type managedProc struct {
@@ -293,23 +294,33 @@ type Orchestrator struct {
 
 	// opMu strictly serializes EnableExecution / DisableExecution / Close transactions (Codex P1-07).
 	opMu sync.Mutex
+	// tierMu serializes set_approval_tier hot-switches against the live broker and pendingTier.
+	// Lock ordering: opMu -> tierMu -> mu (never hold mu while acquiring tierMu or doing IPC).
+	tierMu sync.Mutex
 
-	mu             sync.Mutex
-	closed         bool
-	mode           string // "tutor" | "starting" | "controlled_exec" | "stopping" | "failed"
-	transitionGen  uint64
-	activeSession  string
-	uiProc         *managedProc
-	uiPID          int
-	brokerProc     *managedProc
-	brokerClient   *ipc.Client
-	brokerHBCancel context.CancelFunc
-	approvalProc   *managedProc
-	supervisorProc *managedProc
-	mcpProcs       map[*managedProc]struct{}
-	activeExecJob  *activeExecJob
-	lastExecTask   execTaskSnapshot
-	lastErr        string
+	mu              sync.Mutex
+	closed          bool
+	closeCompleted  bool
+	mode            string // "tutor" | "starting" | "controlled_exec" | "stopping" | "failed"
+	approvalTier    string
+	pendingTier     string
+	autoStarting    bool
+	autoStartCancel context.CancelFunc
+	autoStartWG     sync.WaitGroup
+	transitionGen   uint64
+	activeSession   string
+	uiProc          *managedProc
+	uiPID           int
+	brokerProc      *managedProc
+	brokerClient    *ipc.Client
+	brokerHBCancel  context.CancelFunc
+	approvalProc    *managedProc
+	supervisorProc  *managedProc
+	mcpProcs        map[*managedProc]struct{}
+	activeExecJob   *activeExecJob
+	lastExecTask    execTaskSnapshot
+	lastErr         string
+	lastErrCode     string
 }
 
 type activeExecJob struct {
@@ -488,6 +499,7 @@ func New(cfg Config) (*Orchestrator, error) {
 		controlAuth:   ipc.NewAuthenticator(30 * time.Second),
 		localLLM:      NewLocalLLMManager(bins.Dir, filepath.Join(stateDir, "local-llm"), guard, logger),
 		mode:          "tutor",
+		approvalTier:  string(config.ApprovalPolicyStandard),
 		mcpProcs:      make(map[*managedProc]struct{}),
 	}
 	o.localLLM.SetLauncherBinary(launcherBin)
@@ -614,16 +626,97 @@ func (o *Orchestrator) StartTutorUI(uiArgs []string) (*managedProc, error) {
 	return mp, nil
 }
 
+func normalizeExecApprovalTier(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(config.ApprovalPolicyRelaxedSafe):
+		return string(config.ApprovalPolicyRelaxedSafe), nil
+	case string(config.ApprovalPolicyStandard):
+		return string(config.ApprovalPolicyStandard), nil
+	case string(config.ApprovalPolicyStrict):
+		return string(config.ApprovalPolicyStrict), nil
+	default:
+		return "", fmt.Errorf("launcher: unsupported approval tier %q (allowed: relaxed_safe, standard, strict)", raw)
+	}
+}
+
 // RunUI starts cmd/dive in read-only Tutor mode, optionally enables controlled execution if
 // initialConsent is explicitly true, and waits until either cmd/dive exits or ctx is cancelled.
 func (o *Orchestrator) RunUI(ctx context.Context, uiArgs []string, initialConsent bool) error {
+	return o.RunUIWithOptions(ctx, uiArgs, initialConsent, "")
+}
+
+// RunUIWithOptions starts cmd/dive in read-only Tutor mode, validating and storing initialTier
+// even when initialConsent is false. When initialConsent is true on a build that supports
+// controlled execution, autoStarting and initialTier are published BEFORE StartTutorUI so the
+// UI's first Status() call observes "starting" immediately. Invalid/forbidden tiers fail closed
+// and leave the launcher in read-only Tutor mode with the safe "standard" tier.
+func (o *Orchestrator) RunUIWithOptions(ctx context.Context, uiArgs []string, initialConsent bool, initialTier string) error {
+	tier := string(config.ApprovalPolicyStandard)
+	tierOK := true
+	if strings.TrimSpace(initialTier) != "" {
+		normTier, normErr := normalizeExecApprovalTier(initialTier)
+		if normErr != nil {
+			o.logger.Warn("invalid initial approval tier; staying in read-only tutor mode", "err", normErr)
+			tierOK = false
+		} else {
+			tier = normTier
+		}
+	}
+
+	shouldAutoStart := initialConsent && tierOK && !buildflags.DisableControlledExecution
+	var (
+		autoCtx    context.Context
+		autoCancel context.CancelFunc
+	)
+	o.mu.Lock()
+	if !o.closed {
+		o.approvalTier = tier
+		if shouldAutoStart {
+			autoCtx, autoCancel = context.WithCancel(ctx)
+			o.autoStarting = true
+			o.autoStartCancel = autoCancel
+		}
+	} else {
+		shouldAutoStart = false
+	}
+	o.mu.Unlock()
+
 	uiProc, err := o.StartTutorUI(uiArgs)
 	if err != nil {
+		if autoCancel != nil {
+			o.mu.Lock()
+			o.autoStarting = false
+			o.autoStartCancel = nil
+			o.mu.Unlock()
+			autoCancel()
+		}
 		return err
 	}
-	if initialConsent {
-		if _, err := o.EnableExecution(ctx, true); err != nil {
-			o.logger.Warn("initial execution plane startup failed; staying in read-only tutor mode", "err", err)
+	if shouldAutoStart {
+		o.mu.Lock()
+		if o.closed || o.autoStartCancel == nil {
+			o.autoStarting = false
+			o.autoStartCancel = nil
+			o.mu.Unlock()
+			if autoCancel != nil {
+				autoCancel()
+			}
+		} else {
+			o.autoStartWG.Add(1)
+			o.mu.Unlock()
+			go func() {
+				defer o.autoStartWG.Done()
+				defer func() {
+					autoCancel()
+					o.mu.Lock()
+					o.autoStarting = false
+					o.autoStartCancel = nil
+					o.mu.Unlock()
+				}()
+				if _, err := o.EnableExecutionWithTier(autoCtx, true, tier); err != nil {
+					o.logger.Warn("initial execution plane startup failed; staying in read-only tutor mode", "err", err)
+				}
+			}()
 		}
 	}
 	select {
@@ -651,12 +744,44 @@ func (o *Orchestrator) EnableExecution(ctx context.Context, consentAck bool) (Ex
 
 	o.opMu.Lock()
 	defer o.opMu.Unlock()
-	return o.enableExecutionLocked(ctx)
+	o.mu.Lock()
+	tier := o.approvalTier
+	o.mu.Unlock()
+	if strings.TrimSpace(tier) == "" {
+		tier = string(config.ApprovalPolicyStandard)
+	}
+	return o.enableExecutionLocked(ctx, tier)
 }
 
-func (o *Orchestrator) enableExecutionLocked(ctx context.Context) (ExecutionStatus, error) {
+// EnableExecutionWithTier starts the controlled-execution plane with an explicitly validated
+// approval tier ("relaxed_safe", "standard", or "strict").
+func (o *Orchestrator) EnableExecutionWithTier(ctx context.Context, consentAck bool, tier string) (ExecutionStatus, error) {
 	if buildflags.DisableControlledExecution {
 		return ExecutionStatus{Mode: "tutor"}, errors.New("launcher: controlled execution is disabled on this build")
+	}
+	if !consentAck {
+		return ExecutionStatus{Mode: "tutor"}, errors.New("launcher: explicit user consent required to enable controlled execution")
+	}
+	normTier, err := normalizeExecApprovalTier(tier)
+	if err != nil {
+		return ExecutionStatus{Mode: "tutor"}, err
+	}
+
+	o.opMu.Lock()
+	defer o.opMu.Unlock()
+	return o.enableExecutionLocked(ctx, normTier)
+}
+
+func (o *Orchestrator) enableExecutionLocked(ctx context.Context, tier string) (ExecutionStatus, error) {
+	if buildflags.DisableControlledExecution {
+		return ExecutionStatus{Mode: "tutor"}, errors.New("launcher: controlled execution is disabled on this build")
+	}
+	normTier, err := normalizeExecApprovalTier(tier)
+	if err != nil {
+		return ExecutionStatus{Mode: "tutor"}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return ExecutionStatus{Mode: "tutor"}, err
 	}
 	o.mu.Lock()
 	if o.closed {
@@ -669,23 +794,45 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context) (ExecutionStat
 		return ExecutionStatus{Mode: "failed"}, fmt.Errorf("launcher: execution plane locked after unconfirmed cleanup (%s)", errMsg)
 	}
 	if o.mode == "controlled_exec" && o.brokerClient != nil {
-		st := ExecutionStatus{
-			Mode:        "controlled_exec",
-			BrokerReady: true,
-			ApprovalPID: o.approvalProc.pid(),
+		bc := o.brokerClient
+		appPID := o.approvalProc.pid()
+		activeTier := o.approvalTier
+		if activeTier == "" {
+			activeTier = string(config.ApprovalPolicyStandard)
 		}
 		o.mu.Unlock()
-		return st, nil
+		if normTier != activeTier {
+			o.tierMu.Lock()
+			confirmedTier, swErr := o.setLiveBrokerTier(ctx, bc, normTier)
+			o.tierMu.Unlock()
+			if swErr != nil {
+				return ExecutionStatus{
+					Mode:         "controlled_exec",
+					BrokerReady:  true,
+					ApprovalPID:  appPID,
+					ApprovalTier: activeTier,
+				}, swErr
+			}
+			activeTier = confirmedTier
+		}
+		return ExecutionStatus{
+			Mode:         "controlled_exec",
+			BrokerReady:  true,
+			ApprovalPID:  appPID,
+			ApprovalTier: activeTier,
+		}, nil
 	}
 	o.transitionGen++
 	myGen := o.transitionGen
 	o.mode = "starting"
+	o.autoStarting = false
+	o.lastErrCode = ""
 	o.mu.Unlock()
 
 	// Codex P1-06: Re-verify all sibling binaries immediately prior to spawning privileged helpers!
 	bins, err := DiscoverSiblingBinaries(o.bins.Dir)
 	if err != nil {
-		o.setModeIfGen(myGen, "tutor", "")
+		o.setModeIfGen(myGen, "tutor", "", "")
 		return ExecutionStatus{Mode: "tutor"}, err
 	}
 
@@ -693,7 +840,7 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context) (ExecutionStat
 	// can NEVER interfere with or delete a newer session's ledger snapshot!
 	sessSuffix, err := randHex12()
 	if err != nil {
-		o.setModeIfGen(myGen, "tutor", "")
+		o.setModeIfGen(myGen, "tutor", "", "")
 		return ExecutionStatus{Mode: "tutor"}, fmt.Errorf("launcher: CSPRNG session ID: %w", err)
 	}
 	sessionID := "dive-" + sessSuffix
@@ -709,7 +856,7 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context) (ExecutionStat
 	// 1. Mint 32-byte CSPRNG launcher bootstrap secret (passed strictly via inherited stdin pipe, NEVER on disk!).
 	bootSecret := make([]byte, 32)
 	if _, err := rand.Read(bootSecret); err != nil {
-		o.setModeIfGen(myGen, "tutor", "")
+		o.setModeIfGen(myGen, "tutor", "", "")
 		return ExecutionStatus{Mode: "tutor"}, fmt.Errorf("launcher: mint bootstrap secret: %w", err)
 	}
 	defer clear(bootSecret)
@@ -722,6 +869,7 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context) (ExecutionStat
 		"-db", o.dbPath,
 		"-session", sessionID,
 		"-ledger-snapshot", ledgerPath,
+		"-approval-tier", normTier,
 		"-launcher-stdin-bootstrap",
 	)
 	brokerCmd.Env = replaceOrAppendEnv(os.Environ(), config.LocalLLMTokenFileEnv, o.localLLM.TokenFilePath())
@@ -730,13 +878,13 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context) (ExecutionStat
 	brokerCmd.Stderr = io.MultiWriter(os.Stderr, brokerStderr)
 	stdinPipe, err := brokerCmd.StdinPipe()
 	if err != nil {
-		o.setModeIfGen(myGen, "tutor", "")
+		o.setModeIfGen(myGen, "tutor", "", "")
 		return ExecutionStatus{Mode: "tutor"}, fmt.Errorf("launcher: create broker stdin pipe: %w", err)
 	}
 	brokerMP, err := startManaged(brokerCmd)
 	if err != nil {
 		_ = stdinPipe.Close()
-		o.setModeIfGen(myGen, "tutor", "")
+		o.setModeIfGen(myGen, "tutor", "", "")
 		return ExecutionStatus{Mode: "tutor"}, fmt.Errorf("launcher: start dive-broker: %w", err)
 	}
 
@@ -769,7 +917,8 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context) (ExecutionStat
 		}
 		_ = os.RemoveAll(filepath.Join(o.runtimeDir, "t"))
 		_ = os.Remove(o.brokerSocket)
-		o.setModeIfGen(myGen, "tutor", "")
+		errCode := classifyBrokerExitCause(brokerStderr.String())
+		o.setModeIfGen(myGen, "tutor", "", errCode)
 		return ExecutionStatus{Mode: "tutor"}, cause
 	}
 
@@ -880,16 +1029,53 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context) (ExecutionStat
 		return rollbackLocal(err)
 	}
 
-	// Publish generation atomically under o.mu.
-	o.mu.Lock()
-	o.activeSession = sessionID
-	o.brokerProc = brokerMP
-	o.brokerClient = brokerClient
-	o.brokerHBCancel = hbCancel
-	o.approvalProc = appMP
-	o.supervisorProc = supMP
-	o.mode = "controlled_exec"
-	o.mu.Unlock()
+	// Apply any approval tier changes requested while startup was in flight before exposing controlled_exec.
+	appliedTier := normTier
+	const maxPendingTierApplies = 16
+	var committed bool
+	for range maxPendingTierApplies {
+		o.mu.Lock()
+		pending := o.pendingTier
+		if pending == "" {
+			o.activeSession = sessionID
+			o.brokerProc = brokerMP
+			o.brokerClient = brokerClient
+			o.brokerHBCancel = hbCancel
+			o.approvalProc = appMP
+			o.supervisorProc = supMP
+			o.approvalTier = appliedTier
+			o.pendingTier = ""
+			o.lastErr = ""
+			o.lastErrCode = ""
+			o.mode = "controlled_exec"
+			o.mu.Unlock()
+			committed = true
+			break
+		}
+		o.pendingTier = ""
+		o.mu.Unlock()
+
+		if pending == appliedTier {
+			continue
+		}
+		o.tierMu.Lock()
+		callCtx, callCancel := context.WithTimeout(ctx, 5*time.Second)
+		var resp ipc.SetApprovalTierResponse
+		callErr := brokerClient.Call(callCtx, ipc.MsgSetApprovalTier, ipc.SetApprovalTierRequest{Tier: pending}, &resp)
+		callCancel()
+		o.tierMu.Unlock()
+		if callErr != nil {
+			return rollbackLocal(fmt.Errorf("launcher: apply pending approval tier %q: %w", pending, callErr))
+		}
+		confirmedTier, normErr := normalizeExecApprovalTier(resp.Tier)
+		if normErr != nil {
+			return rollbackLocal(fmt.Errorf("launcher: broker returned invalid pending approval tier confirmation: %w", normErr))
+		}
+		appliedTier = confirmedTier
+	}
+	if !committed {
+		return rollbackLocal(errors.New("launcher: exceeded pending approval tier updates during startup"))
+	}
 
 	// Codex P1-10: Monitor liveness of all mandatory execution children; if any dies unexpectedly,
 	// immediately tear down the execution plane for myGen so the UI never believes exec is live.
@@ -900,23 +1086,72 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context) (ExecutionStat
 		"broker_pid", brokerMP.pid(),
 		"approval_pid", appMP.pid(),
 		"supervisor_pid", supMP.pid(),
+		"approval_tier", appliedTier,
 		"epoch", status.Epoch,
 	)
 	return ExecutionStatus{
-		Mode:        "controlled_exec",
-		BrokerReady: true,
-		ApprovalPID: appMP.pid(),
-		Epoch:       status.Epoch,
+		Mode:         "controlled_exec",
+		BrokerReady:  true,
+		ApprovalPID:  appMP.pid(),
+		ApprovalTier: appliedTier,
+		Epoch:        status.Epoch,
 	}, nil
 }
 
-func (o *Orchestrator) setModeIfGen(gen uint64, mode, errMsg string) {
+func (o *Orchestrator) setModeIfGen(gen uint64, mode, errMsg, errCode string) {
 	o.mu.Lock()
 	if o.transitionGen == gen {
+		if o.pendingTier != "" {
+			o.approvalTier = o.pendingTier
+			o.pendingTier = ""
+		}
 		o.mode = mode
 		o.lastErr = errMsg
+		o.lastErrCode = errCode
 	}
 	o.mu.Unlock()
+}
+
+func (o *Orchestrator) reconcileBrokerTier(bc *ipc.Client) {
+	if bc == nil {
+		return
+	}
+	stCtx, stCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	var st ipc.BrokerStatusResponse
+	stErr := bc.Call(stCtx, ipc.MsgBrokerStatus, nil, &st)
+	stCancel()
+	if stErr != nil {
+		return
+	}
+	if actualTier, normErr := normalizeExecApprovalTier(st.ApprovalTier); normErr == nil {
+		o.mu.Lock()
+		if o.brokerClient == bc {
+			o.approvalTier = actualTier
+		}
+		o.mu.Unlock()
+	}
+}
+
+func (o *Orchestrator) setLiveBrokerTier(ctx context.Context, bc *ipc.Client, tier string) (string, error) {
+	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	var resp ipc.SetApprovalTierResponse
+	callErr := bc.Call(callCtx, ipc.MsgSetApprovalTier, ipc.SetApprovalTierRequest{Tier: tier}, &resp)
+	cancel()
+	if callErr != nil {
+		o.reconcileBrokerTier(bc)
+		return "", fmt.Errorf("launcher: update broker approval tier: %w", callErr)
+	}
+	confirmedTier, normErr := normalizeExecApprovalTier(resp.Tier)
+	if normErr != nil {
+		o.reconcileBrokerTier(bc)
+		return "", fmt.Errorf("launcher: broker returned invalid approval tier confirmation: %w", normErr)
+	}
+	o.mu.Lock()
+	if o.brokerClient == bc {
+		o.approvalTier = confirmedTier
+	}
+	o.mu.Unlock()
+	return confirmedTier, nil
 }
 
 func (o *Orchestrator) watchExecutionChildren(gen uint64, bc *ipc.Client, brokerMP, appMP, supMP *managedProc) {
@@ -1040,6 +1275,9 @@ func (o *Orchestrator) disableExecutionLocked(ctx context.Context, expectedGen u
 	}
 	o.transitionGen++
 	myGen := o.transitionGen
+	autoCancel := o.autoStartCancel
+	o.autoStartCancel = nil
+	o.autoStarting = false
 	bc := o.brokerClient
 	hbCancel := o.brokerHBCancel
 	brokerMP := o.brokerProc
@@ -1074,6 +1312,9 @@ func (o *Orchestrator) disableExecutionLocked(ctx context.Context, expectedGen u
 	}
 	o.mu.Unlock()
 
+	if autoCancel != nil {
+		autoCancel()
+	}
 	if hbCancel != nil {
 		hbCancel()
 	}
@@ -1156,28 +1397,39 @@ func (o *Orchestrator) disableExecutionLocked(ctx context.Context, expectedGen u
 		if joined != nil {
 			msg = joined.Error()
 		}
-		o.setModeIfGen(myGen, "failed", msg)
+		o.setModeIfGen(myGen, "failed", msg, "")
 		if joined == nil {
 			joined = errors.New("launcher: controlled execution cleanup unconfirmed")
 		}
 		return joined
 	}
 
-	o.setModeIfGen(myGen, "tutor", "")
+	o.setModeIfGen(myGen, "tutor", "", "")
 	return nil
 }
 
 // RunMCPStdio dynamically provisions a fresh RoleMCP session against a live SafetyBroker
-// ONLY when consentAck is explicitly true (Codex P0-01 — zero silent auto-consent!).
+// ONLY when consentAck is explicitly true (Codex P0-01 — zero silent auto-consent!),
+// defaulting to the safe "standard" approval tier.
 func (o *Orchestrator) RunMCPStdio(ctx context.Context, consentAck bool) error {
+	return o.RunMCPStdioWithTier(ctx, consentAck, string(config.ApprovalPolicyStandard))
+}
+
+// RunMCPStdioWithTier dynamically provisions a fresh RoleMCP session against a live SafetyBroker
+// ONLY when consentAck is explicitly true and tier is a valid allowed approval tier.
+func (o *Orchestrator) RunMCPStdioWithTier(ctx context.Context, consentAck bool, tier string) error {
 	if !consentAck {
 		return errors.New("launcher: --mcp-stdio requires explicit --accept-execution-consent (fail-closed)")
+	}
+	normTier, err := normalizeExecApprovalTier(tier)
+	if err != nil {
+		return err
 	}
 	bins, err := DiscoverSiblingBinaries(o.bins.Dir)
 	if err != nil {
 		return err
 	}
-	if _, err := o.EnableExecution(ctx, true); err != nil {
+	if _, err := o.EnableExecutionWithTier(ctx, true, normTier); err != nil {
 		return fmt.Errorf("launcher: start execution plane for MCP stdio: %w", err)
 	}
 	defer func() { _ = o.DisableExecution(context.Background(), "mcp stdio session ended") }()
@@ -1254,22 +1506,52 @@ func (o *Orchestrator) handleControlIPC(ctx context.Context, vp ipc.VerifiedPrin
 		case "status":
 			o.mu.Lock()
 			mode := o.mode
+			if mode == "tutor" && o.autoStarting {
+				mode = "starting"
+			}
 			appPID := o.approvalProc.pid()
 			ready := o.brokerClient != nil && mode == "controlled_exec"
+			tier := o.approvalTier
+			if (mode == "starting" || o.autoStarting) && o.pendingTier != "" {
+				tier = o.pendingTier
+			}
+			if tier == "" {
+				tier = string(config.ApprovalPolicyStandard)
+			}
+			lastErrCode := o.lastErrCode
 			detail := o.lastErr
 			o.mu.Unlock()
+			var brokerTicketPath string
+			if req.WantBrokerTicket && mode == "controlled_exec" && ready {
+				uiProv, err := o.provisionBrokerPeer(ctx, domain.RoleUI, vp.Peer.PID, vp.Peer.BinaryPath)
+				if err != nil {
+					return nil, fmt.Errorf("launcher: provision RoleUI broker read ticket: %w", err)
+				}
+				brokerTicketPath = uiProv.TicketPath
+			}
 			return ipc.UserIntentResponse{
-				Mode:        mode,
-				ApprovalPID: appPID,
-				BrokerReady: ready,
-				Detail:      detail,
+				Mode:             mode,
+				BrokerTicketPath: brokerTicketPath,
+				ApprovalPID:      appPID,
+				BrokerReady:      ready,
+				ApprovalTier:     tier,
+				LastErrorCode:    lastErrCode,
+				Detail:           detail,
 			}, nil
 
 		case "enable_execution":
 			if !req.ConsentAcknowledged {
 				return nil, errors.New("launcher: explicit user consent required")
 			}
-			st, err := o.EnableExecution(ctx, true)
+			var (
+				st  ExecutionStatus
+				err error
+			)
+			if strings.TrimSpace(req.ApprovalTier) != "" {
+				st, err = o.EnableExecutionWithTier(ctx, true, req.ApprovalTier)
+			} else {
+				st, err = o.EnableExecution(ctx, true)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -1285,6 +1567,89 @@ func (o *Orchestrator) handleControlIPC(ctx context.Context, vp ipc.VerifiedPrin
 				BrokerTicketPath: uiProv.TicketPath,
 				ApprovalPID:      st.ApprovalPID,
 				BrokerReady:      st.BrokerReady,
+				ApprovalTier:     st.ApprovalTier,
+			}, nil
+
+		case "set_approval_tier":
+			if buildflags.DisableControlledExecution {
+				return nil, errors.New("launcher: controlled execution is disabled on this build")
+			}
+			tier, err := normalizeExecApprovalTier(req.ApprovalTier)
+			if err != nil {
+				return nil, err
+			}
+			o.tierMu.Lock()
+			defer o.tierMu.Unlock()
+
+			o.mu.Lock()
+			mode := o.mode
+			autoStarting := o.autoStarting
+			appPID := o.approvalProc.pid()
+			bc := o.brokerClient
+			ready := bc != nil && mode == "controlled_exec"
+			if ready {
+				o.mu.Unlock()
+				confirmedTier, swErr := o.setLiveBrokerTier(ctx, bc, tier)
+				if swErr != nil {
+					return nil, swErr
+				}
+				return ipc.UserIntentResponse{
+					Mode:         mode,
+					ApprovalPID:  appPID,
+					BrokerReady:  true,
+					ApprovalTier: confirmedTier,
+				}, nil
+			}
+			if mode == "starting" || autoStarting {
+				o.pendingTier = tier
+				o.mu.Unlock()
+				return ipc.UserIntentResponse{
+					Mode:         "starting",
+					ApprovalPID:  appPID,
+					BrokerReady:  false,
+					ApprovalTier: tier,
+				}, nil
+			}
+			if mode == "stopping" {
+				o.mu.Unlock()
+				return nil, errors.New("launcher: cannot change approval tier while execution plane is stopping")
+			}
+			o.approvalTier = tier
+			o.mu.Unlock()
+			return ipc.UserIntentResponse{
+				Mode:         mode,
+				ApprovalPID:  appPID,
+				BrokerReady:  false,
+				ApprovalTier: tier,
+			}, nil
+
+		case "open_os_execution_settings":
+			if buildflags.DisableControlledExecution {
+				return nil, errors.New("launcher: controlled execution is disabled on this build")
+			}
+			var uri string
+			switch req.Target {
+			case "accessibility":
+				uri = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+			case "input_monitoring":
+				uri = "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+			default:
+				return nil, fmt.Errorf("launcher: unsupported OS execution settings target %q", req.Target)
+			}
+			if runtime.GOOS != "darwin" {
+				return ipc.UserIntentResponse{
+					Mode:   o.currentMode(),
+					Detail: "open_os_execution_settings is only available on macOS",
+				}, nil
+			}
+			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			if err := exec.CommandContext(rctx, "/usr/bin/open", uri).Run(); err != nil {
+				return nil, fmt.Errorf("launcher: open OS execution settings failed: %w", err)
+			}
+			return ipc.UserIntentResponse{
+				Mode:   o.currentMode(),
+				Detail: "opened OS execution settings",
 			}, nil
 
 		case "disable_execution":
@@ -1393,15 +1758,27 @@ func (o *Orchestrator) handleControlIPC(ctx context.Context, vp ipc.VerifiedPrin
 // Close shuts down the controlled-execution plane, UI child, control server, Win32 Job Object,
 // and private runtime directory cleanly (serialized under opMu — Codex P1-07).
 func (o *Orchestrator) Close(ctx context.Context) error {
+	o.mu.Lock()
+	o.closed = true
+	o.autoStarting = false
+	autoCancel := o.autoStartCancel
+	o.autoStartCancel = nil
+	o.mu.Unlock()
+	if autoCancel != nil {
+		autoCancel()
+	}
+	// Wait for any async auto-start goroutine BEFORE acquiring opMu so EnableExecutionWithTier cannot deadlock.
+	o.autoStartWG.Wait()
+
 	o.opMu.Lock()
 	defer o.opMu.Unlock()
 
 	o.mu.Lock()
-	if o.closed {
+	if o.closeCompleted {
 		o.mu.Unlock()
 		return nil
 	}
-	o.closed = true
+	o.closeCompleted = true
 	uiMP := o.uiProc
 	o.uiProc = nil
 	o.mu.Unlock()
@@ -1844,7 +2221,9 @@ func (o *Orchestrator) runExecTaskAsync(
 	_, wErr := stdinPipe.Write(rawBoot)
 	clear(rawBoot)
 	cErr := stdinPipe.Close()
-	if wErr != nil || cErr != nil {
+	// os/exec's Wait() closes StdinPipe automatically if a fast child exits right after
+	// reading the bootstrap payload; ignore os.ErrClosed when Write succeeded.
+	if wErr != nil || (cErr != nil && !errors.Is(cErr, os.ErrClosed)) {
 		mp.stopBounded(2 * time.Second)
 		finishJob("failed", "Failed to send runtime bootstrap", errors.Join(wErr, cErr).Error())
 		return

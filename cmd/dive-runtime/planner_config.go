@@ -527,16 +527,17 @@ func buildRuntimeVLMGrounderWithPolicy(cfg config.GroundingConfig, localCfg conf
 	return res
 }
 
-// shouldSendPlannerImages enforces strict origin binding and explicit opt-in for Classic Planner
-// screenshot uploads (v0.5.3 / Codex P1-9, P1 #2, P2 #3; Pi P0-1): never upload in ax_only mode,
-// always require Planner.SendImage=true, permit remote cloud vendor_fallback ONLY with the
-// capability-scoped "<provider>:screen" consent token (never legacy unscoped provider IDs), and
-// never inherit SendImage=true when a CLI override points to a different host than Planner.BaseURL.
+// shouldSendPlannerImages enforces strict origin binding and capability-scoped consent for
+// Classic Planner screenshot uploads (v0.7.6):
+//   - Never upload in ax_only mode.
+//   - For primary vendor_fallback and config.provider.custom, automatically allow screenshots
+//     without requiring a separate Planner.SendImage toggle when targeting loopback local inference
+//     OR when the user has granted the capability-scoped "<provider>:screen" consent token
+//     (never legacy unscoped text-only provider IDs).
+//   - For explicit L3 config.planner or CLI overrides, still require Planner.SendImage=true and
+//     same-origin host matching for CLI overrides.
 func shouldSendPlannerImages(persistedCfg config.Config, resolved resolvedClassicPlanner, groundingMode string) bool {
 	if groundingMode == string(config.GroundingModeAXOnly) {
-		return false
-	}
-	if !persistedCfg.Planner.SendImage {
 		return false
 	}
 	if resolved.Source == "vendor_fallback" {
@@ -548,6 +549,19 @@ func shouldSendPlannerImages(persistedCfg config.Config, resolved resolvedClassi
 			return false
 		}
 		return persistedCfg.Privacy.HasConsentedAIProvider(base + ":screen")
+	}
+	if resolved.Source == "config.provider.custom" {
+		if config.IsLoopbackEndpoint(resolved.Endpoint) {
+			return true
+		}
+		base := config.NormalizeAIProviderConsentID(config.ClassifyRemoteAIProviderID(resolved.Endpoint))
+		if base == "" {
+			return false
+		}
+		return persistedCfg.Privacy.HasConsentedAIProvider(base + ":screen")
+	}
+	if !persistedCfg.Planner.SendImage {
+		return false
 	}
 	if resolved.Source == "config.planner" {
 		return true

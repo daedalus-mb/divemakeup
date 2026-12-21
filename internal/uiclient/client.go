@@ -114,6 +114,8 @@ type LauncherState struct {
 	BrokerTicketPath string
 	ApprovalPID      int
 	BrokerReady      bool
+	ApprovalTier     string
+	LastErrorCode    string
 	Detail           string
 	LocalLLM         *LocalLLMStatus
 	ExecTask         *ExecTaskStatus
@@ -145,6 +147,7 @@ type BrokerStatus struct {
 	SupervisorReady bool
 	Draining        bool
 	LedgerHasOwned  bool
+	ApprovalTier    string
 	ActionVisual    *ActionVisualFeedback
 }
 
@@ -240,21 +243,64 @@ func newLauncherClient(ctx context.Context, socketPath, principalID string, secr
 	}, nil
 }
 
-// Status queries dive-launcher's current operating mode ("tutor" or "controlled_exec").
+// Status queries dive-launcher's current operating mode ("tutor", "starting", or "controlled_exec").
 func (lc *LauncherClient) Status(ctx context.Context) (LauncherState, error) {
 	return lc.sendIntent(ctx, ipc.UserIntentRequest{Action: "status"})
+}
+
+// StatusWithBrokerTicket queries dive-launcher status and requests a read-only RoleUI broker
+// ticket when controlled_exec is already active (e.g. after auto-start on launch).
+func (lc *LauncherClient) StatusWithBrokerTicket(ctx context.Context) (LauncherState, error) {
+	return lc.sendIntent(ctx, ipc.UserIntentRequest{
+		Action:           "status",
+		WantBrokerTicket: true,
+	})
 }
 
 // EnableExecution requests dive-launcher to start the controlled-execution plane ONLY when
 // the user explicitly acknowledged the in-UI double-confirmation consent banner.
 func (lc *LauncherClient) EnableExecution(ctx context.Context, consentAck bool) (LauncherState, error) {
+	return lc.EnableExecutionWithTier(ctx, consentAck, "")
+}
+
+// EnableExecutionWithTier requests dive-launcher to start the controlled-execution plane with an
+// optional initial approval tier ("relaxed_safe", "standard", or "strict").
+func (lc *LauncherClient) EnableExecutionWithTier(ctx context.Context, consentAck bool, tier string) (LauncherState, error) {
 	if !consentAck {
 		return LauncherState{}, errors.New("uiclient: explicit user consent acknowledgement required")
 	}
 	return lc.sendIntent(ctx, ipc.UserIntentRequest{
 		Action:              "enable_execution",
 		ConsentAcknowledged: true,
+		ApprovalTier:        strings.TrimSpace(tier),
 	})
+}
+
+// SetApprovalTier requests dive-launcher to update the approval tier via MsgUserIntent.
+func (lc *LauncherClient) SetApprovalTier(ctx context.Context, tier string) (LauncherState, error) {
+	trimmed := strings.TrimSpace(tier)
+	if trimmed == "" {
+		return LauncherState{}, errors.New("uiclient: approval tier must not be empty")
+	}
+	return lc.sendIntent(ctx, ipc.UserIntentRequest{
+		Action:       "set_approval_tier",
+		ApprovalTier: trimmed,
+	})
+}
+
+// OpenOSExecutionSettings requests dive-launcher to open an allowlisted macOS Privacy pane
+// ("accessibility" or "input_monitoring").
+func (lc *LauncherClient) OpenOSExecutionSettings(ctx context.Context, target string) error {
+	switch target {
+	case "accessibility", "input_monitoring":
+	default:
+		return fmt.Errorf("uiclient: unsupported OS execution settings target %q", target)
+	}
+	_, err := lc.sendIntent(ctx, ipc.UserIntentRequest{
+		Action: "open_os_execution_settings",
+		Target: target,
+	})
+	return err
 }
 
 // DisableExecution requests dive-launcher to gracefully shut down controlled execution
@@ -563,6 +609,8 @@ func (lc *LauncherClient) sendIntent(ctx context.Context, req ipc.UserIntentRequ
 		BrokerTicketPath: resp.BrokerTicketPath,
 		ApprovalPID:      resp.ApprovalPID,
 		BrokerReady:      resp.BrokerReady,
+		ApprovalTier:     resp.ApprovalTier,
+		LastErrorCode:    resp.LastErrorCode,
 		Detail:           resp.Detail,
 	}
 	if resp.LocalLLM != nil {
@@ -694,6 +742,7 @@ func (bc *BrokerReadClient) Status(ctx context.Context) (BrokerStatus, error) {
 		SupervisorReady: resp.SupervisorReady,
 		Draining:        resp.Draining,
 		LedgerHasOwned:  resp.LedgerHasOwned,
+		ApprovalTier:    resp.ApprovalTier,
 		ActionVisual:    sanitizeActionVisualFeedback(resp.ActionVisual),
 	}, nil
 }

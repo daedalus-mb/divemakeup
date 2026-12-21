@@ -20,7 +20,11 @@ func CurrentPeerIdentity() (PeerIdentity, error) {
 	return PeerIdentity{PID: os.Getpid(), BinaryPath: exe}, nil
 }
 
+func hardenSocketDir(dir string) error {
+	return os.Chmod(dir, 0o700)
+}
+
 func hardenSocketPermissions(dir, sockPath string) error {
-	_ = os.Chmod(dir, 0o700)
+	_ = hardenSocketDir(dir)
 	return os.Chmod(sockPath, 0o600)
 }

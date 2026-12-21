@@ -99,8 +99,11 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if fi, err := os.Lstat(dir); err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
 		return nil, ErrSymlinkSocketDir
 	}
-	// Tighten parent directory permissions BEFORE net.Listen so socket creation inherits strict ownership (Pi P2-5).
-	_ = os.Chmod(dir, 0o700)
+	// Harden parent directory permissions BEFORE net.Listen so socket creation inherits strict
+	// owner-only access on Unix and Windows (Pi P2-5, Issue #16).
+	if err := hardenSocketDir(dir); err != nil {
+		return nil, fmt.Errorf("ipc: harden socket permissions: %w", err)
+	}
 	if fi, err := os.Lstat(cfg.SocketPath); err == nil {
 		if fi.Mode()&os.ModeSymlink != 0 {
 			return nil, ErrSymlinkSocketDir

@@ -24,7 +24,7 @@
 <p>
   <a href="#auf-der-suche-nach-einer-open-source-skydive-alternative">Skydive-Vergleich</a> ·
   <a href="#produkt-screenshots">Screenshots</a> ·
-  <a href="#neu-in-v075">Neu in v0.7.5</a> ·
+  <a href="#neu-in-v076">Neu in v0.7.6</a> ·
   <a href="https://dive.makeup/de/skills">Skills-Katalog</a> ·
   <a href="#downloads--plattformunterstützung">Downloads</a> ·
   <a href="#schnellstart">Schnellstart</a> ·
@@ -49,7 +49,7 @@
 
 Wenn Sie den Live-Bildschirm-Annotations- und Sprach-Workflow von **OpenAI Skydive** schätzen, aber **Windows 10/11- &amp; Linux-Unterstützung**, **macOS 14+-Kompatibilität**, **vollständige Open-Source-Prüfbarkeit** oder **BYOK (eigene API-Keys) &amp; lokale 0-€-Modelle** benötigen, wurde **Dive Makeup** sauber von Grund auf genau dafür entwickelt:
 
-| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.7.5 (Open-Source-Alternative) |
+| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.7.6 (Open-Source-Alternative) |
 | :--- | :--- | :--- |
 | **Betriebssysteme** | Zum Start nur macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **Lizenz &amp; Laufzeit** | Geschlossener Client in ChatGPT | **100 % Clean-Room Apache-2.0**, reines Go + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RAM, kein Electron/WebView) |
@@ -62,7 +62,7 @@ Wenn Sie den Live-Bildschirm-Annotations- und Sprach-Workflow von **OpenAI Skydi
 
 ## Produkt-Screenshots
 
-Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.5` nativ auf macOS (2× Retina CoreText) und Windows 11 24H2 (Direct3D 11).
+Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.6` nativ auf macOS (2× Retina CoreText) und Windows 11 24H2 (Direct3D 11).
 
 <table>
   <tr>
@@ -157,16 +157,17 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.5` nativ auf mac
 
 ---
 
-## Neu in v0.7.5
+## Neu in v0.7.6
 
-`v0.7.5` liefert **durchgängige gesteuerte LiveBar-Ausführung** (`dive-runtime -stdin-bootstrap` + dauerhafte `MsgActionResult`-Freigabefortsetzung + Anbieter-Chat/VL-Fallback), **Qwen3.8-Omni-Flash-Realtime Tooling &amp; echte Overlay-Commit-Bestätigung**, **sofortigen Download-Abbruch für lokale Modelle** sowie **8-Sprachen-Offline-Sandboxes mit rein transparenter macOS-LiveBar**:
+`v0.7.6` setzt den **KI-Automatikmodus als Standard in Direkt-Builds**, bietet **überall Ein-Klick-Modusumschalter**, aktiviert **automatische Screenshots im Ausführungsmodus**, ergänzt **Ein-Klick-Hinweise für macOS Bedienhilfen &amp; Eingabeüberwachung** und **härtet Ausführung &amp; Richtlinien**:
 
-| Säule | Funktionen in v0.7.5 |
+| Säule | Funktionen in v0.7.6 |
 | :--- | :--- |
-| **Gesteuerte LiveBar-Ausführung E2E** | Startet `dive-runtime` mit `-stdin-bootstrap`, verknüpft dauerhafte `MsgActionResult`-Fortsetzung und ergänzt automatischen Anbieter-Chat/VL-Fallback. |
-| **Qwen3.8-Omni-Flash-Realtime Tooling** | Verschachteltes `tools`-Schema, echte `ApplyResultCh`-Overlay-Bestätigung und Anti-Halluzinations-Prompts. |
-| **Sofortiger Abbruch (`CancelDownload`)** | `LocalLLMManager.CancelDownload` stoppt Downloads sofort per `downloadGen`-Generation-Fencing mit Chunk-Fortschrittsanzeige. |
-| **8-Sprachen-Sandboxes &amp; macOS-UI** | Alle 8 Sprachen ohne 25px-Versatz; rein transparente macOS-LiveBar &amp; QuickInput ohne grauen Vibrancy-Hintergrund; klickbare Modus-Pille im Kontrollzentrum. |
+| **Standard-KI-Automatik (Direkt-Builds)** | Startet direkt in `controlled_exec` + `ApprovalTierRelaxedSafe` bei nicht umgehbaren `SafetyBroker`-Untergrenzen (Passwörter, Zahlungen, Löschen/Senden, Fenster schließen, Terminal-Enter, Mausübernahme, `Esc`-Notstopp); Mac-App-Store-Builds bleiben strikt schreibgeschützt. |
+| **Ein-Klick-Modusumschalter überall** | Kompaktes Modus-Badge in LiveBar &amp; QuickInput, 3-Segment-Schalter in QuickSettings (`KI Auto` / `Freigabe` / `Nur lesen`) und Karte `Execution Mode &amp; Safety` im Kontrollzentrum (persistent ohne stilles Absenken von `strict`/`standard`). |
+| **Automatische Screenshots bei Ausführung** | `vendor_fallback` und `config.provider.custom` senden Screenshots automatisch bei lokalem Loopback oder erteilter `&lt;provider&gt;:screen`-Einwilligung (kein redundanter `Planner.SendImage`-Schalter; `ax_only` wird strikt beachtet). |
+| **Ein-Klick-macOS-Berechtigungen** | Aktionsbanner in LiveBar, QuickInput, QuickSettings und Kontrollzentrum öffnen die macOS-Systemeinstellungen (`Privacy_Accessibility` / `Privacy_ListenEvent`) über Allowlist-IPC (`dive-launcher`) mit sofortigem Neuversuch. |
+| **Sicherheit &amp; Härtung** | Atomare `policyRevision`-Übergabe vor `executor.Execute`, Fail-Closed-Wiederherstellung bei beschädigter Konfiguration, `--mcp-stdio` respektiert gespeichertes `approval_tier`, `reconcileBrokerTier` bei Hot-Switch-Fehlern und gemeinsames `ClassifyRemoteAIProviderID` als Single Source of Truth. |
 
 <details>
 <summary><strong>Rückblick v0.7.4 (Logo-abgestimmter KI-Aktionszeiger &amp; 270°-Führungsring)</strong></summary>
@@ -311,9 +312,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.5 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.5 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.5 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.6 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.6 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.6 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -362,7 +363,8 @@ Details zur echten Desktop-Verifikation finden Sie in **[`qa/README.md`](qa/READ
 | **`v0.7.1` – `v0.7.2`** | Veröffentlicht | **Windows 11 echt transparente Floating Island &amp; `44×44` MiniOrb**, **symmetrisches 2+2 Modell-Setup**, **10-Plattform OS-Keychain** + persistente Loopback-Ports, **13 Desktop-Skills (8 UI-Sprachen)**, Broker-synchronisierte `460×280` Freigabe (`MsgApprovalWindowBounds`), Pre-Probe `WDA_EXCLUDEFROMCAPTURE`, AB-BA-Deadlock-Beseitigung, 8-Sprachen-UAC/Polkit-Minimum, Regex-freies `RedactUserHomePath` &amp; Standard-`Apache-2.0` `LICENSE` |
 | **`v0.7.3`** | Veröffentlicht | **Native Linux-M1-Aufnahme (Issue #14, Wayland Portal/PipeWire + X11 `purego`, `CGO_ENABLED=0`; M1.5 Preview/geplant)**, Mikrofon-Autostart im Leerlauf, `ProxyFromEnvironment`, Hangul-Filler-Härtung, Reasoning-`max_tokens`, UTF-8-BOM-Toleranz, Gemini Live `mediaResolution`, GitHub-403/429-Fallback &amp; `cloudflare/circl v1.6.3` |
 | **`v0.7.4`** | Veröffentlicht | **Logo-abgestimmter KI-Aktionszeiger &amp; 270°-Führungsring** (M1-Geisterzeiger + M1.5-Echtzeitfeedback), Null-Klartext-`Eingabe`-Badge, 4-stufige Bewegungsintensität &amp; 8-Sprachen-Badges |
-| **`v0.7.5`** | **Veröffentlicht (Aktuell)** | **Gesteuerte LiveBar-Ausführung E2E** (`dive-runtime -stdin-bootstrap` + dauerhafte `MsgActionResult`-Fortsetzung + Chat/VL-Fallback), **Qwen3.8-Omni-Flash-Realtime** verschachtelte `tools` + echte `ApplyResultCh`-Bestätigung + Anti-Halluzination, `LocalLLMManager.CancelDownload`, 8-Sprachen-Offline-Sandboxes (ohne 25px-Versatz), rein transparente macOS-LiveBar/QuickInput &amp; klickbare Modus-Pille im Kontrollzentrum |
+| **`v0.7.5`** | Veröffentlicht | **Gesteuerte LiveBar-Ausführung E2E** (`dive-runtime -stdin-bootstrap` + dauerhafte `MsgActionResult`-Fortsetzung + Chat/VL-Fallback), **Qwen3.8-Omni-Flash-Realtime** verschachtelte `tools` + echte `ApplyResultCh`-Bestätigung + Anti-Halluzination, `LocalLLMManager.CancelDownload`, 8-Sprachen-Offline-Sandboxes (ohne 25px-Versatz), rein transparente macOS-LiveBar/QuickInput &amp; klickbare Modus-Pille im Kontrollzentrum |
+| **`v0.7.6`** | **Veröffentlicht (Aktuell)** | **KI-Automatik als Standard in Direkt-Builds** (`controlled_exec` + `ApprovalTierRelaxedSafe`; `SafetyBroker`-Untergrenzen; MAS strikt Nur-Lesen), **Ein-Klick-Modusumschalter** (LiveBar/QuickInput-Badge, QuickSettings-3-Segment-Schalter, Kontrollzentrum-Karte), **automatische Ausführungs-Screenshots** (Loopback oder `&lt;provider&gt;:screen`; `ax_only` beachtet), **Ein-Klick-macOS-Berechtigungen** (Allowlist-IPC + sofortiger Retry) &amp; **atomare `policyRevision` / Fail-Closed-Config / `--mcp-stdio`-Tier / `reconcileBrokerTier` / `ClassifyRemoteAIProviderID`** |
 | **`v0.8` – `v0.9`** | Geplant | Aufgabenbezogener verschlüsselter Kontextspeicher, **`Dive Runtime`** Headless-Go-SDK für KI-Harnesses &amp; **`Dive Benchmark`** reproduzierbare öffentliche Evaluation |
 | **`v1.0`** | Geplant | Plattformübergreifende Zertifizierung, externes Sicherheitsaudit &amp; vollständige Store-/Paketmanager-Verteilung |
 
@@ -376,7 +378,7 @@ Dive Makeup ist eine **100 % Clean-Room**-Implementierung unter **Apache-2.0** o
 - [Datenschutzerklärung (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [Support-Center (`dive.makeup/support`)](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass Design-Spezifikation](docs/DESIGN.md)
-- [Produkt-Roadmap (`v0.7.5` – `v1.0`)](docs/ROADMAP.md)
+- [Produkt-Roadmap (`v0.7.6` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: Architektur-Baseline](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 Read-Only-Grenzen](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 Kontrollierte Ausführung &amp; SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

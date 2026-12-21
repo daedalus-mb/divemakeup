@@ -24,7 +24,7 @@
 <p>
   <a href="#looking-for-an-open-source-skydive-alternative">Skydive Alternative</a> ·
   <a href="#product-screenshots">Screenshots</a> ·
-  <a href="#whats-new-in-v075">What's New in v0.7.5</a> ·
+  <a href="#whats-new-in-v076">What's New in v0.7.6</a> ·
   <a href="https://dive.makeup/skills">Skills Catalog</a> ·
   <a href="#downloads--platform-support">Downloads</a> ·
   <a href="#quick-start">Quick Start</a> ·
@@ -49,7 +49,7 @@
 
 If you like the live screen-annotation and voice-guided desktop workflow pioneered by **OpenAI Skydive**, but need **Windows 10/11 &amp; Linux support**, **macOS 14+ compatibility**, **open-source auditability**, or **bring-your-own models (BYOK) &amp; local `$0` tutoring**, **Dive Makeup** is built cleanly from scratch for that exact role:
 
-| Dimension | OpenAI Skydive (Proprietary) | Dive Makeup v0.7.5 (Open-Source Alternative) |
+| Dimension | OpenAI Skydive (Proprietary) | Dive Makeup v0.7.6 (Open-Source Alternative) |
 | :--- | :--- | :--- |
 | **OS Support** | macOS 26+ only at launch | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **License &amp; Runtime** | Closed-source companion inside ChatGPT | **100% Clean-Room Apache-2.0** pure Go + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RSS, zero Electron / WebView) |
@@ -62,7 +62,7 @@ If you like the live screen-annotation and voice-guided desktop workflow pioneer
 
 ## Product Screenshots
 
-Every screenshot below is captured directly from Dive Makeup `v0.7.5` running natively on macOS (2× Retina CoreText SF Pro) and Windows 11 24H2 (Direct3D 11).
+Every screenshot below is captured directly from Dive Makeup `v0.7.6` running natively on macOS (2× Retina CoreText SF Pro) and Windows 11 24H2 (Direct3D 11).
 
 <table>
   <tr>
@@ -157,16 +157,17 @@ Every screenshot below is captured directly from Dive Makeup `v0.7.5` running na
 
 ---
 
-## What's New in v0.7.5
+## What's New in v0.7.6
 
-`v0.7.5` delivers **end-to-end LiveBar controlled execution** (`dive-runtime -stdin-bootstrap` + durable `MsgActionResult` approval continuation + Vendor Chat/VL fallback), **Qwen3.8-Omni-Flash-Realtime tooling &amp; overlay-commit accuracy**, **instant local-model download cancellation**, and **8-locale offline sandboxes with pure-transparent macOS LiveBar UI**:
+`v0.7.6` makes **AI Auto-Operate Mode the default on direct builds**, adds **one-click mode switchers across every surface**, enables **automatic screenshot support in execution mode**, introduces **one-click macOS Accessibility &amp; Input Monitoring prompts**, and **hardens execution &amp; policy consistency**:
 
-| Pillar | Capabilities Delivered in v0.7.5 |
+| Pillar | Capabilities Delivered in v0.7.6 |
 | :--- | :--- |
-| **LiveBar Controlled Execution E2E** | Launches `dive-runtime` via `-stdin-bootstrap`, routes durable approval continuations over `MsgActionResult`, and adds automatic Vendor Chat/VL fallback for reliable multi-step controlled execution from the LiveBar. |
-| **Qwen3.8-Omni-Flash-Realtime Tooling** | Aligns nested `tools` schema, adds real `ApplyResultCh` overlay-commit acknowledgements, and hardens anti-hallucination prompts so guidance reflects committed visual cues only. |
-| **Instant Download Abort (`CancelDownload`)** | `LocalLLMManager.CancelDownload` cancels active downloads immediately via `downloadGen` generation fencing with smooth chunked progress reporting. |
-| **8-Locale Sandboxes &amp; Pure-Transparent macOS UI** | All 8 locales ship offline sandboxes with zero 25px offset, pure-transparent macOS LiveBar &amp; QuickInput (zero grey vibrancy backdrop), and a clickable Control Center mode pill. |
+| **Default AI Auto-Operate (Direct Builds)** | Direct builds launch straight into `controlled_exec` + `ApprovalTierRelaxedSafe` while keeping `SafetyBroker` non-bypassable hard floors (passwords, payments, delete/send, window-close, terminal Enter, live mouse takeover, `Esc` emergency stop); MAS App Store builds stay strictly Read-Only. |
+| **One-Click Mode Switchers Everywhere** | Compact LiveBar &amp; QuickInput mode badge, QuickSettings 3-segment switcher (`AI Auto` / `Approval` / `Read-Only`), and Control Center `Execution Mode &amp; Safety` card (persisted across restarts without silently relaxing `strict`/`standard` tiers). |
+| **Automatic Execution Screenshots** | `vendor_fallback` and `config.provider.custom` automatically send screenshots when targeting loopback local inference or when capability-scoped `&lt;provider&gt;:screen` consent is granted (no redundant `Planner.SendImage` toggle; `ax_only` remains strictly respected). |
+| **One-Click macOS Permission Prompts** | Actionable banners across LiveBar, QuickInput, QuickSettings, and Control Center jump straight to macOS System Settings (`Privacy_Accessibility` / `Privacy_ListenEvent`) via allowlisted `dive-launcher` IPC with instant retry. |
+| **Security &amp; Hardening** | Atomic `policyRevision` handoff before `executor.Execute`, fail-closed config corruption recovery, `--mcp-stdio` honors saved `approval_tier`, `reconcileBrokerTier` on hot-switch errors, and shared `ClassifyRemoteAIProviderID` single source of truth. |
 
 <details>
 <summary><strong>v0.7.4 Highlights (Logo-Echoing AI Action Cursor &amp; 270° Guidance Ring)</strong></summary>
@@ -351,9 +352,9 @@ go build -o bin/ ./cmd/...
 ./scripts/check_third_party_licenses.sh
 
 # Build reproducible installers locally
-VERSION=0.7.5 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.5 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.5 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.6 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.6 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.6 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -409,7 +410,8 @@ For real-OS desktop verification (`pywinauto` UIA + click-through + broker force
 | **`v0.7.1` – `v0.7.2`** | Shipped | **Windows 11 true transparent Floating Island &amp; `44×44` MiniOrb compositing**, **Symmetric 2+2 Model Setup**, **10-platform OS Keychain Vault** + persistent loopback ports, **13 Desktop Skills in 8 UI languages**, broker-synced `460×280` approval (`MsgApprovalWindowBounds`), pre-probe `WDA_EXCLUDEFROMCAPTURE`, AB-BA deadlock elimination, 8-locale UAC/Polkit floor, zero-regex `RedactUserHomePath` &amp; standard `Apache-2.0` `LICENSE` |
 | **`v0.7.3`** | Shipped | **Native Linux M1 read-only capture (Issue #14, Wayland Portal/PipeWire + X11 via `purego`, `CGO_ENABLED=0`; M1.5 Preview/Planned)**, **full-platform idle Mic auto-start**, `ProxyFromEnvironment` (OpenAI/Custom/Doubao), Hangul filler approval/workflow hardening, reasoning-model `max_tokens` headroom, UTF-8 BOM config tolerance, Gemini Live `mediaResolution`, GitHub update-check 403/429 fallback &amp; `cloudflare/circl v1.6.3` |
 | **`v0.7.4`** | Shipped | **Logo-Echoing AI Action Cursor &amp; 270° Guidance Ring** (M1 Tutor/Skills ghost cursor + M1.5 real-time execution feedback), zero-plaintext `Typing` badge &amp; safe hotkey chips, 4-level motion intensity (`Follow system`/`Full`/`Subtle`/`Off`), bounded TTL clear &amp; 8-locale UI badges |
-| **`v0.7.5`** | **Shipped (Current)** | **LiveBar Controlled Execution E2E** (`dive-runtime -stdin-bootstrap` + durable `MsgActionResult` approval continuation + Vendor Chat/VL fallback), **Qwen3.8-Omni-Flash-Realtime** nested `tools` schema + real `ApplyResultCh` overlay-commit ack + anti-hallucination prompts, `LocalLLMManager.CancelDownload` (`downloadGen` &amp; chunked progress), 8-locale offline sandboxes (zero 25px offset), pure-transparent macOS LiveBar &amp; QuickInput, and clickable Control Center mode pill |
+| **`v0.7.5`** | Shipped | **LiveBar Controlled Execution E2E** (`dive-runtime -stdin-bootstrap` + durable `MsgActionResult` approval continuation + Vendor Chat/VL fallback), **Qwen3.8-Omni-Flash-Realtime** nested `tools` schema + real `ApplyResultCh` overlay-commit ack + anti-hallucination prompts, `LocalLLMManager.CancelDownload` (`downloadGen` &amp; chunked progress), 8-locale offline sandboxes (zero 25px offset), pure-transparent macOS LiveBar &amp; QuickInput, and clickable Control Center mode pill |
+| **`v0.7.6`** | **Shipped (Current)** | **Direct Builds Default to AI Auto-Operate** (`controlled_exec` + `ApprovalTierRelaxedSafe`; non-bypassable `SafetyBroker` hard floors; MAS strictly Read-Only), **One-Click Mode Switchers** (LiveBar/QuickInput badge, QuickSettings 3-segment switcher, Control Center card), **Automatic Execution Screenshots** (loopback or `&lt;provider&gt;:screen` consent; `ax_only` respected), **One-Click macOS Accessibility / Input Monitoring Prompts** (allowlisted IPC + instant retry), and **atomic `policyRevision` / fail-closed config / `--mcp-stdio` tier / `reconcileBrokerTier` / `ClassifyRemoteAIProviderID` hardening** |
 | **`v0.8` – `v0.9`** | Planned | Task-scoped encrypted context memory, **`Dive Runtime`** headless Go SDK for AI harnesses &amp; **`Dive Benchmark`** reproducible public evaluation suite |
 | **`v1.0`** | Planned | Cross-platform stability certification, third-party security audit &amp; full store / package-manager distribution |
 
@@ -423,7 +425,7 @@ Dive Makeup is a **100% Clean-Room** Apache-2.0 implementation with zero AGPL, G
 - [Privacy Policy (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [Support Center (`dive.makeup/support`)](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass Design Specification](docs/DESIGN.md)
-- [Product Roadmap (`v0.7.5` – `v1.0`)](docs/ROADMAP.md)
+- [Product Roadmap (`v0.7.6` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: Architecture Baseline](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 Read-Only Boundaries](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 Controlled Execution &amp; SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

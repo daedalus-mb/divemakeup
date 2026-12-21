@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -115,17 +116,17 @@ func CurrentPeerIdentity() (PeerIdentity, error) {
 	}, nil
 }
 
-// hardenSocketPermissions applies a restrictive owner-only DACL (Protected DACL granting GENERIC_ALL
-// solely to the current user's SID) on both the socket directory and AF_UNIX socket file (ZCode J1).
-func hardenSocketPermissions(dir, sockPath string) error {
+// buildOwnerOnlyDACL builds a Protected DACL granting GENERIC_ALL solely to the current user's SID
+// with container/object inheritance so child AF_UNIX sockets inherit owner-only access atomically.
+func buildOwnerOnlyDACL() (*windows.ACL, error) {
 	var tok windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY, &tok); err != nil {
-		return fmt.Errorf("ipc: open process token for ACL: %w", err)
+		return nil, fmt.Errorf("ipc: open process token for ACL: %w", err)
 	}
 	defer func() { _ = tok.Close() }()
 	tu, err := tok.GetTokenUser()
 	if err != nil || tu == nil || tu.User.Sid == nil {
-		return fmt.Errorf("ipc: query token user SID: %w", err)
+		return nil, fmt.Errorf("ipc: query token user SID: %w", err)
 	}
 	ea := []windows.EXPLICIT_ACCESS{{
 		AccessPermissions: windows.GENERIC_ALL,
@@ -139,20 +140,94 @@ func hardenSocketPermissions(dir, sockPath string) error {
 	}}
 	acl, err := windows.ACLFromEntries(ea, nil)
 	if err != nil {
-		return fmt.Errorf("ipc: build owner-only DACL: %w", err)
+		return nil, fmt.Errorf("ipc: build owner-only DACL: %w", err)
 	}
-	for _, p := range []string{dir, sockPath} {
-		if err := windows.SetNamedSecurityInfo(
-			p,
+	return acl, nil
+}
+
+// hardenSocketDir applies a restrictive owner-only Protected DACL with inheritance to the private
+// socket directory BEFORE net.Listen creates the AF_UNIX socket reparse point (Issue #16).
+func hardenSocketDir(dir string) error {
+	acl, err := buildOwnerOnlyDACL()
+	if err != nil {
+		return err
+	}
+	return applyOwnerOnlyDACLToDir(dir, acl)
+}
+
+func applyOwnerOnlyDACLToDir(dir string, acl *windows.ACL) error {
+	if err := windows.SetNamedSecurityInfo(
+		dir,
+		windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil,
+		nil,
+		acl,
+		nil,
+	); err != nil {
+		return fmt.Errorf("ipc: apply owner-only DACL to %s: %w", dir, err)
+	}
+	return nil
+}
+
+// isRetriableAFUnixDACLError reports Win32 errors emitted when Windows denies direct handle-based
+// DACL mutation on an IO_REPARSE_TAG_AF_UNIX socket inside restricted/virtualized %TEMP% (Issue #16).
+func isRetriableAFUnixDACLError(err error) bool {
+	return errors.Is(err, windows.ERROR_CANT_ACCESS_FILE) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)
+}
+
+func applyOwnerOnlyDACLToSocket(dir, sockPath string, acl *windows.ACL) error {
+	p16, err := windows.UTF16PtrFromString(sockPath)
+	if err != nil {
+		return fmt.Errorf("ipc: encode socket path %s: %w", sockPath, err)
+	}
+	h, err := windows.CreateFile(
+		p16,
+		windows.WRITE_DAC,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS,
+		0,
+	)
+	if err == nil {
+		defer func() { _ = windows.CloseHandle(h) }()
+		err = windows.SetSecurityInfo(
+			h,
 			windows.SE_FILE_OBJECT,
 			windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
 			nil,
 			nil,
 			acl,
 			nil,
-		); err != nil {
-			return fmt.Errorf("ipc: apply owner-only DACL to %s: %w", p, err)
+		)
+	}
+	if err == nil {
+		return nil
+	}
+	if isRetriableAFUnixDACLError(err) &&
+		strings.EqualFold(filepath.Clean(filepath.Dir(sockPath)), filepath.Clean(dir)) {
+		// Parent directory already holds a verified owner-only PROTECTED_DACL with inheritance
+		// (applied BEFORE net.Listen). Permit restricted/virtualized %TEMP% environments (e.g.
+		// Claude Desktop on Windows 11 26xxx) only when sockPath is verified to be an actual socket.
+		if fi, statErr := os.Lstat(sockPath); statErr == nil &&
+			fi.Mode()&os.ModeSymlink == 0 &&
+			fi.Mode()&os.ModeSocket != 0 {
+			return nil
 		}
 	}
-	return nil
+	return fmt.Errorf("ipc: apply owner-only DACL to %s: %w", sockPath, err)
+}
+
+// hardenSocketPermissions applies a restrictive owner-only DACL (Protected DACL granting GENERIC_ALL
+// solely to the current user's SID) on both the socket directory and AF_UNIX socket file (ZCode J1, Issue #16).
+func hardenSocketPermissions(dir, sockPath string) error {
+	acl, err := buildOwnerOnlyDACL()
+	if err != nil {
+		return err
+	}
+	if err := applyOwnerOnlyDACLToDir(dir, acl); err != nil {
+		return err
+	}
+	return applyOwnerOnlyDACLToSocket(dir, sockPath, acl)
 }

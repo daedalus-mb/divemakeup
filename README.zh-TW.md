@@ -24,7 +24,7 @@
 <p>
   <a href="#為什麼選擇-dive-makeup-作為-skydive-開源替代">Skydive 替代對比</a> ·
   <a href="#產品真實截圖">產品截圖</a> ·
-  <a href="#v075-核心升級">v0.7.5 升級亮點</a> ·
+  <a href="#v076-核心升級">v0.7.6 升級亮點</a> ·
   <a href="https://dive.makeup/zh-tw/skills">技能目錄</a> ·
   <a href="#下載與平台支援">下載安裝</a> ·
   <a href="#快速上手">快速上手</a> ·
@@ -49,7 +49,7 @@
 
 如果您喜歡 **OpenAI Skydive** 的即時螢幕畫圈指引與語音桌面協作體驗，但希望在 **Windows 10/11**、**macOS 14+** 與 **Linux** 上開箱即用，或需要 **完全開源可稽核**、**自帶 API Key（BYOK）自由選模型** 與 **$0 內嵌本地模型教學**，**Dive Makeup** 正是為此潔淨室從零打造的 **Skydive 開源替代方案**：
 
-| 對比維度 | OpenAI Skydive（閉源商業版） | Dive Makeup v0.7.5（開源跨平台替代方案） |
+| 對比維度 | OpenAI Skydive（閉源商業版） | Dive Makeup v0.7.6（開源跨平台替代方案） |
 | :--- | :--- | :--- |
 | **系統支援** | 首發僅限 macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **開源與架構** | ChatGPT 內嵌閉源用戶端 | **100% 潔淨室 Apache-2.0** 純 Go + MyGo `v1.0.0-beta.14` 原生 GPU（約 30 MB 記憶體，零 Electron / WebView） |
@@ -62,7 +62,7 @@
 
 ## 產品真實截圖
 
-以下截圖全部擷取自 Dive Makeup `v0.7.5` 在真實 macOS（2× Retina CoreText 原生字體）與 Windows 11 24H2（Direct3D 11）上的實際運作畫面：
+以下截圖全部擷取自 Dive Makeup `v0.7.6` 在真實 macOS（2× Retina CoreText 原生字體）與 Windows 11 24H2（Direct3D 11）上的實際運作畫面：
 
 <table>
   <tr>
@@ -157,16 +157,17 @@
 
 ---
 
-## v0.7.5 核心升級
+## v0.7.6 核心升級
 
-`v0.7.5` 端到端打通 **LiveBar 受控執行鏈路**（`dive-runtime -stdin-bootstrap` + 持久化 `MsgActionResult` 審批續跑 + 廠商 Chat/VL 自動回退），升級 **Qwen3.8-Omni-Flash-Realtime 嵌套 `tools` 與真實疊加層提交確認**，支援 **本地模型秒級取消下載**，並落地 **8 語系離線沙盒與 macOS 純透明 LiveBar**：
+`v0.7.6` 將 **Direct 建置預設切換為 AI 自動操作模式**，於全介面提供 **一鍵模式切換器**，在執行模式下 **自動支援截圖上下文**，加入 **macOS 輔助使用與輸入監控一鍵直達授權**，並全面強化 **執行策略原子性與安全邊界**：
 
-| 支柱 | v0.7.5 亮點 |
+| 支柱 | v0.7.6 亮點 |
 | :--- | :--- |
-| **LiveBar 受控執行端到端** | 以 `-stdin-bootstrap` 啟動 `dive-runtime`，串接 `MsgActionResult` 持久化審批續跑與廠商 Chat/VL 自動回退。 |
-| **Qwen3.8-Omni-Flash-Realtime 工具與防幻覺** | 對齊嵌套 `tools` schema，整合真實 `ApplyResultCh` 疊加層提交確認與反幻覺提示詞。 |
-| **秒級取消下載（`CancelDownload`）** | `LocalLLMManager.CancelDownload` 以 `downloadGen` 代際防護即時中止下載，並提供分塊進度回報。 |
-| **8 語系沙盒與 macOS 純透明 UI** | 8 語系離線沙盒消除 25px 偏移；macOS LiveBar 與 QuickInput 純透明（零灰色毛玻璃底板）；控制中心模式藥丸支援點擊切換。 |
+| **Direct 建置預設 AI 自動操作** | 啟動即進入 `controlled_exec` + `ApprovalTierRelaxedSafe`，同時保留 `SafetyBroker` 不可繞過硬底線（密碼、付款、刪除/發送、關閉視窗、終端機 Enter、滑鼠接管、`Esc` 急停）；Mac App Store 建置維持嚴格唯讀。 |
+| **全介面一鍵模式切換器** | LiveBar 與 QuickInput 精簡模式徽章、QuickSettings（操作安全）三段切換器（`AI 自動` / `逐項審批` / `唯讀`）及控制中心 `執行模式與安全` 卡片（跨重啟持久化，不會靜默放寬既有的 `strict`/`standard` 檔位）。 |
+| **執行模式自動截圖支援** | `vendor_fallback` 與 `config.provider.custom` 在連線本機迴圈推理或已授予 `<provider>:screen` 分級同意時自動發送截圖（移除冗餘 `Planner.SendImage` 開關，嚴格遵守 `ax_only`）。 |
+| **macOS 權限一鍵直達與重試** | LiveBar、QuickInput、QuickSettings 與控制中心提供可操作橫幅，經由白名單 `dive-launcher` IPC 一鍵開啟系統設定（`Privacy_Accessibility` / `Privacy_ListenEvent`）並支援即時重試。 |
+| **安全與可靠性強化** | `executor.Execute` 前原子傳遞 `policyRevision`、設定檔損壞 fail-closed 復原、`--mcp-stdio` 尊重已儲存 `approval_tier`、熱切換失敗執行 `reconcileBrokerTier` 回滾，以及共用單一事實來源 `ClassifyRemoteAIProviderID`。 |
 
 <details>
 <summary><strong>v0.7.4 回顧（Logo 呼應 AI 操作游標與 270° 引導環）</strong></summary>
@@ -326,9 +327,9 @@ go build -o bin/ ./cmd/...
 ./scripts/check_third_party_licenses.sh
 
 # 本地建置可重現桌面安裝包
-VERSION=0.7.5 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.5 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.5 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.6 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.6 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.6 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -379,7 +380,8 @@ make visual-offline
 | **`v0.7.1` – `v0.7.2`** | 已發佈 | **Windows 11 真透明懸浮靈動島與 `44×44` MiniOrb 合成**、**對稱 2+2 模型設定**、**10 平台 OS 金鑰庫** + 持久化自訂回環連接埠、**13 套官方桌面技能（8 語系介面）**、Broker 同步 `460×280` 安全角審批（`MsgApprovalWindowBounds`）、探針前 `WDA_EXCLUDEFROMCAPTURE`、AB-BA 死鎖消除、8 語系 UAC/Polkit 隱私底線、無正則 `RedactUserHomePath` 與標準 `Apache-2.0` `LICENSE` |
 | **`v0.7.3`** | 已發佈 | **Linux M1 原生唯讀擷取（Issue #14，Wayland Portal/PipeWire + X11 `purego`，`CGO_ENABLED=0`；M1.5 為 Preview/規劃中）**、**全平台閒置麥克風自動啟動**、`ProxyFromEnvironment`（OpenAI/Custom/Doubao）、韓文填充字元防護、推理模型 `max_tokens` 餘量、UTF-8 BOM 容錯、Gemini Live `mediaResolution`、GitHub 403/429 回退與 `cloudflare/circl v1.6.3` |
 | **`v0.7.4`** | 已發佈 | **Logo 呼應 AI 操作游標與 270° 引導環**（M1 教學/技能幽靈游標 + M1.5 即時執行回饋）、零明文 `輸入中` 徽章與安全快速鍵晶片、4 檔動效強度與 8 語系徽章 |
-| **`v0.7.5`** | **已發佈（目前版本）** | **LiveBar 受控執行端到端**（`dive-runtime -stdin-bootstrap` + 持久化 `MsgActionResult` 審批續跑 + 廠商 Chat/VL 回退）、**Qwen3.8-Omni-Flash-Realtime** 嵌套 `tools` schema + 真實 `ApplyResultCh` 疊加確認 + 反幻覺提示、`LocalLLMManager.CancelDownload` 秒級取消（`downloadGen` 與分塊進度）、8 語系離線沙盒（零 25px 偏移）、macOS 純透明 LiveBar/QuickInput 與控制中心可點擊模式藥丸 |
+| **`v0.7.5`** | 已發佈 | **LiveBar 受控執行端到端**（`dive-runtime -stdin-bootstrap` + 持久化 `MsgActionResult` 審批續跑 + 廠商 Chat/VL 回退）、**Qwen3.8-Omni-Flash-Realtime** 嵌套 `tools` schema + 真實 `ApplyResultCh` 疊加確認 + 反幻覺提示、`LocalLLMManager.CancelDownload` 秒級取消（`downloadGen` 與分塊進度）、8 語系離線沙盒（零 25px 偏移）、macOS 純透明 LiveBar/QuickInput 與控制中心可點擊模式藥丸 |
+| **`v0.7.6`** | **已發佈（目前版本）** | **Direct 建置預設 AI 自動操作**（`controlled_exec` + `ApprovalTierRelaxedSafe`；保留不可繞過 `SafetyBroker` 硬底線；MAS 嚴格唯讀）、**全介面一鍵模式切換器**（LiveBar/QuickInput 徽章、QuickSettings 三段切換、控制中心卡片）、**執行模式自動截圖**（本機迴圈或 `<provider>:screen` 同意；尊重 `ax_only`）、**macOS 輔助使用/輸入監控一鍵開啟授權**（白名單 IPC + 即時重試），以及 **`policyRevision` 原子交接 / 設定檔損壞 fail-closed / `--mcp-stdio` 檔位 / `reconcileBrokerTier` / `ClassifyRemoteAIProviderID` 安全強化** |
 | **`v0.8` – `v0.9`** | 規劃中 | 任務級加密上下文記憶、**`Dive Runtime`** 無頭 Go SDK 與 **`Dive Benchmark`** 可重現公開評測基準 |
 | **`v1.0`** | 規劃中 | 全平台穩定性認證、第三方安全稽核與全通路商店/套件管理器分發 |
 
@@ -393,7 +395,7 @@ Dive Makeup 為 **100% 潔淨室（Clean-Room）** Apache-2.0 開源實作，不
 - [隱私政策（`dive.makeup/privacy`）](https://dive.makeup/privacy)
 - [支援中心（`dive.makeup/support`）](https://dive.makeup/support)
 - [Glacier 陶瓷與液態玻璃介面設計規範](docs/DESIGN.md)
-- [產品演進路線圖 Roadmap（`v0.7.5` – `v1.0`）](docs/ROADMAP.md)
+- [產品演進路線圖 Roadmap（`v0.7.6` – `v1.0`）](docs/ROADMAP.md)
 - [ADR-0001：架構基線](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002：M1 唯讀隔離邊界](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003：M1.5 受控執行與 SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

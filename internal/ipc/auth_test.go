@@ -403,3 +403,56 @@ func TestAuthenticatorActionResultRoleDenyMatrix(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthenticatorSetApprovalTierRoleLauncherOnlyMatrix(t *testing.T) {
+	auth := NewAuthenticator(30 * time.Second)
+	now := time.Now().UTC()
+
+	cases := []struct {
+		id      string
+		role    domain.PrincipalRole
+		allowed bool
+	}{
+		{id: "lnch-tier", role: domain.RoleLauncher, allowed: true},
+		{id: "ui-tier", role: domain.RoleUI, allowed: false},
+		{id: "rt-tier", role: domain.RoleRuntime, allowed: false},
+		{id: "mcp-tier", role: domain.RoleMCP, allowed: false},
+		{id: "app-tier", role: domain.RoleApproval, allowed: false},
+		{id: "sup-tier", role: domain.RoleSupervisor, allowed: false},
+	}
+
+	payload := []byte(`{"tier":"standard"}`)
+	for i, tc := range cases {
+		peer := PeerIdentity{BinaryPath: "/bin/" + tc.id, PID: 4000 + i}
+		secret, err := auth.RegisterPrincipal(tc.id, tc.role, peer)
+		if err != nil {
+			t.Fatalf("register %s (%s): %v", tc.id, tc.role, err)
+		}
+		env, err := Sign(tc.id, secret, MsgSetApprovalTier, payload, now)
+		if err != nil {
+			t.Fatalf("sign %s: %v", tc.id, err)
+		}
+		vp, err := auth.VerifyWithPeer(env, peer)
+		if tc.allowed {
+			if err != nil || vp.Role != domain.RoleLauncher {
+				t.Fatalf("expected RoleLauncher allowed for MsgSetApprovalTier, got vp=%+v err=%v", vp, err)
+			}
+		} else {
+			if !errors.Is(err, ErrForbiddenRole) {
+				t.Fatalf("role %s MUST be denied MsgSetApprovalTier with ErrForbiddenRole, got %v", tc.role, err)
+			}
+			auth.mu.Lock()
+			nonces := len(auth.principals[tc.id].nonces)
+			auth.mu.Unlock()
+			if nonces != 0 {
+				t.Fatalf("role %s denial polluted replay cache with %d nonces", tc.role, nonces)
+			}
+		}
+	}
+
+	for _, unknown := range []domain.PrincipalRole{"", "broker", "admin", "unknown"} {
+		if roleAllowsMessage(unknown, MsgSetApprovalTier) {
+			t.Fatalf("unknown role %q MUST NOT be allowed MsgSetApprovalTier", unknown)
+		}
+	}
+}

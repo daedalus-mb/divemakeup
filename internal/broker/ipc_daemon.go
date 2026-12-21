@@ -711,6 +711,24 @@ func (d *Daemon) handleIPC(ctx context.Context, vp ipc.VerifiedPrincipal, msgTyp
 		}
 		return d.handleProvisionPeer(req)
 
+	case ipc.MsgSetApprovalTier:
+		if vp.Role != domain.RoleLauncher {
+			return nil, ipc.ErrForbiddenRole
+		}
+		if d.broker.IsDraining() {
+			return nil, ErrBrokerDraining
+		}
+		var req ipc.SetApprovalTierRequest
+		if err := decodeStrictPayload(payload, &req); err != nil {
+			return nil, fmt.Errorf("broker: decode set approval tier request: %w", err)
+		}
+		if err := d.broker.SetApprovalTier(ApprovalTier(strings.TrimSpace(req.Tier))); err != nil {
+			return nil, err
+		}
+		return ipc.SetApprovalTierResponse{
+			Tier: string(d.broker.ApprovalTier()),
+		}, nil
+
 	case ipc.MsgBrokerShutdown:
 		if vp.Role != domain.RoleLauncher {
 			return nil, ipc.ErrForbiddenRole
@@ -827,6 +845,7 @@ func (d *Daemon) handleIPC(ctx context.Context, vp ipc.VerifiedPrincipal, msgTyp
 			Draining:        d.broker.IsDraining(),
 			WriteOwnerID:    owner,
 			LedgerHasOwned:  d.broker.ledger.HasOwned(),
+			ApprovalTier:    string(d.broker.ApprovalTier()),
 			ActionVisual:    actionVisual,
 		}, nil
 

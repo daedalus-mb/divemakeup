@@ -9,7 +9,7 @@ on:
       version:
         description: "Release version (strict semver X.Y.Z or X.Y.Z-rc.1)"
         required: true
-        default: "0.7.5"
+        default: "0.7.6"
       require_macos_signing:
         description: "Fail closed if Apple Developer ID signing or notarization is unavailable"
         required: false
@@ -403,12 +403,13 @@ jobs:
           cat >> ../release-notes.md <<'EOF'
           Open-source, clean-room, 100% Go + MyGo Native GPU real-time AI Computer Use Companion & Agent Harness (Apache-2.0).
 
-          ## Highlights in v0.7.5
+          ## Highlights in v0.7.6
 
-          - **LiveBar Controlled Execution End-to-End**: Launches `dive-runtime` with `-stdin-bootstrap`, routes durable approval continuations via `MsgActionResult`, and adds automatic Vendor Chat/VL fallback so multi-step controlled execution runs reliably from the LiveBar.
-          - **Qwen3.8-Omni-Flash-Realtime Tooling & Honest Visual Ack**: Nested `tools` schema alignment, real `ApplyResultCh` overlay-commit acknowledgements, and anti-hallucination prompts prevent unapplied cue claims.
-          - **Instant Local Model Download Abort**: `LocalLLMManager.CancelDownload` aborts downloads immediately using `downloadGen` generation fencing with chunked progress reporting.
-          - **8-Locale Offline Sandboxes, Pure-Transparent macOS LiveBar & Control Center UX**: All 8 locales ship clean offline sandboxes with zero 25px offset, pure-transparent macOS LiveBar & QuickInput (zero grey vibrancy backdrop), and a clickable Control Center mode pill.
+          - **Direct Builds Default to AI Auto-Operate Mode**: Launches straight into `controlled_exec` + `ApprovalTierRelaxedSafe` while keeping `SafetyBroker` non-bypassable hard floors (passwords, payments, delete/send, window-close, terminal Enter, live mouse takeover, `Esc` emergency stop); MAS App Store builds stay strictly Read-Only.
+          - **Prominent One-Click Mode Switchers Everywhere**: Compact LiveBar & QuickInput mode badge, QuickSettings 3-segment switcher (`AI Auto` / `Approval` / `Read-Only`), and Control Center `Execution Mode & Safety` card (persisted across restarts without silently relaxing `strict`/`standard` tiers).
+          - **Automatic Screenshot Support in Execution Mode**: `vendor_fallback` and `config.provider.custom` automatically send screenshots when targeting loopback local inference or when capability-scoped `<provider>:screen` consent is granted (no redundant `Planner.SendImage` toggle; `ax_only` remains strictly respected).
+          - **One-Click macOS Accessibility & Input Monitoring Prompts**: Actionable banners across LiveBar, QuickInput, QuickSettings, and Control Center jump straight to macOS System Settings (`Privacy_Accessibility` / `Privacy_ListenEvent`) via allowlisted `dive-launcher` IPC with instant retry.
+          - **Security & Hardening**: Atomic `policyRevision` handoff before `executor.Execute`, fail-closed config corruption recovery, `--mcp-stdio` honors saved `approval_tier`, `reconcileBrokerTier` on hot-switch errors, shared `ClassifyRemoteAIProviderID` single source of truth, and Windows `AF_UNIX` reparse-point-safe owner-only DACL hardening (Fixes #16).
 
           ## Downloads
 

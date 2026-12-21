@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"runtime"
 	"slices"
 	"strings"
 	"unicode"
@@ -9,18 +10,22 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/web-casa/divemakeup/internal/buildflags"
 )
 
 const (
-	islandSheetCompactWidth  = 368
-	islandSheetExpandedWidth = 368
-	islandSheetBarHeight     = 44
-	islandSheetPadV          = 12
-	islandSheetReplyMinH     = 128
-	islandSheetReplyMaxH     = 340
-	islandSheetOuterGap      = 6
-	islandSheetReplyChromeH  = islandSheetBarHeight + islandSheetPadV + islandSheetOuterGap
-	islandSheetReplyMaxDrawH = islandSheetReplyMaxH - islandSheetReplyChromeH
+	islandSheetCompactWidth   = 368
+	islandSheetExecBadgeWidth = 404
+	islandSheetExpandedWidth  = 368
+	islandSheetBarHeight      = 44
+	islandSheetPadV           = 12
+	islandSheetPermStripH     = 136
+	islandSheetReplyMinH      = 128
+	islandSheetReplyMaxH      = 340
+	islandSheetOuterGap       = 6
+	islandSheetReplyChromeH   = islandSheetBarHeight + islandSheetPadV + islandSheetOuterGap
+	islandSheetReplyMaxDrawH  = islandSheetReplyMaxH - islandSheetReplyChromeH
 )
 
 // IslandSheetMode selects the active drawer panel beneath the pixel-flush IslandSheet prompt bar.
@@ -45,27 +50,35 @@ var iconIslandArrowUp = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/20
 
 // QuickInputState holds reactive state for the Spotlight-style floating QuickInput / IslandSheet bar.
 type QuickInputState struct {
-	Lang            *ui.Signal[Language]
-	Theme           *ui.Signal[ThemeMode]
-	Draft           *ui.Signal[string]
-	ErrorText       *ui.Signal[string]
-	Mode            *ui.Signal[IslandSheetMode]
-	Busy            *ui.Signal[bool]
-	Listening       *ui.Signal[bool]
-	MicRMS          *ui.Signal[float32]
-	StatusHint      *ui.Signal[string]
-	ReplyParagraphs *ui.Signal[[]string]
-	QuickSettings   *QuickSettingsState
-	EscCtrl         *TwoStageEscController
-	OnSubmit        func(text string)
-	OnStop          func()
-	OnToggleMic     func()
-	OnLocalCommand  func(LocalCommandAction) bool
-	OnDesiredSize   func(w, h int)
-	OnClose         func()
-	OnHideBar       func() // Optional: triggered only on EscActionHideBar so host keeps LiveBar hidden too.
-	OnContext       func(ctx *ui.Context)
-	lastNonSettings IslandSheetMode
+	Lang                   *ui.Signal[Language]
+	Theme                  *ui.Signal[ThemeMode]
+	Draft                  *ui.Signal[string]
+	ErrorText              *ui.Signal[string]
+	Mode                   *ui.Signal[IslandSheetMode]
+	Busy                   *ui.Signal[bool]
+	Listening              *ui.Signal[bool]
+	MicRMS                 *ui.Signal[float32]
+	StatusHint             *ui.Signal[string]
+	ReplyParagraphs        *ui.Signal[[]string]
+	ExecMode               *ui.Signal[bool]
+	ApprovalTier           *ui.Signal[string]
+	LauncherConnected      *ui.Signal[bool]
+	ExecPermNeeded         *ui.Signal[string]
+	QuickSettings          *QuickSettingsState
+	EscCtrl                *TwoStageEscController
+	OnSubmit               func(text string)
+	OnStop                 func()
+	OnToggleMic            func()
+	OnQuickToggleExec      func()
+	OnOpenExecPermSettings func(target string)
+	OnRetryEnableExec      func()
+	OnDismissExecPerm      func()
+	OnLocalCommand         func(LocalCommandAction) bool
+	OnDesiredSize          func(w, h int)
+	OnClose                func()
+	OnHideBar              func() // Optional: triggered only on EscActionHideBar so host keeps LiveBar hidden too.
+	OnContext              func(ctx *ui.Context)
+	lastNonSettings        IslandSheetMode
 }
 
 // NewQuickInputState initializes QuickInputState with its own language signal.
@@ -79,19 +92,23 @@ func NewQuickInputStateWithLang(langSig *ui.Signal[Language]) *QuickInputState {
 		langSig = ui.NewSignal(LangZH)
 	}
 	return &QuickInputState{
-		Lang:            langSig,
-		Theme:           ui.NewSignal(ThemeLight),
-		Draft:           ui.NewSignal(""),
-		ErrorText:       ui.NewSignal(""),
-		Mode:            ui.NewSignal(IslandModePrompt),
-		Busy:            ui.NewSignal(false),
-		Listening:       ui.NewSignal(false),
-		MicRMS:          ui.NewSignal(float32(0)),
-		StatusHint:      ui.NewSignal(""),
-		ReplyParagraphs: ui.NewSignalFunc[[]string](nil, slices.Equal),
-		QuickSettings:   NewQuickSettingsStateWithLang(langSig),
-		EscCtrl:         NewTwoStageEscController(nil),
-		lastNonSettings: IslandModePrompt,
+		Lang:              langSig,
+		Theme:             ui.NewSignal(ThemeLight),
+		Draft:             ui.NewSignal(""),
+		ErrorText:         ui.NewSignal(""),
+		Mode:              ui.NewSignal(IslandModePrompt),
+		Busy:              ui.NewSignal(false),
+		Listening:         ui.NewSignal(false),
+		MicRMS:            ui.NewSignal(float32(0)),
+		StatusHint:        ui.NewSignal(""),
+		ReplyParagraphs:   ui.NewSignalFunc[[]string](nil, slices.Equal),
+		ExecMode:          ui.NewSignal(false),
+		ApprovalTier:      ui.NewSignal("relaxed_safe"),
+		LauncherConnected: ui.NewSignal(false),
+		ExecPermNeeded:    ui.NewSignal(""),
+		QuickSettings:     NewQuickSettingsStateWithLang(langSig),
+		EscCtrl:           NewTwoStageEscController(nil),
+		lastNonSettings:   IslandModePrompt,
 	}
 }
 
@@ -215,6 +232,26 @@ func (st *QuickInputState) DesiredSizePeek() (int, int) {
 	return st.desiredSize(false)
 }
 
+func (st *QuickInputState) showExecModeBadge(reactive bool) bool {
+	if buildflags.DisableControlledExecution || st == nil || st.LauncherConnected == nil {
+		return false
+	}
+	if reactive {
+		return st.LauncherConnected.Get()
+	}
+	return st.LauncherConnected.Peek()
+}
+
+func (st *QuickInputState) hasExecPermNeeded(reactive bool) bool {
+	if buildflags.DisableControlledExecution || st == nil || st.ExecPermNeeded == nil {
+		return false
+	}
+	if reactive {
+		return strings.TrimSpace(st.ExecPermNeeded.Get()) != ""
+	}
+	return strings.TrimSpace(st.ExecPermNeeded.Peek()) != ""
+}
+
 func (st *QuickInputState) desiredSize(reactive bool) (int, int) {
 	if st == nil {
 		return islandSheetCompactWidth, islandSheetBarHeight + islandSheetPadV
@@ -252,29 +289,56 @@ func (st *QuickInputState) desiredSize(reactive bool) (int, int) {
 			hasErr = strings.TrimSpace(st.ErrorText.Peek()) != ""
 		}
 	}
+	showBadge := st.showExecModeBadge(reactive)
+	hasPermNeeded := st.hasExecPermNeeded(reactive)
+	showTopPermStrip := hasPermNeeded && mode != IslandModeSettings
 
 	w := islandSheetCompactWidth
+	if showBadge {
+		w = islandSheetExecBadgeWidth
+	}
 	h := islandSheetBarHeight + islandSheetPadV
 
 	switch mode {
 	case IslandModeSettings:
-		w = islandSheetExpandedWidth
-		qsPage := QSRoot
-		if st.QuickSettings != nil && st.QuickSettings.Page != nil {
-			if reactive {
-				qsPage = st.QuickSettings.Page.Get()
-			} else {
-				qsPage = st.QuickSettings.Page.Peek()
-			}
-		}
-		h += islandSheetOuterGap + QuickSettingsDesiredHeight(qsPage)
-	case IslandModeReply:
-		w = islandSheetExpandedWidth
-		h += islandSheetOuterGap + estimateIslandReplyDrawerHeight(paras)
-	default:
-		if hasReply {
+		if w < islandSheetExpandedWidth {
 			w = islandSheetExpandedWidth
 		}
+		qsPage := QSRoot
+		showExecPermRows := runtime.GOOS == "darwin"
+		qsHasPermNeeded := false
+		if st.QuickSettings != nil {
+			showExecPermRows = st.QuickSettings.ShowExecPermRows
+			if st.QuickSettings.Page != nil {
+				if reactive {
+					qsPage = st.QuickSettings.Page.Get()
+				} else {
+					qsPage = st.QuickSettings.Page.Peek()
+				}
+			}
+			if !buildflags.DisableControlledExecution && st.QuickSettings.ExecPermNeeded != nil {
+				var raw string
+				if reactive {
+					raw = st.QuickSettings.ExecPermNeeded.Get()
+				} else {
+					raw = st.QuickSettings.ExecPermNeeded.Peek()
+				}
+				qsHasPermNeeded = strings.TrimSpace(raw) != ""
+			}
+		}
+		h += islandSheetOuterGap + QuickSettingsDesiredHeightFor(qsPage, buildflags.DisableControlledExecution, showExecPermRows, qsHasPermNeeded)
+	case IslandModeReply:
+		if w < islandSheetExpandedWidth {
+			w = islandSheetExpandedWidth
+		}
+		h += islandSheetOuterGap + estimateIslandReplyDrawerHeight(paras)
+	default:
+		if hasReply && w < islandSheetExpandedWidth {
+			w = islandSheetExpandedWidth
+		}
+	}
+	if showTopPermStrip {
+		h += islandSheetPermStripH
 	}
 	if hasHint {
 		h += 32
@@ -582,6 +646,9 @@ func RenderQuickInput(state *QuickInputState) {
 		// Top bar: persistent across mode changes so Draft and CJK IME state stay untouched.
 		ui.Row().Style(quickInputGlassBar, s.Radius(barRadius)).Material(glacierIslandMaterial(true)).Children(func() {
 			ui.Icon(iconSparkles).Style(s.Width(16), s.Height(16), s.TextColor(tokAccent), s.NoShrink(true))
+			ui.Show(func() bool { return state.showExecModeBadge(true) }, func() {
+				renderExecModePillBadge(state.Lang, state.ExecMode, state.ApprovalTier, state.OnQuickToggleExec)
+			})
 			ui.Show(func() bool { return state.Listening != nil && state.Listening.Get() }, func() {
 				RenderVoiceWaveWithRMS(
 					func() bool { return state.Listening != nil && state.Listening.Get() },
@@ -695,6 +762,50 @@ func RenderQuickInput(state *QuickInputState) {
 				return copyFor(state.Lang.Get()).Cancel
 			}).OnClick(closeWin).Children(func() {
 				ui.Icon(iconX).Style(s.Width(13), s.Height(13), s.TextColor(tokInkSecondary))
+			})
+		})
+
+		// Compact actionable macOS execution permission strip below prompt bar (hidden on MAS builds
+		// and suppressed while IslandModeSettings is open because QSSafety renders it inside the drawer).
+		ui.Dynamic(func() {
+			if !state.hasExecPermNeeded(true) {
+				return
+			}
+			if state.Mode != nil && state.Mode.Get() == IslandModeSettings {
+				return
+			}
+			target := normalizeExecPermTarget(state.ExecPermNeeded.Get())
+			lang := state.Lang.Get()
+			ui.Column().Style(
+				quickInputDrawerShell,
+				s.Radius(rad.Card),
+				s.Padding(s.Pad(8, 10)),
+				s.Gap(6),
+			).Material(glacierGlassMaterial(false)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Icon(iconShield).Style(s.Width(13), s.Height(13), s.TextColor(tokStatusWarnFg), s.NoShrink(true))
+					ui.Text(execPermNeededDesc(lang, target)).Style(
+						s.FontSize(CaptionFontSize),
+						s.TextColor(tokInkPrimary),
+						s.Grow(1),
+						s.MinWidth(0),
+						s.MaxLines(2),
+					)
+					ui.Box().Style(s.Width(22), s.Height(22), s.Radius(11), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Hover(s.Background(tokSurfaceHover))).Label(v076For(lang).PermNeededBannerTitle + " · " + copyFor(lang).Cancel).OnClick(func() {
+						if state.OnDismissExecPerm != nil {
+							state.OnDismissExecPerm()
+							return
+						}
+						if state.ExecPermNeeded != nil {
+							state.ExecPermNeeded.Set("")
+						}
+					}).Children(func() {
+						ui.Icon(iconX).Style(s.Width(12), s.Height(12), s.TextColor(tokInkMuted))
+					})
+				})
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+					renderExecPermButtons(lang, target, rad, true, state.OnOpenExecPermSettings, state.OnRetryEnableExec)
+				})
 			})
 		})
 

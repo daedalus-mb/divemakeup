@@ -545,6 +545,8 @@ type DesktopApp struct {
 	sandboxMu        sync.RWMutex
 	sandboxInset     domain.Point
 	displayMetas     map[string]overlayDisplayMeta
+	lastDisplaysMu   sync.RWMutex
+	lastDisplays     []DisplayChoice
 
 	ipcMu             sync.Mutex
 	launcherClient    *uiclient.LauncherClient
@@ -653,6 +655,10 @@ type DesktopApp struct {
 	// v0.7.5 controlled-execution task poller (launcher -> sanitized uiclient -> LiveBar/QuickInput).
 	// execTaskLifeMu serializes start/stop/close transitions so wg.Add(1) never races wg.Wait().
 	execModeActive                     atomic.Bool
+	execTierAtomic                     atomic.Value // string: normalized active/configured approval tier
+	execPermAtomic                     atomic.Value // string: "", "accessibility", "input_monitoring", or "both"
+	execPolicySeq                      atomic.Uint64
+	execPolicyMu                       sync.Mutex
 	execTaskLifeMu                     sync.Mutex
 	execTaskClosed                     bool
 	execTaskMu                         sync.Mutex
@@ -3485,19 +3491,567 @@ func (a *DesktopApp) syncExecFlagsToSettings(launcherConnected, execMode *bool) 
 	})
 }
 
+func normalizeKnownApprovalTier(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(config.ApprovalPolicyRelaxedSafe):
+		return string(config.ApprovalPolicyRelaxedSafe)
+	case string(config.ApprovalPolicyStandard):
+		return string(config.ApprovalPolicyStandard)
+	case string(config.ApprovalPolicyStrict):
+		return string(config.ApprovalPolicyStrict)
+	default:
+		return ""
+	}
+}
+
+func normalizeExactExecPermTarget(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "accessibility":
+		return "accessibility"
+	case "input_monitoring":
+		return "input_monitoring"
+	case "both":
+		return "both"
+	default:
+		return ""
+	}
+}
+
+func (a *DesktopApp) currentExecTier() string {
+	if a == nil {
+		return ""
+	}
+	if v, ok := a.execTierAtomic.Load().(string); ok {
+		return normalizeKnownApprovalTier(v)
+	}
+	return ""
+}
+
+func (a *DesktopApp) currentExecPermNeeded() string {
+	if a == nil {
+		return ""
+	}
+	if v, ok := a.execPermAtomic.Load().(string); ok {
+		return normalizeExactExecPermTarget(v)
+	}
+	return ""
+}
+
+func (a *DesktopApp) syncLauncherConnected(connected bool) {
+	if a == nil {
+		return
+	}
+	if a.Dispatcher != nil {
+		if a.LiveBar != nil {
+			a.Dispatcher.Post(WindowRoleLiveBar, func() {
+				if a.LiveBar != nil && a.LiveBar.LauncherConnected != nil {
+					a.LiveBar.LauncherConnected.Set(connected)
+				}
+			})
+		}
+		if a.QuickInput != nil {
+			a.Dispatcher.Post(WindowRoleQuickInput, func() {
+				if a.QuickInput == nil {
+					return
+				}
+				if a.QuickInput.LauncherConnected != nil {
+					a.QuickInput.LauncherConnected.Set(connected)
+				}
+				if qs := a.QuickInput.QuickSettings; qs != nil && qs.LauncherConnected != nil {
+					qs.LauncherConnected.Set(connected)
+				}
+			})
+		}
+	}
+	a.syncExecFlagsToSettings(&connected, nil)
+}
+
+func (a *DesktopApp) setExecStatus(enabled bool, tier string, permNeeded string, hint string) {
+	if a == nil {
+		return
+	}
+	normTier := normalizeKnownApprovalTier(tier)
+	normPerm := normalizeExactExecPermTarget(permNeeded)
+	a.execModeActive.Store(enabled)
+	if normTier != "" {
+		a.execTierAtomic.Store(normTier)
+	}
+	a.execPermAtomic.Store(normPerm)
+	if a.Dispatcher != nil {
+		if a.LiveBar != nil {
+			a.Dispatcher.Post(WindowRoleLiveBar, func() {
+				if a.LiveBar == nil {
+					return
+				}
+				a.LiveBar.SetExecMode(enabled, hint)
+				if normTier != "" && a.LiveBar.ApprovalTier != nil {
+					a.LiveBar.ApprovalTier.Set(normTier)
+				}
+				if a.LiveBar.ExecPermNeeded != nil {
+					a.LiveBar.ExecPermNeeded.Set(normPerm)
+				}
+			})
+		}
+		if a.QuickInput != nil {
+			a.Dispatcher.Post(WindowRoleQuickInput, func() {
+				if a.QuickInput == nil {
+					return
+				}
+				if a.QuickInput.ExecMode != nil {
+					a.QuickInput.ExecMode.Set(enabled)
+				}
+				if normTier != "" && a.QuickInput.ApprovalTier != nil {
+					a.QuickInput.ApprovalTier.Set(normTier)
+				}
+				if a.QuickInput.ExecPermNeeded != nil {
+					a.QuickInput.ExecPermNeeded.Set(normPerm)
+				}
+				if qs := a.QuickInput.QuickSettings; qs != nil {
+					if qs.ExecMode != nil {
+						qs.ExecMode.Set(enabled)
+					}
+					if normTier != "" && qs.ApprovalTier != nil {
+						qs.ApprovalTier.Set(normTier)
+					}
+					if qs.ExecPermNeeded != nil {
+						qs.ExecPermNeeded.Set(normPerm)
+					}
+				}
+			})
+		}
+		if a.Settings != nil {
+			a.Dispatcher.Post(WindowRoleSettings, func() {
+				if a.Settings == nil {
+					return
+				}
+				if a.Settings.ExecMode != nil {
+					a.Settings.ExecMode.Set(enabled)
+				}
+				if normTier != "" && a.Settings.ExecApprovalTier != nil {
+					a.Settings.ExecApprovalTier.Set(config.ApprovalPolicyTier(normTier))
+				}
+				if a.Settings.ExecPermNeeded != nil {
+					a.Settings.ExecPermNeeded.Set(normPerm)
+				}
+			})
+		}
+	}
+}
+
+func (a *DesktopApp) clearExecPermNeeded() {
+	if a == nil {
+		return
+	}
+	a.execPermAtomic.Store("")
+	if a.Dispatcher == nil {
+		return
+	}
+	if a.LiveBar != nil {
+		a.Dispatcher.Post(WindowRoleLiveBar, func() {
+			if a.LiveBar != nil && a.LiveBar.ExecPermNeeded != nil {
+				a.LiveBar.ExecPermNeeded.Set("")
+			}
+		})
+	}
+	if a.QuickInput != nil {
+		a.Dispatcher.Post(WindowRoleQuickInput, func() {
+			if a.QuickInput == nil {
+				return
+			}
+			if a.QuickInput.ExecPermNeeded != nil {
+				a.QuickInput.ExecPermNeeded.Set("")
+			}
+			if qs := a.QuickInput.QuickSettings; qs != nil && qs.ExecPermNeeded != nil {
+				qs.ExecPermNeeded.Set("")
+			}
+		})
+	}
+	if a.Settings != nil {
+		a.Dispatcher.Post(WindowRoleSettings, func() {
+			if a.Settings != nil && a.Settings.ExecPermNeeded != nil {
+				a.Settings.ExecPermNeeded.Set("")
+			}
+		})
+	}
+}
+
+func resolveRestoreExecPolicy(execCfg config.ExecutionConfig) (config.ExecutionStartupMode, config.ApprovalPolicyTier) {
+	savedMode := execCfg.EffectiveStartupMode()
+	savedTier := execCfg.EffectiveApprovalTier()
+	if savedTier == config.ApprovalPolicyStrict || savedTier == config.ApprovalPolicyStandard {
+		return config.ExecutionModeApproval, savedTier
+	}
+	if savedMode == config.ExecutionModeApproval {
+		return config.ExecutionModeApproval, config.ApprovalPolicyStandard
+	}
+	return config.ExecutionModeAuto, config.ApprovalPolicyRelaxedSafe
+}
+
+func (a *DesktopApp) rollbackExecution(client *uiclient.LauncherClient, reason string) error {
+	if client == nil {
+		return errors.New("launcher client unavailable")
+	}
+	rbCtx, rbCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	_, dErr := client.DisableExecution(rbCtx)
+	rbCancel()
+	if dErr != nil {
+		if a != nil && a.Logger != nil {
+			a.Logger.Warn("rollback controlled execution failed", "reason", reason, "err", dErr)
+		}
+		return dErr
+	}
+	if a != nil && a.Core != nil {
+		a.Core.SetExtraExcludePIDs(nil)
+	}
+	return nil
+}
+
 func (a *DesktopApp) setExecMode(enabled bool, hint string) {
 	if a == nil {
 		return
 	}
-	a.execModeActive.Store(enabled)
-	if a.Dispatcher != nil && a.LiveBar != nil {
+	a.setExecStatus(enabled, a.currentExecTier(), "", hint)
+}
+
+func (a *DesktopApp) disableExecutionNow(tier string, isCurrent func() bool) error {
+	a.cancelControlledExecTaskIfActive()
+	a.stopExecutionVisualPoller()
+	if a.OverlayManager != nil {
+		a.OverlayManager.ClearExecutionVisual()
+	}
+	a.ipcMu.Lock()
+	lc := a.launcherClient
+	bc := a.brokerClient
+	a.brokerClient = nil
+	a.ipcMu.Unlock()
+
+	a.stopExecTaskPoller()
+	if bc != nil {
+		_ = bc.Close()
+	}
+	var disableErr error
+	if lc != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, disableErr = lc.DisableExecution(ctx)
+		cancel()
+		if disableErr != nil && a.Logger != nil {
+			a.Logger.Warn("disable controlled execution reported error", "err", disableErr)
+		}
+	}
+	// Codex P1-25: Clear ApprovalPID exclusion ONLY AFTER DisableExecution has confirmed exit!
+	if disableErr == nil {
+		if a.Core != nil {
+			a.Core.SetExtraExcludePIDs(nil)
+		}
+		a.execModeActive.Store(false)
+		if isCurrent == nil || isCurrent() {
+			a.setExecStatus(false, tier, "", "")
+		}
+		return nil
+	}
+	if (isCurrent == nil || isCurrent()) && a.Dispatcher != nil && a.LiveBar != nil {
 		a.Dispatcher.Post(WindowRoleLiveBar, func() {
-			if a.LiveBar != nil {
-				a.LiveBar.SetExecMode(enabled, hint)
+			if a.LiveBar != nil && a.LiveBar.ExecStatusHint != nil {
+				a.LiveBar.ExecStatusHint.Set(copyFor(a.LiveBar.Lang.Get()).ExecErrCleanup)
 			}
 		})
 	}
-	a.syncExecFlagsToSettings(nil, &enabled)
+	return disableErr
+}
+
+func (a *DesktopApp) applyExecutionPolicy(mode config.ExecutionStartupMode, tier config.ApprovalPolicyTier) {
+	if a == nil || buildflags.DisableControlledExecution {
+		return
+	}
+	normMode := config.ExecutionStartupMode(strings.ToLower(strings.TrimSpace(string(mode))))
+	switch normMode {
+	case config.ExecutionModeAuto, config.ExecutionModeApproval, config.ExecutionModeReadOnly:
+	default:
+		if a.Logger != nil {
+			a.Logger.Warn("rejected invalid execution startup mode", "mode", string(mode))
+		}
+		return
+	}
+	rawTier := strings.ToLower(strings.TrimSpace(string(tier)))
+	var normTier config.ApprovalPolicyTier
+	if rawTier == "" {
+		switch normMode {
+		case config.ExecutionModeAuto:
+			normTier = config.ApprovalPolicyRelaxedSafe
+		case config.ExecutionModeApproval:
+			normTier = config.ApprovalPolicyStandard
+		case config.ExecutionModeReadOnly:
+			if a.Core != nil {
+				normTier = a.Core.Config().Execution.EffectiveApprovalTier()
+			} else {
+				normTier = config.ApprovalPolicyRelaxedSafe
+			}
+		}
+	} else {
+		known := normalizeKnownApprovalTier(rawTier)
+		if known == "" {
+			if a.Logger != nil {
+				a.Logger.Warn("rejected invalid approval policy tier", "tier", string(tier))
+			}
+			return
+		}
+		normTier = config.ApprovalPolicyTier(known)
+	}
+
+	seq := a.execPolicySeq.Add(1)
+	isCurrent := func() bool { return a.execPolicySeq.Load() == seq }
+
+	go func(targetMode config.ExecutionStartupMode, targetTier config.ApprovalPolicyTier) {
+		a.execPolicyMu.Lock()
+		defer a.execPolicyMu.Unlock()
+		if !isCurrent() {
+			return
+		}
+		var saveErr error
+		if a.Core != nil {
+			if _, err := a.Core.SaveConfigPatch(func(c *config.Config) {
+				c.Execution.StartupMode = targetMode
+				c.Execution.ApprovalTier = targetTier
+			}); err != nil {
+				saveErr = err
+				if a.Logger != nil {
+					a.Logger.Warn("persist execution policy failed", "err", err)
+				}
+			}
+		}
+		syncPersistedExecPolicyUI := func(msg string, isErr bool) {
+			if a.Dispatcher == nil || a.Settings == nil || a.Core == nil {
+				return
+			}
+			persisted := a.Core.Config().Execution
+			pm := persisted.EffectiveStartupMode()
+			pt := persisted.EffectiveApprovalTier()
+			a.Dispatcher.Post(WindowRoleSettings, func() {
+				if !isCurrent() || a.Settings == nil {
+					return
+				}
+				if a.Settings.ExecStartupMode != nil {
+					a.Settings.ExecStartupMode.Set(pm)
+				}
+				if a.Settings.ExecApprovalTier != nil {
+					a.Settings.ExecApprovalTier.Set(pt)
+				}
+				if msg != "" {
+					a.Settings.setFeedback(msg, isErr)
+				}
+			})
+		}
+		setLiveBarHintOnly := func(msg string) {
+			if !isCurrent() || a.Dispatcher == nil || a.LiveBar == nil {
+				return
+			}
+			a.Dispatcher.Post(WindowRoleLiveBar, func() {
+				if a.LiveBar != nil && a.LiveBar.ExecStatusHint != nil {
+					a.LiveBar.ExecStatusHint.Set(msg)
+				}
+			})
+		}
+		if saveErr != nil {
+			msg := localizedSettingsError(a.lastLanguageOrDefault(), saveErr)
+			syncPersistedExecPolicyUI(msg, true)
+			if targetMode == config.ExecutionModeReadOnly {
+				dErr := a.disableExecutionNow(string(targetTier), isCurrent)
+				if dErr == nil {
+					setLiveBarHintOnly(msg)
+				}
+			} else {
+				setLiveBarHintOnly(msg)
+			}
+			a.triggerQuickSettingsSync()
+			a.triggerTrayRefresh()
+			return
+		}
+		if a.Dispatcher != nil && a.Settings != nil {
+			a.Dispatcher.Post(WindowRoleSettings, func() {
+				if !isCurrent() || a.Settings == nil {
+					return
+				}
+				if a.Settings.ExecStartupMode != nil {
+					a.Settings.ExecStartupMode.Set(targetMode)
+				}
+				if a.Settings.ExecApprovalTier != nil {
+					a.Settings.ExecApprovalTier.Set(targetTier)
+				}
+			})
+		}
+		if targetMode == config.ExecutionModeReadOnly {
+			_ = a.disableExecutionNow(string(targetTier), isCurrent)
+			a.triggerQuickSettingsSync()
+			a.triggerTrayRefresh()
+			return
+		}
+		a.ipcMu.Lock()
+		lc := a.launcherClient
+		a.ipcMu.Unlock()
+		if lc == nil {
+			if isCurrent() {
+				a.setExecStatus(false, string(targetTier), "", copyFor(a.lastLanguageOrDefault()).ExecErrGeneric)
+			}
+			a.triggerQuickSettingsSync()
+			a.triggerTrayRefresh()
+			return
+		}
+		if a.isExecModeActive() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			st, err := lc.SetApprovalTier(ctx, string(targetTier))
+			cancel()
+			if err != nil {
+				if a.Logger != nil {
+					a.Logger.Warn("set approval tier failed", "tier", string(targetTier), "err", err)
+				}
+				if isCurrent() {
+					prevTier := a.currentExecTier()
+					a.setExecStatus(true, prevTier, "", formatExecEnableError(a.lastLanguageOrDefault(), err))
+				}
+				a.triggerQuickSettingsSync()
+				a.triggerTrayRefresh()
+				return
+			}
+			appliedTier := normalizeKnownApprovalTier(st.ApprovalTier)
+			if appliedTier == "" {
+				appliedTier = string(targetTier)
+			}
+			a.execTierAtomic.Store(appliedTier)
+			if isCurrent() {
+				a.setExecStatus(true, appliedTier, "", "")
+			}
+			a.triggerQuickSettingsSync()
+			a.triggerTrayRefresh()
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		st, err := lc.EnableExecutionWithTier(ctx, true, string(targetTier))
+		if err != nil {
+			cancel()
+			if a.Logger != nil {
+				a.Logger.Warn("enable controlled execution with tier failed", "tier", string(targetTier), "err", err)
+			}
+			permTarget := classifyExecPermTarget(err.Error())
+			if isCurrent() {
+				a.setExecStatus(false, string(targetTier), permTarget, formatExecEnableError(a.lastLanguageOrDefault(), err))
+			}
+			a.triggerQuickSettingsSync()
+			a.triggerTrayRefresh()
+			return
+		}
+		if st.ApprovalPID > 0 && a.Core != nil {
+			a.Core.SetExtraExcludePIDs([]int{st.ApprovalPID})
+		}
+		if strings.TrimSpace(st.BrokerTicketPath) == "" {
+			cancel()
+			rbErr := a.rollbackExecution(lc, "apply policy missing broker ticket")
+			if isCurrent() {
+				hint := copyFor(a.lastLanguageOrDefault()).ExecErrTicketMissing
+				if rbErr != nil {
+					hint = copyFor(a.lastLanguageOrDefault()).ExecErrCleanup
+				}
+				a.setExecStatus(false, string(targetTier), "", hint)
+			}
+			a.triggerQuickSettingsSync()
+			a.triggerTrayRefresh()
+			return
+		}
+		bc, bErr := uiclient.DialBrokerTicket(ctx, st.BrokerTicketPath)
+		cancel()
+		if bErr != nil {
+			if a.Logger != nil {
+				a.Logger.Warn("connect RoleUI broker read client failed; rolling back execution", "err", bErr)
+			}
+			rbErr := a.rollbackExecution(lc, "apply policy broker dial failed")
+			if isCurrent() {
+				hint := copyFor(a.lastLanguageOrDefault()).ExecErrAuth
+				if rbErr != nil {
+					hint = copyFor(a.lastLanguageOrDefault()).ExecErrCleanup
+				}
+				a.setExecStatus(false, string(targetTier), "", hint)
+			}
+			a.triggerQuickSettingsSync()
+			a.triggerTrayRefresh()
+			return
+		}
+		if !isCurrent() {
+			_ = bc.Close()
+			return
+		}
+		a.attachBrokerReadClient(bc)
+		appliedTier := normalizeKnownApprovalTier(st.ApprovalTier)
+		if appliedTier == "" {
+			appliedTier = string(targetTier)
+		}
+		a.execModeActive.Store(true)
+		a.execTierAtomic.Store(appliedTier)
+		if isCurrent() {
+			a.setExecStatus(true, appliedTier, "", "")
+		}
+		a.triggerQuickSettingsSync()
+		a.triggerTrayRefresh()
+	}(normMode, normTier)
+}
+
+func (a *DesktopApp) resolveDefaultPinnedDisplayID(ctx context.Context) string {
+	if a == nil || a.Core == nil {
+		return ""
+	}
+	if !a.Core.queryPermissions().ScreenGranted() {
+		return ""
+	}
+	type displayLister interface {
+		Displays(context.Context) ([]domain.DisplayInfo, error)
+	}
+	if lister, ok := a.Core.observer.(displayLister); ok && lister != nil {
+		dispCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		displays, err := lister.Displays(dispCtx)
+		cancel()
+		if err == nil {
+			first := ""
+			for _, d := range displays {
+				id := strings.TrimSpace(d.ID)
+				if id == "" {
+					continue
+				}
+				if d.IsPrimary {
+					return id
+				}
+				if first == "" {
+					first = id
+				}
+			}
+			if first != "" {
+				return first
+			}
+		}
+	}
+	a.sandboxMu.RLock()
+	physID := strings.TrimSpace(a.primaryDisplayID)
+	a.sandboxMu.RUnlock()
+	if physID != "" {
+		return physID
+	}
+	a.lastDisplaysMu.RLock()
+	cached := slices.Clone(a.lastDisplays)
+	a.lastDisplaysMu.RUnlock()
+	first := ""
+	for _, d := range cached {
+		id := strings.TrimSpace(d.ID)
+		if id == "" {
+			continue
+		}
+		if d.Primary {
+			return id
+		}
+		if first == "" {
+			first = id
+		}
+	}
+	if first != "" {
+		return first
+	}
+	return ""
 }
 
 func isTerminalExecTaskState(raw string) bool {
@@ -3759,18 +4313,6 @@ func (a *DesktopApp) submitControlledExecTask(ctx context.Context, text string) 
 			displayIDs = append(displayIDs, id)
 		}
 	}
-	var shareMode string
-	switch cfg.Share.DefaultShareMode {
-	case domain.ShareFollowActive:
-		shareMode = domain.ShareFollowActive.String()
-	case domain.SharePinnedDisplay, domain.ShareExplicitDisplays:
-		if len(displayIDs) == 0 {
-			return "", errExecShareDisabled
-		}
-		shareMode = cfg.Share.DefaultShareMode.String()
-	default:
-		return "", errExecShareDisabled
-	}
 	callCtx := ctx
 	var callCancel context.CancelFunc
 	if callCtx == nil {
@@ -3779,6 +4321,27 @@ func (a *DesktopApp) submitControlledExecTask(ctx context.Context, text string) 
 	if _, hasDeadline := callCtx.Deadline(); !hasDeadline {
 		callCtx, callCancel = context.WithTimeout(callCtx, 15*time.Second)
 		defer callCancel()
+	}
+	var shareMode string
+	switch cfg.Share.DefaultShareMode {
+	case domain.ShareFollowActive:
+		shareMode = domain.ShareFollowActive.String()
+	case domain.SharePinnedDisplay:
+		if len(displayIDs) == 0 {
+			if resolved := a.resolveDefaultPinnedDisplayID(callCtx); resolved != "" {
+				displayIDs = []string{resolved}
+			} else {
+				return "", errExecShareDisabled
+			}
+		}
+		shareMode = domain.SharePinnedDisplay.String()
+	case domain.ShareExplicitDisplays:
+		if len(displayIDs) == 0 {
+			return "", errExecShareDisabled
+		}
+		shareMode = domain.ShareExplicitDisplays.String()
+	default:
+		return "", errExecShareDisabled
 	}
 
 	a.execTaskLifeMu.Lock()
@@ -4260,6 +4823,26 @@ func (a *DesktopApp) propagateEmergencyStop(detail string) {
 			})
 		}
 	}()
+}
+
+// classifyExecPermTarget translates structured broker/launcher exit tokens or errors
+// into the normalized macOS execution permission banner target.
+func classifyExecPermTarget(errOrCode string) string {
+	msg := strings.ToLower(strings.TrimSpace(errOrCode))
+	hasAccess := strings.Contains(msg, "macos_accessibility_required")
+	hasInput := strings.Contains(msg, "macos_input_monitoring_required")
+	switch {
+	case hasAccess && hasInput:
+		return "both"
+	case hasAccess:
+		return "accessibility"
+	case hasInput:
+		return "input_monitoring"
+	case strings.Contains(msg, "os_execution_permission_required"):
+		return "both"
+	default:
+		return ""
+	}
 }
 
 // formatExecEnableError translates secret-free structured broker/launcher exit tokens into
@@ -7844,6 +8427,9 @@ func (a *DesktopApp) Run() error {
 			a.sandboxMu.Unlock()
 
 			a.Core.HandleDisplaysChanged(geoms)
+			a.lastDisplaysMu.Lock()
+			a.lastDisplays = slices.Clone(choices)
+			a.lastDisplaysMu.Unlock()
 			a.Settings.SetDisplays(choices)
 
 			if len(displays) == 0 {
@@ -8512,27 +9098,91 @@ func (a *DesktopApp) Run() error {
 			})
 			showLiveBar()
 		}
-		a.LiveBar.OnRequestEnableExec = requestEnableExec
-		a.Settings.OnRequestEnableExec = requestEnableExec
-		a.LiveBar.OnConfirmEnableExec = func() {
+		quickToggleExec := func() {
 			if buildflags.DisableControlledExecution {
-				a.setExecMode(false, "")
+				return
+			}
+			curCfg := a.Core.Config().Execution
+			curTier := curCfg.EffectiveApprovalTier()
+			if a.isExecModeActive() {
+				a.applyExecutionPolicy(config.ExecutionModeReadOnly, curTier)
+				return
+			}
+			targetMode, targetTier := resolveRestoreExecPolicy(curCfg)
+			a.applyExecutionPolicy(targetMode, targetTier)
+		}
+		openExecPermSettings := func(target string) {
+			if buildflags.DisableControlledExecution {
+				return
+			}
+			if target != "accessibility" && target != "input_monitoring" {
 				return
 			}
 			a.ipcMu.Lock()
 			lc := a.launcherClient
 			a.ipcMu.Unlock()
 			if lc == nil {
-				a.setExecMode(false, copyFor(a.LiveBar.Lang.Get()).ExecErrGeneric)
 				return
 			}
-			go func(client *uiclient.LauncherClient) {
+			go func(client *uiclient.LauncherClient, tgt string) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := client.OpenOSExecutionSettings(ctx, tgt); err != nil && a.Logger != nil {
+					a.Logger.Warn("open OS execution settings failed", "target", tgt, "err", err)
+				}
+			}(lc, target)
+		}
+		retryEnableExec := func() {
+			if buildflags.DisableControlledExecution {
+				return
+			}
+			mode, tier := resolveRestoreExecPolicy(a.Core.Config().Execution)
+			a.applyExecutionPolicy(mode, tier)
+		}
+
+		a.LiveBar.OnRequestEnableExec = requestEnableExec
+		a.Settings.OnRequestEnableExec = requestEnableExec
+		a.LiveBar.OnQuickToggleExec = quickToggleExec
+		a.LiveBar.OnOpenExecPermSettings = openExecPermSettings
+		a.LiveBar.OnRetryEnableExec = retryEnableExec
+		a.LiveBar.OnDismissExecPerm = a.clearExecPermNeeded
+		a.QuickInput.OnQuickToggleExec = quickToggleExec
+		a.QuickInput.OnOpenExecPermSettings = openExecPermSettings
+		a.QuickInput.OnRetryEnableExec = retryEnableExec
+		a.QuickInput.OnDismissExecPerm = a.clearExecPermNeeded
+		a.Settings.OnApplyExecSettings = a.applyExecutionPolicy
+		a.Settings.OnOpenExecPermSettings = openExecPermSettings
+		a.Settings.OnRetryEnableExec = retryEnableExec
+		a.LiveBar.OnConfirmEnableExec = func() {
+			if buildflags.DisableControlledExecution {
+				a.setExecStatus(false, "", "", "")
+				return
+			}
+			a.ipcMu.Lock()
+			lc := a.launcherClient
+			a.ipcMu.Unlock()
+			if lc == nil {
+				a.setExecStatus(false, a.currentExecTier(), "", copyFor(a.LiveBar.Lang.Get()).ExecErrGeneric)
+				return
+			}
+			tier := a.Core.Config().Execution.EffectiveApprovalTier()
+			seq := a.execPolicySeq.Add(1)
+			isCurrent := func() bool { return a.execPolicySeq.Load() == seq }
+			go func(client *uiclient.LauncherClient, wantTier config.ApprovalPolicyTier) {
+				a.execPolicyMu.Lock()
+				defer a.execPolicyMu.Unlock()
+				if !isCurrent() {
+					return
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
-				st, err := client.EnableExecution(ctx, true)
+				st, err := client.EnableExecutionWithTier(ctx, true, string(wantTier))
 				if err != nil {
 					a.Logger.Warn("enable controlled execution failed", "err", err)
-					a.setExecMode(false, formatExecEnableError(a.lastLanguageOrDefault(), err))
+					permTarget := classifyExecPermTarget(err.Error())
+					if isCurrent() {
+						a.setExecStatus(false, string(wantTier), permTarget, formatExecEnableError(a.lastLanguageOrDefault(), err))
+					}
 					return
 				}
 				if st.ApprovalPID > 0 {
@@ -8541,60 +9191,47 @@ func (a *DesktopApp) Run() error {
 				if st.BrokerTicketPath == "" {
 					// Codex P1-24 / P1-11: Roll back execution plane if RoleUI read ticket is missing;
 					// only clear ApprovalPID capture exclusion when DisableExecution succeeds.
-					if _, dErr := client.DisableExecution(context.Background()); dErr == nil {
-						a.Core.SetExtraExcludePIDs(nil)
+					rbErr := a.rollbackExecution(client, "confirm enable missing broker ticket")
+					if isCurrent() {
+						hint := copyFor(a.lastLanguageOrDefault()).ExecErrTicketMissing
+						if rbErr != nil {
+							hint = copyFor(a.lastLanguageOrDefault()).ExecErrCleanup
+						}
+						a.setExecStatus(false, string(wantTier), "", hint)
 					}
-					a.setExecMode(false, copyFor(a.lastLanguageOrDefault()).ExecErrTicketMissing)
 					return
 				}
 				bc, bErr := uiclient.DialBrokerTicket(ctx, st.BrokerTicketPath)
 				if bErr != nil {
 					a.Logger.Warn("connect RoleUI broker read client failed; rolling back execution", "err", bErr)
-					if _, dErr := client.DisableExecution(context.Background()); dErr == nil {
-						a.Core.SetExtraExcludePIDs(nil)
+					rbErr := a.rollbackExecution(client, "confirm enable broker dial failed")
+					if isCurrent() {
+						hint := copyFor(a.lastLanguageOrDefault()).ExecErrAuth
+						if rbErr != nil {
+							hint = copyFor(a.lastLanguageOrDefault()).ExecErrCleanup
+						}
+						a.setExecStatus(false, string(wantTier), "", hint)
 					}
-					a.setExecMode(false, copyFor(a.lastLanguageOrDefault()).ExecErrAuth)
+					return
+				}
+				if !isCurrent() {
+					_ = bc.Close()
 					return
 				}
 				a.attachBrokerReadClient(bc)
-				a.setExecMode(true, "")
-			}(lc)
+				appliedTier := normalizeKnownApprovalTier(st.ApprovalTier)
+				if appliedTier == "" {
+					appliedTier = string(wantTier)
+				}
+				a.execModeActive.Store(true)
+				a.execTierAtomic.Store(appliedTier)
+				if isCurrent() {
+					a.setExecStatus(true, appliedTier, "", "")
+				}
+			}(lc, tier)
 		}
 		a.LiveBar.OnDisableExec = func() {
-			a.cancelControlledExecTaskIfActive()
-			a.stopExecutionVisualPoller()
-			if a.OverlayManager != nil {
-				a.OverlayManager.ClearExecutionVisual()
-			}
-			a.ipcMu.Lock()
-			lc := a.launcherClient
-			bc := a.brokerClient
-			a.brokerClient = nil
-			a.ipcMu.Unlock()
-			go func() {
-				a.stopExecTaskPoller()
-				if bc != nil {
-					_ = bc.Close()
-				}
-				var disableErr error
-				if lc != nil {
-					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-					defer cancel()
-					if _, err := lc.DisableExecution(ctx); err != nil {
-						disableErr = err
-						a.Logger.Warn("disable controlled execution reported error", "err", err)
-					}
-				}
-				// Codex P1-25: Clear ApprovalPID exclusion ONLY AFTER DisableExecution has confirmed exit!
-				if disableErr == nil {
-					a.Core.SetExtraExcludePIDs(nil)
-					a.setExecMode(false, "")
-					return
-				}
-				a.Dispatcher.Post(WindowRoleLiveBar, func() {
-					a.LiveBar.ExecStatusHint.Set(copyFor(a.LiveBar.Lang.Get()).ExecErrCleanup)
-				})
-			}()
+			a.applyExecutionPolicy(config.ExecutionModeReadOnly, config.ApprovalPolicyTier(a.currentExecTier()))
 		}
 		a.Settings.OnRequestDisableExec = func() {
 			if a.LiveBar.OnDisableExec != nil {
@@ -8628,30 +9265,134 @@ func (a *DesktopApp) Run() error {
 				a.ipcMu.Lock()
 				a.launcherClient = lc
 				a.ipcMu.Unlock()
-				a.Dispatcher.Post(WindowRoleLiveBar, func() {
-					a.LiveBar.LauncherConnected.Set(true)
-				})
-				lcConnected := true
-				a.syncExecFlagsToSettings(&lcConnected, nil)
-				if st.Mode == "controlled_exec" {
-					if st.ApprovalPID > 0 {
-						a.Core.SetExtraExcludePIDs([]int{st.ApprovalPID})
+				a.syncLauncherConnected(true)
+				startSeq := a.execPolicySeq.Load()
+
+				if st.Mode == "starting" {
+					a.Dispatcher.Post(WindowRoleLiveBar, func() {
+						if a.LiveBar != nil && a.LiveBar.ExecStarting != nil {
+							a.LiveBar.ExecStarting.Set(true)
+						}
+					})
+					pollDeadline := time.Now().Add(25 * time.Second)
+					ticker := time.NewTicker(150 * time.Millisecond)
+					for st.Mode == "starting" && time.Now().Before(pollDeadline) {
+						select {
+						case <-a.done:
+							ticker.Stop()
+							return
+						case <-lc.Done():
+							st.Mode = ""
+						case <-ticker.C:
+							pollCtx, pollCancel := context.WithTimeout(context.Background(), 2*time.Second)
+							nextSt, pErr := lc.Status(pollCtx)
+							pollCancel()
+							if pErr != nil {
+								a.Logger.Warn("poll launcher startup status failed", "err", pErr)
+								continue
+							}
+							st = nextSt
+						}
 					}
-					if strings.TrimSpace(st.BrokerTicketPath) != "" {
+					ticker.Stop()
+				}
+
+				// Guard startup status reconciliation under execPolicyMu and release before blocking on <-lc.Done().
+				func() {
+					a.execPolicyMu.Lock()
+					defer a.execPolicyMu.Unlock()
+					if a.execPolicySeq.Load() != startSeq {
+						return
+					}
+					cfgTier := config.ApprovalPolicyRelaxedSafe
+					if a.Core != nil {
+						cfgTier = a.Core.Config().Execution.EffectiveApprovalTier()
+					}
+					lang := a.lastLanguageOrDefault()
+
+					switch st.Mode {
+					case "controlled_exec":
+						if strings.TrimSpace(st.BrokerTicketPath) == "" {
+							ticketCtx, ticketCancel := context.WithTimeout(context.Background(), 5*time.Second)
+							ticketSt, tErr := lc.StatusWithBrokerTicket(ticketCtx)
+							ticketCancel()
+							if tErr != nil {
+								a.Logger.Warn("fetch startup RoleUI broker ticket failed", "err", tErr)
+							} else {
+								if strings.TrimSpace(ticketSt.BrokerTicketPath) != "" {
+									st.BrokerTicketPath = ticketSt.BrokerTicketPath
+								}
+								if ticketSt.ApprovalPID > 0 {
+									st.ApprovalPID = ticketSt.ApprovalPID
+								}
+								if strings.TrimSpace(ticketSt.ApprovalTier) != "" {
+									st.ApprovalTier = ticketSt.ApprovalTier
+								}
+							}
+						}
+						if a.execPolicySeq.Load() != startSeq {
+							return
+						}
+						if st.ApprovalPID > 0 && a.Core != nil {
+							a.Core.SetExtraExcludePIDs([]int{st.ApprovalPID})
+						}
 						a.ipcMu.Lock()
 						hasBC := a.brokerClient != nil
 						a.ipcMu.Unlock()
 						if !hasBC {
-							bc, bErr := uiclient.DialBrokerTicket(ctx, st.BrokerTicketPath)
-							if bErr != nil {
-								a.Logger.Warn("connect RoleUI broker read client on startup failed", "err", bErr)
-							} else {
-								a.attachBrokerReadClient(bc)
+							if strings.TrimSpace(st.BrokerTicketPath) == "" {
+								rbErr := a.rollbackExecution(lc, "startup missing broker ticket")
+								if a.execPolicySeq.Load() == startSeq {
+									hint := copyFor(lang).ExecErrTicketMissing
+									if rbErr != nil {
+										hint = copyFor(lang).ExecErrCleanup
+									}
+									a.setExecStatus(false, string(cfgTier), "", hint)
+								}
+								return
 							}
+							dialCtx, dialCancel := context.WithTimeout(context.Background(), 5*time.Second)
+							bc, bErr := uiclient.DialBrokerTicket(dialCtx, st.BrokerTicketPath)
+							dialCancel()
+							if bErr != nil {
+								a.Logger.Warn("connect RoleUI broker read client on startup failed; rolling back execution", "err", bErr)
+								rbErr := a.rollbackExecution(lc, "startup broker dial failed")
+								if a.execPolicySeq.Load() == startSeq {
+									hint := copyFor(lang).ExecErrAuth
+									if rbErr != nil {
+										hint = copyFor(lang).ExecErrCleanup
+									}
+									a.setExecStatus(false, string(cfgTier), "", hint)
+								}
+								return
+							}
+							if a.execPolicySeq.Load() != startSeq {
+								_ = bc.Close()
+								return
+							}
+							a.attachBrokerReadClient(bc)
+						}
+						if a.execPolicySeq.Load() != startSeq {
+							return
+						}
+						appliedTier := normalizeKnownApprovalTier(st.ApprovalTier)
+						if appliedTier == "" {
+							appliedTier = string(cfgTier)
+						}
+						a.setExecStatus(true, appliedTier, "", "")
+					case "failed":
+						a.setExecStatus(false, string(cfgTier), "", copyFor(lang).ExecErrCleanup)
+					case "starting":
+						a.setExecStatus(false, string(cfgTier), "", copyFor(lang).ExecErrGeneric)
+					default:
+						if strings.TrimSpace(st.LastErrorCode) != "" {
+							permTarget := classifyExecPermTarget(st.LastErrorCode)
+							a.setExecStatus(false, string(cfgTier), permTarget, formatExecEnableError(lang, errors.New(st.LastErrorCode)))
+						} else {
+							a.setExecStatus(false, string(cfgTier), "", "")
 						}
 					}
-					a.setExecMode(true, "")
-				}
+				}()
 				<-lc.Done()
 				a.ipcMu.Lock()
 				if a.launcherClient == lc {
@@ -8672,12 +9413,8 @@ func (a *DesktopApp) Run() error {
 				// Codex P1-16 & Audit P1-1: Stop active screen sharing AND exit cleanly if parent dive-launcher dies unexpectedly
 				// so `dive` never stays behind as a macOS orphan process.
 				a.Core.StopSession(control.StopSourceDisconnect, "dive-launcher control connection closed")
-				a.Dispatcher.Post(WindowRoleLiveBar, func() {
-					a.LiveBar.LauncherConnected.Set(false)
-				})
-				lcDisconnected := false
-				a.syncExecFlagsToSettings(&lcDisconnected, nil)
-				a.setExecMode(false, "")
+				a.syncLauncherConnected(false)
+				a.setExecStatus(false, a.currentExecTier(), "", "")
 				if !quitting.Load() {
 					a.Logger.Info("dive-launcher exited; terminating companion UI process cleanly")
 					mygo.App.Quit()
@@ -8931,7 +9668,30 @@ func (a *DesktopApp) Run() error {
 					})
 				})
 			}
+			a.ipcMu.Lock()
+			lcConnected := a.launcherClient != nil
+			a.ipcMu.Unlock()
+			execActive := a.isExecModeActive()
+			execTier := a.currentExecTier()
+			if execTier == "" {
+				execTier = string(cfg.Execution.EffectiveApprovalTier())
+			}
+			execPerm := a.currentExecPermNeeded()
 			a.Dispatcher.Post(WindowRoleQuickInput, func() {
+				if a.QuickInput != nil {
+					if a.QuickInput.LauncherConnected != nil {
+						a.QuickInput.LauncherConnected.Set(lcConnected)
+					}
+					if a.QuickInput.ExecMode != nil {
+						a.QuickInput.ExecMode.Set(execActive)
+					}
+					if a.QuickInput.ApprovalTier != nil {
+						a.QuickInput.ApprovalTier.Set(execTier)
+					}
+					if a.QuickInput.ExecPermNeeded != nil {
+						a.QuickInput.ExecPermNeeded.Set(execPerm)
+					}
+				}
 				qs := a.QuickInput.QuickSettings
 				qs.AIConfigured.Set(ready)
 				qs.AISummary.Set(summary)
@@ -8942,6 +9702,18 @@ func (a *DesktopApp) Run() error {
 				qs.EarconsEnabled.Set(cfg.UI.EffectiveEarconsEnabled())
 				if qs.ActionMotionMode != nil {
 					qs.ActionMotionMode.Set(cfg.UI.EffectiveActionFeedbackMotion())
+				}
+				if qs.LauncherConnected != nil {
+					qs.LauncherConnected.Set(lcConnected)
+				}
+				if qs.ExecMode != nil {
+					qs.ExecMode.Set(execActive)
+				}
+				if qs.ApprovalTier != nil {
+					qs.ApprovalTier.Set(execTier)
+				}
+				if qs.ExecPermNeeded != nil {
+					qs.ExecPermNeeded.Set(execPerm)
 				}
 				qs.CloudConsentActive.Set(len(cfg.Privacy.ConsentedAIProviders) > 0)
 				qs.CloudConsentSummary.Set(consentSummary)
@@ -9180,6 +9952,9 @@ func (a *DesktopApp) Run() error {
 					refreshTray()
 				}()
 			}
+			qs.OnSelectExecPreset = a.applyExecutionPolicy
+			qs.OnOpenExecPermSettings = openExecPermSettings
+			qs.OnRetryEnableExec = retryEnableExec
 			qs.OnOpenOSSettings = func(target string) {
 				if target == "mic" {
 					executeIssueAction(control.ActionOpenMicSettings)

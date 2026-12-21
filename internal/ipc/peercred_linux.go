@@ -64,8 +64,12 @@ func CurrentPeerIdentity() (PeerIdentity, error) {
 	}, nil
 }
 
+func hardenSocketDir(dir string) error {
+	return os.Chmod(dir, 0o700)
+}
+
 func hardenSocketPermissions(dir, sockPath string) error {
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := hardenSocketDir(dir); err != nil {
 		return err
 	}
 	return os.Chmod(sockPath, 0o600)

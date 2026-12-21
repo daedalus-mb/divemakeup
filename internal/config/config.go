@@ -677,6 +677,77 @@ func (p PlannerConfig) EffectiveMaxImageBytesPerTask() int64 {
 	return p.MaxImageBytesPerTask
 }
 
+// ExecutionStartupMode selects whether Dive Makeup launches with controlled desktop execution
+// enabled automatically, awaiting explicit approval mode, or strictly read-only.
+type ExecutionStartupMode string
+
+const (
+	ExecutionModeAuto     ExecutionStartupMode = "auto"
+	ExecutionModeApproval ExecutionStartupMode = "approval"
+	ExecutionModeReadOnly ExecutionStartupMode = "readonly"
+)
+
+// ApprovalPolicyTier selects the SafetyBroker approval strictness tier persisted in config.json.
+// Forbidden bypass values (such as "never") are rejected fail-closed by Config.Validate().
+type ApprovalPolicyTier string
+
+const (
+	ApprovalPolicyRelaxedSafe ApprovalPolicyTier = "relaxed_safe"
+	ApprovalPolicyStandard    ApprovalPolicyTier = "standard"
+	ApprovalPolicyStrict      ApprovalPolicyTier = "strict"
+)
+
+// ExecutionConfig configures controlled desktop execution startup mode and approval policy tier.
+type ExecutionConfig struct {
+	StartupMode  ExecutionStartupMode `json:"startup_mode,omitempty"`
+	ApprovalTier ApprovalPolicyTier   `json:"approval_tier,omitempty"`
+}
+
+// EffectiveStartupMode returns the normalized execution startup mode.
+// Builds with DisableControlledExecution (e.g. MAS) always return ExecutionModeReadOnly.
+// Empty/unset defaults to ExecutionModeAuto; any unknown/invalid value fails closed to ExecutionModeReadOnly.
+func (e ExecutionConfig) EffectiveStartupMode() ExecutionStartupMode {
+	if buildflags.DisableControlledExecution {
+		return ExecutionModeReadOnly
+	}
+	switch ExecutionStartupMode(strings.ToLower(strings.TrimSpace(string(e.StartupMode)))) {
+	case "", ExecutionModeAuto:
+		return ExecutionModeAuto
+	case ExecutionModeApproval:
+		return ExecutionModeApproval
+	case ExecutionModeReadOnly:
+		return ExecutionModeReadOnly
+	default:
+		return ExecutionModeReadOnly
+	}
+}
+
+// EffectiveApprovalTier returns the normalized approval policy tier.
+// Builds with DisableControlledExecution (e.g. MAS) always return ApprovalPolicyStandard.
+// Empty/unset tiers default to ApprovalPolicyStandard when EffectiveStartupMode() is
+// ExecutionModeApproval, and ApprovalPolicyRelaxedSafe otherwise.
+// Any unknown/invalid value (e.g. "never") fails closed to ApprovalPolicyStandard.
+func (e ExecutionConfig) EffectiveApprovalTier() ApprovalPolicyTier {
+	if buildflags.DisableControlledExecution {
+		return ApprovalPolicyStandard
+	}
+	switch ApprovalPolicyTier(strings.ToLower(strings.TrimSpace(string(e.ApprovalTier)))) {
+	case ApprovalPolicyRelaxedSafe:
+		return ApprovalPolicyRelaxedSafe
+	case ApprovalPolicyStandard:
+		return ApprovalPolicyStandard
+	case ApprovalPolicyStrict:
+		return ApprovalPolicyStrict
+	case "":
+		if e.EffectiveStartupMode() == ExecutionModeApproval {
+			return ApprovalPolicyStandard
+		}
+		return ApprovalPolicyRelaxedSafe
+	default:
+		return ApprovalPolicyStandard
+	}
+}
+
 // Config is the persisted, secret-free Dive Makeup application configuration (Schema v1).
 type Config struct {
 	SchemaVersion int             `json:"schema_version"`
@@ -688,6 +759,7 @@ type Config struct {
 	Fallback      FallbackConfig  `json:"fallback,omitempty"`
 	Planner       PlannerConfig   `json:"planner,omitempty"`
 	LocalLLM      LocalLLMConfig  `json:"local_llm,omitempty"`
+	Execution     ExecutionConfig `json:"execution,omitempty"`
 	Share         ShareConfig     `json:"share"`
 	Audio         AudioConfig     `json:"audio"`
 	Privacy       PrivacyConfig   `json:"privacy"`
@@ -695,10 +767,20 @@ type Config struct {
 	UI            UIConfig        `json:"ui"`
 }
 
-// DefaultConfig returns a conservative, safe-by-default M1 configuration:
+// DefaultConfig returns a safe-by-default configuration:
 // offline Mock provider until BYOK is configured, SharePinnedDisplay, PTT (hands-free off),
-// terminal protection enabled, and bounded JPEG/cost defaults.
+// terminal protection enabled, bounded JPEG/cost defaults, and channel-appropriate execution defaults.
 func DefaultConfig() Config {
+	execCfg := ExecutionConfig{
+		StartupMode:  ExecutionModeAuto,
+		ApprovalTier: ApprovalPolicyRelaxedSafe,
+	}
+	if buildflags.DisableControlledExecution {
+		execCfg = ExecutionConfig{
+			StartupMode:  ExecutionModeReadOnly,
+			ApprovalTier: ApprovalPolicyStandard,
+		}
+	}
 	return Config{
 		SchemaVersion: CurrentSchemaVersion,
 		Profile:       ProfileOfflineTutor,
@@ -770,6 +852,7 @@ func DefaultConfig() Config {
 			ContextSize:   DefaultEmbeddedContextSize,
 			Port:          DefaultEmbeddedLocalPort,
 		},
+		Execution: execCfg,
 		Share: ShareConfig{
 			DefaultShareMode:     domain.SharePinnedDisplay,
 			IncludeSecondaryTile: false,
@@ -1093,6 +1176,16 @@ func (c Config) Validate() error {
 
 	if err := c.LocalLLM.Validate(); err != nil {
 		return err
+	}
+	switch ExecutionStartupMode(strings.ToLower(strings.TrimSpace(string(c.Execution.StartupMode)))) {
+	case "", ExecutionModeAuto, ExecutionModeApproval, ExecutionModeReadOnly:
+	default:
+		return fmt.Errorf("%w: unsupported execution.startup_mode %q", ErrInvalidConfig, c.Execution.StartupMode)
+	}
+	switch ApprovalPolicyTier(strings.ToLower(strings.TrimSpace(string(c.Execution.ApprovalTier)))) {
+	case "", ApprovalPolicyRelaxedSafe, ApprovalPolicyStandard, ApprovalPolicyStrict:
+	default:
+		return fmt.Errorf("%w: unsupported execution.approval_tier %q", ErrInvalidConfig, c.Execution.ApprovalTier)
 	}
 	if err := c.validateV030Extensions(); err != nil {
 		return err
@@ -1513,6 +1606,51 @@ func IsLoopbackEndpoint(raw string) bool {
 		return false
 	}
 	return (u.Scheme == "http" || u.Scheme == "https") && IsLoopbackHost(u.Hostname())
+}
+
+// ClassifyRemoteAIProviderID maps a remote AI endpoint URL to its canonical consent provider ID
+// (e.g. "openai", "deepseek", "qwen", or "custom:<host>"). Returns "" for empty, invalid,
+// or loopback URLs.
+func ClassifyRemoteAIProviderID(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" || IsLoopbackEndpoint(trimmed) {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if host == "" {
+		return ""
+	}
+	switch {
+	case host == "deepseek.com" || strings.HasSuffix(host, ".deepseek.com"):
+		return "deepseek"
+	case host == "anthropic.com" || strings.HasSuffix(host, ".anthropic.com"):
+		return "anthropic"
+	case host == "openrouter.ai" || strings.HasSuffix(host, ".openrouter.ai"):
+		return "openrouter"
+	case host == "groq.com" || strings.HasSuffix(host, ".groq.com"):
+		return "groq"
+	case host == "siliconflow.cn" || strings.HasSuffix(host, ".siliconflow.cn") ||
+		host == "siliconflow.com" || strings.HasSuffix(host, ".siliconflow.com"):
+		return "siliconflow"
+	case host == "openai.com" || strings.HasSuffix(host, ".openai.com"):
+		return "openai"
+	case host == "googleapis.com" || strings.HasSuffix(host, ".googleapis.com"):
+		return "gemini"
+	case host == "aliyuncs.com" || strings.HasSuffix(host, ".aliyuncs.com"):
+		return "qwen"
+	case host == "bytedance.com" || strings.HasSuffix(host, ".bytedance.com") ||
+		host == "volces.com" || strings.HasSuffix(host, ".volces.com") ||
+		host == "volcengine.com" || strings.HasSuffix(host, ".volcengine.com"):
+		return "doubao"
+	case host == "cloudflare.com" || strings.HasSuffix(host, ".cloudflare.com"):
+		return "cloudflare"
+	default:
+		return "custom:" + host
+	}
 }
 
 var (

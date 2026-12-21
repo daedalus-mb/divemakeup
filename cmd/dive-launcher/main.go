@@ -12,10 +12,12 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/web-casa/divemakeup/internal/buildflags"
 	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/engine/tutor"
 	"github.com/web-casa/divemakeup/internal/launcher"
 	"github.com/web-casa/divemakeup/internal/platform/observe"
+	"github.com/web-casa/divemakeup/internal/telemetry"
 )
 
 // filterLaunchArgs strips legacy macOS LaunchServices process serial number flags (-psn_*)
@@ -50,6 +52,7 @@ func run() int {
 	providerFlag := fs.String("provider", "", "Optional provider override: mock, qwen, or gemini")
 	sandboxFlag := fs.String("sandbox", "", "Optional startup offline sandbox: flyer_annotate, guide_finder, or mock_form")
 	acceptExec := fs.Bool("accept-execution-consent", false, "Explicit CLI opt-in to enable controlled execution plane (required for --mcp-stdio)")
+	readonlyFlag := fs.Bool("readonly", false, "Force read-only Tutor mode on startup (overrides saved execution mode)")
 	mcpStdio := fs.Bool("mcp-stdio", false, "Provision a fresh RoleMCP session and serve official MCP over stdio (requires --accept-execution-consent)")
 	printMCPConfig := fs.Bool("print-mcp-config", false, "Print ready-to-paste Claude Desktop / Cursor / Codex MCP config JSON and exit")
 	doctorFlag := fs.Bool("doctor", false, "Run read-only offline diagnostics and exit")
@@ -191,6 +194,44 @@ func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	explicitConfig := strings.TrimSpace(*configFlag) != ""
+	loadedCfg := config.DefaultConfig()
+	cfgLoadReadOnly := false
+	if cfgStore, sErr := config.NewStore(*configFlag); sErr != nil {
+		logger.Warn("failed to resolve config store; forcing read-only tutor startup", "err", sErr)
+		cfgLoadReadOnly = true
+		loadedCfg.Execution.StartupMode = config.ExecutionModeReadOnly
+		loadedCfg.Execution.ApprovalTier = config.ApprovalPolicyStandard
+	} else if loadRes, lErr := cfgStore.Load(); lErr != nil {
+		logger.Warn("failed to load config; forcing read-only tutor startup", "err", lErr)
+		cfgLoadReadOnly = true
+		loadedCfg.Execution.StartupMode = config.ExecutionModeReadOnly
+		loadedCfg.Execution.ApprovalTier = config.ApprovalPolicyStandard
+	} else if loadRes.RecoveredFromCorrupt {
+		reason := telemetry.RedactString(strings.TrimSpace(loadRes.RecoveryReason))
+		logger.Warn("config was corrupt and quarantined; forcing read-only startup with standard approval tier", "reason", reason)
+		cfgLoadReadOnly = true
+		loadedCfg.Execution.StartupMode = config.ExecutionModeReadOnly
+		loadedCfg.Execution.ApprovalTier = config.ApprovalPolicyStandard
+	} else if explicitConfig && loadRes.CreatedDefault {
+		logger.Warn("explicit config file does not exist; forcing read-only startup with standard approval tier")
+		cfgLoadReadOnly = true
+		loadedCfg.Execution.StartupMode = config.ExecutionModeReadOnly
+		loadedCfg.Execution.ApprovalTier = config.ApprovalPolicyStandard
+	} else {
+		loadedCfg = loadRes.Config
+	}
+
+	initialTier := string(loadedCfg.Execution.EffectiveApprovalTier())
+	if cfgLoadReadOnly {
+		initialTier = string(config.ApprovalPolicyStandard)
+	}
+
+	if *mcpStdio && cfgLoadReadOnly {
+		logger.Error("refusing --mcp-stdio with missing, unreadable, or corrupt configuration")
+		return 1
+	}
+
 	orch, err := launcher.New(launcher.Config{
 		RequireHealthyTakeover: true,
 		Logger:                 logger,
@@ -202,7 +243,7 @@ func run() int {
 	defer func() { _ = orch.Close(context.Background()) }()
 
 	if *mcpStdio {
-		if err := orch.RunMCPStdio(ctx, *acceptExec); err != nil {
+		if err := orch.RunMCPStdioWithTier(ctx, *acceptExec, initialTier); err != nil {
 			logger.Error("mcp stdio session exited with error", "err", err)
 			return 1
 		}
@@ -226,7 +267,14 @@ func run() int {
 		uiArgs = append(uiArgs, "-sandbox", *sandboxFlag)
 	}
 
-	if err := orch.RunUI(ctx, uiArgs, *acceptExec); err != nil {
+	startExec := false
+	if !buildflags.DisableControlledExecution && !*readonlyFlag && !cfgLoadReadOnly {
+		if *acceptExec || loadedCfg.Execution.EffectiveStartupMode() != config.ExecutionModeReadOnly {
+			startExec = true
+		}
+	}
+
+	if err := orch.RunUIWithOptions(ctx, uiArgs, startExec, initialTier); err != nil {
 		logger.Error("dive-launcher exited with error", "err", err)
 		return 1
 	}

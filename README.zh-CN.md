@@ -24,7 +24,7 @@
 <p>
   <a href="#为什么选择-dive-makeup-作为-skydive-开源替代">Skydive 替代对比</a> ·
   <a href="#产品真实截图">产品截图</a> ·
-  <a href="#v075-核心升级">v0.7.5 升级亮点</a> ·
+  <a href="#v076-核心升级">v0.7.6 升级亮点</a> ·
   <a href="https://dive.makeup/zh/skills">技能商店</a> ·
   <a href="#下载与平台支持">下载安装</a> ·
   <a href="#快速上手">快速上手</a> ·
@@ -49,7 +49,7 @@
 
 如果您喜欢 **OpenAI Skydive** 的实时屏幕画圈指引与语音桌面协作体验，但希望在 **Windows 10/11**、**macOS 14+** 与 **Linux** 上开箱使用，或者需要 **完全开源可审计**、**自带 API Key（BYOK）自由选模型** 与 **$0 本地教学引导**，**Dive Makeup** 正是为此洁净室从零打造的 **Skydive 开源替代方案**：
 
-| 对比维度 | OpenAI Skydive（闭源商业版） | Dive Makeup v0.7.5（开源跨平台替代方案） |
+| 对比维度 | OpenAI Skydive（闭源商业版） | Dive Makeup v0.7.6（开源跨平台替代方案） |
 | :--- | :--- | :--- |
 | **系统支持** | 首发仅限 macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **开源与架构** | ChatGPT 内嵌闭源客户端 | **100% 洁净室 Apache-2.0** 纯 Go + MyGo `v1.0.0-beta.14` 原生 GPU（约 30 MB 内存，零 Electron / WebView） |
@@ -62,7 +62,7 @@
 
 ## 产品真实截图
 
-以下截图全部采集自 Dive Makeup `v0.7.5` 在真实 macOS（2× Retina CoreText 苹方 / SF Pro 原生字体）与 Windows 11 24H2（Direct3D 11）上的实际运行画面：
+以下截图全部采集自 Dive Makeup `v0.7.6` 在真实 macOS（2× Retina CoreText 苹方 / SF Pro 原生字体）与 Windows 11 24H2（Direct3D 11）上的实际运行画面：
 
 <table>
   <tr>
@@ -157,16 +157,17 @@
 
 ---
 
-## v0.7.5 核心升级
+## v0.7.6 核心升级
 
-`v0.7.5` 端到端打通 **LiveBar 受控执行链路**（`dive-runtime -stdin-bootstrap` + 持久化 `MsgActionResult` 审批续跑 + 厂商 Chat/VL 自动回退），升级 **Qwen3.8-Omni-Flash-Realtime 嵌套 `tools` 与真实叠加层提交确认**，支持 **本地模型秒级取消下载**，并落地 **8 语种离线沙盒与 macOS 纯透明 LiveBar**：
+`v0.7.6` 将 **Direct 构建默认切换为 AI 自动操作模式**，在全界面落地 **一键模式切换器**，在执行模式下 **自动支持截图上下文**，提供 **macOS 辅助功能与输入监控一键直达授权**，并全面加固 **执行策略原子性与安全边界**：
 
-| 能力支柱 | v0.7.5 已落地能力 |
+| 能力支柱 | v0.7.6 已落地能力 |
 | :--- | :--- |
-| **LiveBar 受控执行端到端** | 通过 `-stdin-bootstrap` 启动 `dive-runtime`，打通 `MsgActionResult` 持久化审批续跑与厂商 Chat/VL 自动回退，保障多步受控执行稳定闭环。 |
-| **Qwen3.8-Omni-Flash-Realtime 工具与防幻觉** | 对齐嵌套 `tools` schema，接入真实 `ApplyResultCh` 叠加层提交回执与反幻觉提示词，确保语音/文字引导仅引用已上屏的标注。 |
-| **秒级取消下载（`CancelDownload`）** | `LocalLLMManager.CancelDownload` 基于 `downloadGen` 代际围栏实现即时中断，并提供分块下载进度反馈。 |
-| **8 语种沙盒与 macOS 纯透明 UI** | 全部 8 语种离线沙盒修复 25px 偏移；macOS LiveBar 与 QuickInput 纯透明渲染（零灰色毛玻璃底板）；控制中心模式药丸支持点击切换。 |
+| **Direct 构建默认 AI 自动操作** | 直接启动即进入 `controlled_exec` + `ApprovalTierRelaxedSafe`，同时完整保留 `SafetyBroker` 不可绕过硬底线（密码、支付、删除/发送、关闭窗口、终端回车、鼠标接管、`Esc` 急停）；Mac App Store 构建保持严格只读。 |
+| **全界面一键模式切换器** | LiveBar 与 QuickInput 紧凑模式徽章、QuickSettings（操作安全）三段切换器（`AI 自动` / `逐项审批` / `只读`）及控制中心 `执行模式与安全` 卡片（跨重启持久化，不会静默放宽已设的 `strict`/`standard` 档位）。 |
+| **执行模式自动截图支持** | `vendor_fallback` 与 `config.provider.custom` 在命中本地回环推理或已授予 `<provider>:screen` 分级同意时自动发送截图（移除冗余 `Planner.SendImage` 开关，严格尊重 `ax_only`）。 |
+| **macOS 权限一键直达与重试** | LiveBar、QuickInput、QuickSettings 与控制中心提供可操作提示横幅，经由白名单 `dive-launcher` IPC 一键跳转系统设置（`Privacy_Accessibility` / `Privacy_ListenEvent`）并支持即时重试。 |
+| **安全与可靠性加固** | `executor.Execute` 前原子传递 `policyRevision`、配置损坏 fail-closed 恢复、`--mcp-stdio` 尊重已保存 `approval_tier`、热切换失败执行 `reconcileBrokerTier` 回滚，以及统一单一事实来源 `ClassifyRemoteAIProviderID`。 |
 
 <details>
 <summary><strong>v0.7.4 回顾（Logo 呼应 AI 操作光标与 270° 引导环）</strong></summary>
@@ -351,9 +352,9 @@ go build -o bin/ ./cmd/...
 ./scripts/check_third_party_licenses.sh
 
 # 本地构建可复现桌面安装包
-VERSION=0.7.5 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.5 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.5 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.6 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.6 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.6 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -409,7 +410,8 @@ make visual-offline
 | **`v0.7.1` – `v0.7.2`** | 已发布 | **Windows 11 真透明悬浮灵动岛与 `44×44` MiniOrb 合成**、**对称 2+2 模型设置**、**10 平台 OS 密钥库** + 持久化自定义回环端口、**13 套官方桌面技能（8 语种界面）**、Broker 同步 `460×280` 安全角审批（`MsgApprovalWindowBounds`）、探针前 `WDA_EXCLUDEFROMCAPTURE`、AB-BA 死锁消除、8 语种 UAC/Polkit 隐私底线、无正则 `RedactUserHomePath` 与标准 `Apache-2.0` `LICENSE` |
 | **`v0.7.3`** | 已发布 | **Linux M1 原生只读采集（Issue #14，Wayland Portal/PipeWire + X11 `purego`，`CGO_ENABLED=0`；M1.5 为 Preview/规划中）**、**全平台空闲麦克风自动启动**、`ProxyFromEnvironment`（OpenAI/Custom/Doubao）、韩文填充隐形字符审批/工作流防护、推理模型 `max_tokens` 余量、UTF-8 BOM 配置容错、Gemini Live `mediaResolution`、GitHub 更新检查 403/429 回退与 `cloudflare/circl v1.6.3` |
 | **`v0.7.4`** | 已发布 | **Logo 呼应 AI 操作光标与 270° 引导环**（M1 教学/技能幽灵光标 + M1.5 实时执行反馈）、零明文 `输入中` 徽章与安全快捷键芯片、4 档动效强度（`跟随系统`/`完整`/`克制`/`关闭`）、终态 TTL 清除与 8 语种微徽章 |
-| **`v0.7.5`** | **已发布（当前版本）** | **LiveBar 受控执行端到端**（`dive-runtime -stdin-bootstrap` + 持久化 `MsgActionResult` 审批续跑 + 厂商 Chat/VL 回退）、**Qwen3.8-Omni-Flash-Realtime** 嵌套 `tools` schema + 真实 `ApplyResultCh` 叠加提交确认 + 反幻觉提示、`LocalLLMManager.CancelDownload` 秒级取消（`downloadGen` 与分块进度）、8 语种离线沙盒（零 25px 偏移）、macOS 纯透明 LiveBar/QuickInput 与控制中心可点击模式药丸 |
+| **`v0.7.5`** | 已发布 | **LiveBar 受控执行端到端**（`dive-runtime -stdin-bootstrap` + 持久化 `MsgActionResult` 审批续跑 + 厂商 Chat/VL 回退）、**Qwen3.8-Omni-Flash-Realtime** 嵌套 `tools` schema + 真实 `ApplyResultCh` 叠加提交确认 + 反幻觉提示、`LocalLLMManager.CancelDownload` 秒级取消（`downloadGen` 与分块进度）、8 语种离线沙盒（零 25px 偏移）、macOS 纯透明 LiveBar/QuickInput 与控制中心可点击模式药丸 |
+| **`v0.7.6`** | **已发布（当前版本）** | **Direct 构建默认 AI 自动操作**（`controlled_exec` + `ApprovalTierRelaxedSafe`；保留不可绕过 `SafetyBroker` 硬底线；MAS 严格只读）、**全界面一键模式切换器**（LiveBar/QuickInput 徽章、QuickSettings 三段切换、控制中心卡片）、**执行模式自动截图**（本地回环或 `<provider>:screen` 同意；尊重 `ax_only`）、**macOS 辅助功能/输入监控一键跳转授权**（白名单 IPC + 即时重试），以及 **`policyRevision` 原子交接 / 配置损坏 fail-closed / `--mcp-stdio` 档位 / `reconcileBrokerTier` / `ClassifyRemoteAIProviderID` 安全加固** |
 | **`v0.8` – `v0.9`** | 规划中 | 任务级加密上下文记忆、**`Dive Runtime`** 无头 Go SDK（面向各类 AI Harness）与 **`Dive Benchmark`** 可复现公开评测基准 |
 | **`v1.0`** | 规划中 | 全平台稳定性认证、第三方安全审计与全渠道商店/包管理器分发 |
 
@@ -423,7 +425,7 @@ Dive Makeup 为 **100% 洁净室（Clean-Room）** Apache-2.0 开源实现，不
 - [隐私政策（`dive.makeup/privacy`）](https://dive.makeup/privacy)
 - [支持中心（`dive.makeup/support`）](https://dive.makeup/support)
 - [Glacier 陶瓷与液态玻璃界面设计规范](docs/DESIGN.md)
-- [产品演进路线图 Roadmap（`v0.7.5` – `v1.0`）](docs/ROADMAP.md)
+- [产品演进路线图 Roadmap（`v0.7.6` – `v1.0`）](docs/ROADMAP.md)
 - [ADR-0001：架构基线](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002：M1 只读隔离边界](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003：M1.5 受控执行与 SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

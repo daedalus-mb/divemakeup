@@ -44,3 +44,11 @@
 
 ### 4. Reproducible Packaging & CI/Release Policy
 - Clean-Room procedurally generated icons (`scripts/gen_icons.go`), macOS `.app`/`.dmg` bottom-up signing (`scripts/package_macos.sh`, never `--deep`, `-dev-adhoc` suffix when unsigned), Windows portable `.zip` + MSIX (`AppxManifest.xml` with 4-part version, `runFullTrust` + `microphone`, single `dive-launcher.exe` Start Menu entry), and GitHub Actions CI/Release with protected `release` environment signing secrets.
+
+## v0.7.6 Amendment
+
+- **Direct-Build Controlled Execution Default**: Non-MAS builds (`!buildflags.DisableControlledExecution`) default to `Execution.StartupMode = "auto"` (`controlled_exec`) and `ApprovalTierRelaxedSafe` (`"relaxed_safe"`), while keeping all non-disableable hard-floor checks active across every tier (no `"never"` bypass tier exists).
+- **User-Selectable Mode & Tier**: Users can switch startup mode (`"auto"`, `"approval"`, `"readonly"`) and approval tier (`"relaxed_safe"`, `"standard"`, `"strict"`) from Control Center, QuickSettings, and LiveBar. Empty v0.7.5 `execution` fields migrate to `"auto"` + `"relaxed_safe"` (or `"standard"` when `startup_mode` is `"approval"`).
+- **RoleLauncher-Only Tier Switching (`MsgSetApprovalTier`)**: `broker.set_approval_tier` (`ipc.MsgSetApprovalTier`) is restricted strictly to the sole authenticated `domain.RoleLauncher` principal. `RoleUI`, `RoleRuntime`, `RoleMCP`, `RoleApproval`, and `RoleSupervisor` are denied fail-closed. Forbidden tiers (including `"never"`) and updates while draining are rejected. `dive-broker -approval-tier=relaxed_safe` is permitted only with `-serve` and `-launcher-stdin-bootstrap=true`.
+- **Allowlisted OS Execution Settings Intent**: `open_os_execution_settings` is strictly allowlisted inside `cmd/dive-launcher` (never arbitrary shell execution from `cmd/dive`), preserving the zero-`os/exec` guarantee on `cmd/dive`.
+- **MAS Read-Only Guarantee**: Mac App Store builds (`buildflags.DisableControlledExecution == true`) remain strictly Read-Only; `ExecutionConfig.EffectiveStartupMode()` unconditionally returns `ExecutionModeReadOnly`.

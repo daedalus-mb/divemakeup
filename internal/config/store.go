@@ -202,6 +202,10 @@ func ParseStrictJSON(raw []byte) (Config, error) {
 	// never silently weakens privacy, while zeroing SchemaVersion so it MUST be explicitly present.
 	cfg := DefaultConfig()
 	cfg.SchemaVersion = 0
+	// Zero Execution.ApprovalTier so omitted approval_tier with startup_mode:"approval"
+	// resolves via EffectiveApprovalTier() to ApprovalPolicyStandard rather than inheriting
+	// DefaultConfig()'s ApprovalPolicyRelaxedSafe (v0.7.6).
+	cfg.Execution.ApprovalTier = ""
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {

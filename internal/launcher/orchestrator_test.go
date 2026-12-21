@@ -517,3 +517,439 @@ echo '{"TaskID":"task-ok","Status":"completed","StepsRun":1,"Summary":"OK"}'
 		t.Fatalf("expected failed truncated status for oversized stdout, got %+v", stBig)
 	}
 }
+
+func TestNormalizeExecApprovalTier(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"relaxed_safe", "relaxed_safe"},
+		{"  RELAXED_SAFE ", "relaxed_safe"},
+		{"standard", "standard"},
+		{"Standard", "standard"},
+		{"strict", "strict"},
+		{" STRICT\t", "strict"},
+	} {
+		got, err := normalizeExecApprovalTier(tc.in)
+		if err != nil || got != tc.want {
+			t.Fatalf("normalizeExecApprovalTier(%q) = (%q, %v), want (%q, nil)", tc.in, got, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"", " ", "never", "NEVER", "off", "auto", "bypass", "relaxed"} {
+		if got, err := normalizeExecApprovalTier(bad); err == nil {
+			t.Fatalf("normalizeExecApprovalTier(%q) succeeded with %q, want error", bad, got)
+		}
+	}
+}
+
+func TestOrchestratorApprovalTierOpenSettingsAndStatusTicket(t *testing.T) {
+	binDir := t.TempDir()
+	createStubBinaries(t, binDir)
+	launcherBin := filepath.Join(binDir, binName("dive-launcher"))
+	_ = os.WriteFile(launcherBin, []byte("launcher"), 0o755)
+	uiBin := filepath.Join(binDir, binName("dive"))
+	if resolved, err := filepath.EvalSymlinks(uiBin); err == nil {
+		uiBin = filepath.Clean(resolved)
+	}
+	peer := ipc.PeerIdentity{PID: os.Getpid(), BinaryPath: uiBin}
+
+	rtDir, err := os.MkdirTemp("", "dv-orch-tier-")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(rtDir) }()
+
+	brokerSock := filepath.Join(rtDir, "b.sock")
+	brokerAuth := ipc.NewAuthenticator(30 * time.Second)
+	lSec, err := brokerAuth.RegisterPrincipal("launcher-tier", domain.RoleLauncher, peer)
+	if err != nil {
+		t.Fatalf("register launcher: %v", err)
+	}
+	var lastBrokerTier atomic.Value
+	var brokerActualTier atomic.Value
+	brokerActualTier.Store("standard")
+	var rejectNextTier atomic.Bool
+	var applyBeforeReject atomic.Bool
+	var returnBadTier atomic.Bool
+	var provisionCalls atomic.Int32
+	brokerSrv, err := ipc.NewServer(ipc.ServerConfig{
+		SocketPath:    brokerSock,
+		Authenticator: brokerAuth,
+		PeerInspector: func(_ net.Conn) (ipc.PeerIdentity, error) { return peer, nil },
+		Handler: func(_ context.Context, _ ipc.VerifiedPrincipal, msgType string, payload []byte) (any, error) {
+			switch msgType {
+			case ipc.MsgSetApprovalTier:
+				var req ipc.SetApprovalTierRequest
+				if err := json.Unmarshal(payload, &req); err != nil {
+					return nil, err
+				}
+				if rejectNextTier.Swap(false) {
+					if applyBeforeReject.Swap(false) {
+						brokerActualTier.Store(req.Tier)
+					}
+					return nil, ipc.ErrForbiddenRole
+				}
+				if returnBadTier.Swap(false) {
+					brokerActualTier.Store("strict")
+					return ipc.SetApprovalTierResponse{Tier: "never"}, nil
+				}
+				lastBrokerTier.Store(req.Tier)
+				brokerActualTier.Store(req.Tier)
+				return ipc.SetApprovalTierResponse{Tier: req.Tier}, nil
+			case ipc.MsgBrokerStatus:
+				tier, _ := brokerActualTier.Load().(string)
+				return ipc.BrokerStatusResponse{ApprovalTier: tier}, nil
+			case ipc.MsgProvisionPeer:
+				provisionCalls.Add(1)
+				tPath := filepath.Join(rtDir, "ui-read.ticket")
+				_ = os.WriteFile(tPath, []byte("{}"), 0o600)
+				return ipc.ProvisionPeerResponse{PrincipalID: "ui-read-1", TicketPath: tPath}, nil
+			default:
+				return nil, ipc.ErrForbiddenRole
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer broker: %v", err)
+	}
+	defer func() { _ = brokerSrv.Close() }()
+
+	orch, err := New(Config{
+		BinDir:         binDir,
+		LauncherBinary: launcherBin,
+		RuntimeDir:     rtDir,
+		StateDir:       t.TempDir(),
+		PeerInspector:  func(_ net.Conn) (ipc.PeerIdentity, error) { return peer, nil },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = orch.Close(context.Background()) }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	tPath, err := orch.ProvisionControlUITicket(os.Getpid(), uiBin)
+	if err != nil {
+		t.Fatalf("ProvisionControlUITicket: %v", err)
+	}
+	lc, err := uiclient.DialLauncherTicket(ctx, tPath)
+	if err != nil {
+		t.Fatalf("DialLauncherTicket: %v", err)
+	}
+	defer func() { _ = lc.Close() }()
+
+	// Initial status reports safe default "standard" and preserves lastErrCode.
+	orch.mu.Lock()
+	orch.lastErrCode = "macos_accessibility_required"
+	orch.mu.Unlock()
+	st, err := lc.Status(ctx)
+	if err != nil || st.Mode != "tutor" || st.ApprovalTier != "standard" || st.LastErrorCode != "macos_accessibility_required" {
+		t.Fatalf("unexpected status: %+v err=%v", st, err)
+	}
+
+	if buildflags.DisableControlledExecution {
+		if _, err := lc.SetApprovalTier(ctx, "strict"); err == nil || !strings.Contains(err.Error(), "disabled on this build") {
+			t.Fatalf("expected set_approval_tier disabled on mas build, got %v", err)
+		}
+		if err := lc.OpenOSExecutionSettings(ctx, "accessibility"); err == nil || !strings.Contains(err.Error(), "disabled on this build") {
+			t.Fatalf("expected open_os_execution_settings disabled on mas build, got %v", err)
+		}
+		return
+	}
+
+	// Reject forbidden "never" and unknown tiers fail-closed.
+	for _, bad := range []string{"never", "bypass", "auto"} {
+		if _, err := lc.SetApprovalTier(ctx, bad); err == nil {
+			t.Fatalf("expected set_approval_tier(%q) rejected", bad)
+		}
+	}
+	if _, err := orch.EnableExecutionWithTier(ctx, true, "never"); err == nil {
+		t.Fatal("expected EnableExecutionWithTier(never) rejected")
+	}
+
+	// Valid switch in tutor mode updates launcher state without needing a broker.
+	st, err = lc.SetApprovalTier(ctx, "STRICT")
+	if err != nil || st.ApprovalTier != "strict" || st.BrokerReady {
+		t.Fatalf("set_approval_tier(STRICT) in tutor unexpected: %+v err=%v", st, err)
+	}
+
+	// Attach mock broker in controlled_exec mode: set_approval_tier hot-switches broker,
+	// failed live switch restores previous tier, and StatusWithBrokerTicket provisions RoleUI ticket.
+	bc, err := ipc.Dial(ctx, brokerSock, "launcher-tier", lSec)
+	if err != nil {
+		t.Fatalf("dial mock broker: %v", err)
+	}
+	orch.mu.Lock()
+	orch.mode = "controlled_exec"
+	orch.brokerClient = bc
+	orch.mu.Unlock()
+
+	st, err = lc.SetApprovalTier(ctx, "standard")
+	if err != nil || st.ApprovalTier != "standard" || !st.BrokerReady {
+		t.Fatalf("live set_approval_tier(standard) unexpected: %+v err=%v", st, err)
+	}
+	if got, _ := lastBrokerTier.Load().(string); got != "standard" {
+		t.Fatalf("broker received tier %q, want standard", got)
+	}
+
+	rejectNextTier.Store(true)
+	if _, err := lc.SetApprovalTier(ctx, "relaxed_safe"); err == nil {
+		t.Fatal("expected live set_approval_tier to propagate broker error")
+	}
+	st, err = lc.StatusWithBrokerTicket(ctx)
+	if err != nil || st.ApprovalTier != "standard" || st.BrokerTicketPath == "" || provisionCalls.Load() != 1 {
+		t.Fatalf("StatusWithBrokerTicket unexpected: st=%+v prov=%d err=%v", st, provisionCalls.Load(), err)
+	}
+
+	// Transport/error uncertainty after broker actually switched reconciles via MsgBrokerStatus.
+	rejectNextTier.Store(true)
+	applyBeforeReject.Store(true)
+	if _, err := lc.SetApprovalTier(ctx, "relaxed_safe"); err == nil {
+		t.Fatal("expected error when broker RPC fails after apply")
+	}
+	st, err = lc.Status(ctx)
+	if err != nil || st.ApprovalTier != "relaxed_safe" {
+		t.Fatalf("expected reconciled tier relaxed_safe from MsgBrokerStatus, got %+v err=%v", st, err)
+	}
+
+	// Invalid broker confirmation tier fails closed and reconciles from MsgBrokerStatus.
+	returnBadTier.Store(true)
+	if _, err := lc.SetApprovalTier(ctx, "standard"); err == nil {
+		t.Fatal("expected error when broker returns forbidden confirmation tier")
+	}
+	st, err = lc.Status(ctx)
+	if err != nil || st.ApprovalTier != "strict" {
+		t.Fatalf("expected reconciled tier strict after bad confirmation, got %+v err=%v", st, err)
+	}
+
+	// EnableExecutionWithTier when already controlled_exec hot-switches broker instead of returning old tier.
+	execSt, err := orch.EnableExecutionWithTier(ctx, true, "standard")
+	if err != nil || execSt.ApprovalTier != "standard" {
+		t.Fatalf("EnableExecutionWithTier hot-switch unexpected: %+v err=%v", execSt, err)
+	}
+	if got, _ := lastBrokerTier.Load().(string); got != "standard" {
+		t.Fatalf("hot-switch broker tier = %q, want standard", got)
+	}
+
+	// While mode=="starting", set_approval_tier queues pendingTier and Status reports it.
+	orch.mu.Lock()
+	orch.mode = "starting"
+	orch.mu.Unlock()
+	st, err = lc.SetApprovalTier(ctx, "strict")
+	if err != nil || st.Mode != "starting" || st.ApprovalTier != "strict" {
+		t.Fatalf("starting set_approval_tier unexpected: %+v err=%v", st, err)
+	}
+	st, err = lc.Status(ctx)
+	if err != nil || st.Mode != "starting" || st.ApprovalTier != "strict" {
+		t.Fatalf("starting Status unexpected: %+v err=%v", st, err)
+	}
+	orch.mu.Lock()
+	gotPending := orch.pendingTier
+	orch.mode = "controlled_exec"
+	orch.pendingTier = ""
+	orch.mu.Unlock()
+	if gotPending != "strict" {
+		t.Fatalf("expected pendingTier=strict while starting, got %q", gotPending)
+	}
+
+	// RunMCPStdioWithTier rejects forbidden tier fail-closed.
+	if err := orch.RunMCPStdioWithTier(ctx, true, "never"); err == nil {
+		t.Fatal("expected RunMCPStdioWithTier(never) rejected")
+	}
+
+	// open_os_execution_settings strict allowlist & non-darwin benign detail.
+	if err := lc.OpenOSExecutionSettings(ctx, "camera"); err == nil {
+		t.Fatal("expected camera target rejected")
+	}
+	if runtime.GOOS != "darwin" {
+		if err := lc.OpenOSExecutionSettings(ctx, "accessibility"); err != nil {
+			t.Fatalf("open_os_execution_settings(accessibility) on non-darwin unexpected err: %v", err)
+		}
+		if err := lc.OpenOSExecutionSettings(ctx, "input_monitoring"); err != nil {
+			t.Fatalf("open_os_execution_settings(input_monitoring) on non-darwin unexpected err: %v", err)
+		}
+	}
+}
+
+func TestOrchestratorRunUIWithOptionsAsyncAndLastErrCode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell stubs")
+	}
+	binDir := t.TempDir()
+	createStubBinaries(t, binDir)
+	// Keep stub dive alive until RunUIWithOptions context cancels it.
+	if err := os.WriteFile(filepath.Join(binDir, binName("dive")), []byte("#!/bin/sh\nexec sleep 10\n"), 0o755); err != nil {
+		t.Fatalf("write dive stub: %v", err)
+	}
+	// Stub dive-broker exits immediately reporting macos_accessibility_required on stderr.
+	if err := os.WriteFile(filepath.Join(binDir, binName("dive-broker")), []byte("#!/bin/sh\necho 'macos_accessibility_required' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatalf("write broker stub: %v", err)
+	}
+	launcherBin := filepath.Join(binDir, binName("dive-launcher"))
+	_ = os.WriteFile(launcherBin, []byte("launcher"), 0o755)
+	uiBin := filepath.Join(binDir, binName("dive"))
+	if resolved, err := filepath.EvalSymlinks(uiBin); err == nil {
+		uiBin = filepath.Clean(resolved)
+	}
+	peer := ipc.PeerIdentity{PID: os.Getpid(), BinaryPath: uiBin}
+
+	orch, err := New(Config{
+		BinDir:         binDir,
+		LauncherBinary: launcherBin,
+		StateDir:       t.TempDir(),
+		PeerInspector:  func(_ net.Conn) (ipc.PeerIdentity, error) { return peer, nil },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- orch.RunUIWithOptions(ctx, nil, true, "strict")
+	}()
+
+	if !buildflags.DisableControlledExecution {
+		tPath, err := orch.ProvisionControlUITicket(os.Getpid(), uiBin)
+		if err != nil {
+			cancel()
+			<-done
+			t.Fatalf("ProvisionControlUITicket: %v", err)
+		}
+		lc, err := uiclient.DialLauncherTicket(context.Background(), tPath)
+		if err != nil {
+			cancel()
+			<-done
+			t.Fatalf("DialLauncherTicket: %v", err)
+		}
+		deadline := time.Now().Add(4 * time.Second)
+		var last uiclient.LauncherState
+		for time.Now().Before(deadline) {
+			st, sErr := lc.Status(context.Background())
+			if sErr == nil {
+				last = st
+				if st.Mode == "tutor" && st.LastErrorCode == "macos_accessibility_required" {
+					break
+				}
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+		_ = lc.Close()
+		if last.Mode != "tutor" || last.LastErrorCode != "macos_accessibility_required" || last.ApprovalTier != "strict" {
+			cancel()
+			<-done
+			t.Fatalf("expected tutor fallback with macos_accessibility_required and tier strict, got %+v", last)
+		}
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("RunUIWithOptions returned error on clean cancel: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunUIWithOptions did not exit cleanly after cancel")
+	}
+}
+
+func TestOrchestratorRunUIWithOptionsReadOnlyPreservesTierAndAutoStartSetsStartingEarly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell stubs")
+	}
+	binDir := t.TempDir()
+	createStubBinaries(t, binDir)
+	markerFile := filepath.Join(t.TempDir(), "started")
+	if err := os.WriteFile(filepath.Join(binDir, binName("dive")), []byte("#!/bin/sh\necho ok > "+markerFile+"\nexec sleep 10\n"), 0o755); err != nil {
+		t.Fatalf("write dive stub: %v", err)
+	}
+	launcherBin := filepath.Join(binDir, binName("dive-launcher"))
+	_ = os.WriteFile(launcherBin, []byte("launcher"), 0o755)
+	uiBin := filepath.Join(binDir, binName("dive"))
+	if resolved, err := filepath.EvalSymlinks(uiBin); err == nil {
+		uiBin = filepath.Clean(resolved)
+	}
+	peer := ipc.PeerIdentity{PID: os.Getpid(), BinaryPath: uiBin}
+
+	// 1. initialConsent=false MUST still store validated initialTier ("strict").
+	orch1, err := New(Config{
+		BinDir:         binDir,
+		LauncherBinary: launcherBin,
+		StateDir:       t.TempDir(),
+		PeerInspector:  func(_ net.Conn) (ipc.PeerIdentity, error) { return peer, nil },
+	})
+	if err != nil {
+		t.Fatalf("New orch1: %v", err)
+	}
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	done1 := make(chan error, 1)
+	go func() {
+		done1 <- orch1.RunUIWithOptions(ctx1, nil, false, "strict")
+	}()
+	// Wait until RunUIWithOptions has entered StartTutorUI (strictly after publishing initialTier).
+	waitDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		orch1.mu.Lock()
+		started := orch1.uiPID != 0
+		orch1.mu.Unlock()
+		if started {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	tPath1, err := orch1.ProvisionControlUITicket(os.Getpid(), uiBin)
+	if err != nil {
+		cancel1()
+		<-done1
+		t.Fatalf("ProvisionControlUITicket: %v", err)
+	}
+	lc1, err := uiclient.DialLauncherTicket(context.Background(), tPath1)
+	if err != nil {
+		cancel1()
+		<-done1
+		t.Fatalf("DialLauncherTicket: %v", err)
+	}
+	st1, err := lc1.Status(context.Background())
+	_ = lc1.Close()
+	cancel1()
+	<-done1
+	if err != nil || st1.Mode != "tutor" || st1.ApprovalTier != "strict" {
+		t.Fatalf("expected tutor with preserved tier strict, got %+v err=%v", st1, err)
+	}
+
+	// 2. Invalid initialTier with initialConsent=false falls back to safe "standard".
+	orch2, err := New(Config{
+		BinDir:         binDir,
+		LauncherBinary: launcherBin,
+		StateDir:       t.TempDir(),
+		PeerInspector:  func(_ net.Conn) (ipc.PeerIdentity, error) { return peer, nil },
+	})
+	if err != nil {
+		t.Fatalf("New orch2: %v", err)
+	}
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	done2 := make(chan error, 1)
+	go func() {
+		done2 <- orch2.RunUIWithOptions(ctx2, nil, false, "never")
+	}()
+	tPath2, err := orch2.ProvisionControlUITicket(os.Getpid(), uiBin)
+	if err != nil {
+		cancel2()
+		<-done2
+		t.Fatalf("ProvisionControlUITicket 2: %v", err)
+	}
+	lc2, err := uiclient.DialLauncherTicket(context.Background(), tPath2)
+	if err != nil {
+		cancel2()
+		<-done2
+		t.Fatalf("DialLauncherTicket 2: %v", err)
+	}
+	st2, err := lc2.Status(context.Background())
+	_ = lc2.Close()
+	cancel2()
+	<-done2
+	if err != nil || st2.Mode != "tutor" || st2.ApprovalTier != "standard" {
+		t.Fatalf("expected tutor with safe fallback tier standard, got %+v err=%v", st2, err)
+	}
+}

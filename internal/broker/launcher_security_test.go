@@ -468,3 +468,281 @@ func TestWriterDisconnectLinearizesTakeoverBeforeNextLease(t *testing.T) {
 		t.Fatalf("proposal by new writer at post-takeover epoch failed: %v", err)
 	}
 }
+
+func TestSetApprovalTierRoleLauncherOnlyAndStatus(t *testing.T) {
+	runDir := makeShortRunDir(t)
+	binDir := filepath.Join(runDir, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatalf("mkdir binDir: %v", err)
+	}
+	launcherBin := touchSiblingBin(t, binDir, "dive-launcher")
+	diveBin := touchSiblingBin(t, binDir, "dive")
+	runtimeBin := touchSiblingBin(t, binDir, "dive-runtime")
+	mcpBin := touchSiblingBin(t, binDir, "dive-mcp")
+
+	var curPeer atomic.Value
+	curPeer.Store(ipc.PeerIdentity{PID: 7001, BinaryPath: launcherBin})
+
+	daemon, err := broker.NewDaemon(broker.DaemonConfig{
+		SocketPath:    filepath.Join(runDir, "b.sock"),
+		AllowedBinDir: binDir,
+		TicketDir:     filepath.Join(runDir, "t"),
+		PeerInspector: func(_ net.Conn) (ipc.PeerIdentity, error) {
+			return curPeer.Load().(ipc.PeerIdentity), nil
+		},
+		BrokerConfig: broker.Config{
+			SessionID: "sess-tier",
+			Executor:  noopExec{},
+			Verifier:  fakeVerifier,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDaemon: %v", err)
+	}
+	defer func() { _ = daemon.Close() }()
+
+	if got := daemon.Broker().ApprovalTier(); got != broker.ApprovalTierStandard {
+		t.Fatalf("initial ApprovalTier = %q, want %q", got, broker.ApprovalTierStandard)
+	}
+
+	ctx := context.Background()
+	sec := make([]byte, 32)
+	_, _ = rand.Read(sec)
+	if err := daemon.RegisterLauncherBootstrap(ipc.LauncherBootstrap{
+		PrincipalID:    "launcher-tier",
+		LauncherPID:    7001,
+		LauncherBinary: launcherBin,
+		SecretHex:      hex.EncodeToString(sec),
+		IssuedAtUnixMs: time.Now().UTC().UnixMilli(),
+	}, sec); err != nil {
+		t.Fatalf("RegisterLauncherBootstrap: %v", err)
+	}
+	launcherClient, err := ipc.Dial(ctx, daemon.Server().SocketPath(), "launcher-tier", sec)
+	clear(sec)
+	if err != nil {
+		t.Fatalf("dial launcher: %v", err)
+	}
+	defer func() { _ = launcherClient.Close() }()
+
+	// RoleLauncher switches cleanly across all 3 allowed tiers and status reflects each change.
+	for _, wantTier := range []broker.ApprovalTier{
+		broker.ApprovalTierRelaxedSafe,
+		broker.ApprovalTierStandard,
+		broker.ApprovalTierStrict,
+		broker.ApprovalTierRelaxedSafe,
+	} {
+		var resp ipc.SetApprovalTierResponse
+		if err := launcherClient.Call(ctx, ipc.MsgSetApprovalTier, ipc.SetApprovalTierRequest{
+			Tier: string(wantTier),
+		}, &resp); err != nil {
+			t.Fatalf("MsgSetApprovalTier(%s) failed: %v", wantTier, err)
+		}
+		if resp.Tier != string(wantTier) || daemon.Broker().ApprovalTier() != wantTier {
+			t.Fatalf("tier mismatch after set %s: resp=%q broker=%q", wantTier, resp.Tier, daemon.Broker().ApprovalTier())
+		}
+		var stResp ipc.BrokerStatusResponse
+		if err := launcherClient.Call(ctx, ipc.MsgBrokerStatus, nil, &stResp); err != nil {
+			t.Fatalf("MsgBrokerStatus failed: %v", err)
+		}
+		if stResp.ApprovalTier != string(wantTier) {
+			t.Fatalf("BrokerStatusResponse.ApprovalTier = %q, want %q", stResp.ApprovalTier, wantTier)
+		}
+	}
+
+	// Forbidden "never", empty, and unknown tiers fail closed without changing active tier.
+	for _, badTier := range []string{"never", "", "bypass", "always"} {
+		var resp ipc.SetApprovalTierResponse
+		if err := launcherClient.Call(ctx, ipc.MsgSetApprovalTier, ipc.SetApprovalTierRequest{
+			Tier: badTier,
+		}, &resp); err == nil {
+			t.Fatalf("SECURITY FAILURE: MsgSetApprovalTier accepted forbidden tier %q", badTier)
+		}
+		if daemon.Broker().ApprovalTier() != broker.ApprovalTierRelaxedSafe {
+			t.Fatalf("rejected tier %q mutated active tier to %q", badTier, daemon.Broker().ApprovalTier())
+		}
+	}
+
+	// Non-launcher roles (RoleRuntime, RoleMCP, RoleUI) MUST be denied MsgSetApprovalTier.
+	deniedPeers := []struct {
+		role domain.PrincipalRole
+		pid  int
+		bin  string
+	}{
+		{role: domain.RoleRuntime, pid: 7002, bin: runtimeBin},
+		{role: domain.RoleMCP, pid: 7003, bin: mcpBin},
+		{role: domain.RoleUI, pid: 7004, bin: diveBin},
+	}
+	for _, p := range deniedPeers {
+		var prov ipc.ProvisionPeerResponse
+		if err := launcherClient.Call(ctx, ipc.MsgProvisionPeer, ipc.ProvisionPeerRequest{
+			Role: p.role, PID: p.pid, BinaryPath: p.bin,
+		}, &prov); err != nil {
+			t.Fatalf("provision %s failed: %v", p.role, err)
+		}
+		tk, s, err := ipc.ConsumeTicketFile(prov.TicketPath)
+		if err != nil {
+			t.Fatalf("consume ticket for %s: %v", p.role, err)
+		}
+		curPeer.Store(ipc.PeerIdentity{PID: p.pid, BinaryPath: p.bin})
+		c, err := ipc.Dial(ctx, tk.SocketPath, tk.PrincipalID, s)
+		clear(s)
+		if err != nil {
+			t.Fatalf("dial %s: %v", p.role, err)
+		}
+		var resp ipc.SetApprovalTierResponse
+		callErr := c.Call(ctx, ipc.MsgSetApprovalTier, ipc.SetApprovalTierRequest{
+			Tier: string(broker.ApprovalTierStrict),
+		}, &resp)
+		_ = c.Close()
+		if callErr == nil {
+			t.Fatalf("SECURITY FAILURE: role %s was allowed to call MsgSetApprovalTier!", p.role)
+		}
+		if daemon.Broker().ApprovalTier() != broker.ApprovalTierRelaxedSafe {
+			t.Fatalf("denied call from %s mutated active tier to %q", p.role, daemon.Broker().ApprovalTier())
+		}
+	}
+
+	// After shutdown drain latches, even RoleLauncher cannot change approval tier.
+	curPeer.Store(ipc.PeerIdentity{PID: 7001, BinaryPath: launcherBin})
+	var shutResp ipc.BrokerShutdownResponse
+	if err := launcherClient.Call(ctx, ipc.MsgBrokerShutdown, ipc.BrokerShutdownRequest{Reason: "test drain"}, &shutResp); err != nil {
+		t.Fatalf("MsgBrokerShutdown failed: %v", err)
+	}
+	var postDrainResp ipc.SetApprovalTierResponse
+	if err := launcherClient.Call(ctx, ipc.MsgSetApprovalTier, ipc.SetApprovalTierRequest{
+		Tier: string(broker.ApprovalTierStrict),
+	}, &postDrainResp); err == nil {
+		t.Fatal("expected MsgSetApprovalTier rejected while broker is draining")
+	}
+	if err := daemon.Broker().SetApprovalTier(broker.ApprovalTierStrict); !errors.Is(err, broker.ErrBrokerDraining) {
+		t.Fatalf("expected direct SetApprovalTier while draining to return ErrBrokerDraining, got %v", err)
+	}
+	if daemon.Broker().ApprovalTier() != broker.ApprovalTierRelaxedSafe {
+		t.Fatalf("draining SetApprovalTier mutated tier to %q", daemon.Broker().ApprovalTier())
+	}
+}
+
+type countingExec struct {
+	calls atomic.Int32
+}
+
+func (e *countingExec) Execute(context.Context, domain.Action) (domain.Outcome, error) {
+	e.calls.Add(1)
+	return domain.OutcomeVerified, nil
+}
+func (e *countingExec) ReleaseKey(string) error    { return nil }
+func (e *countingExec) ReleaseButton(string) error { return nil }
+
+func TestSetApprovalTierCancelsVerifyAndBlocksExecute(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		respectCtxDone  bool
+		blockVerifierOn int32
+	}{
+		{name: "respects_ctx_cancel_in_dispatch", respectCtxDone: true, blockVerifierOn: 2},
+		{name: "ignores_ctx_cancel_in_dispatch", respectCtxDone: false, blockVerifierOn: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exec := &countingExec{}
+			var verifyCalls atomic.Int32
+			entered := make(chan struct{}, 1)
+			release := make(chan struct{})
+			var verifyCtxCancelled atomic.Bool
+
+			verifier := func(ctx context.Context, p domain.ActionProposal) (domain.ObservationSnapshot, error) {
+				if verifyCalls.Add(1) == tc.blockVerifierOn {
+					select {
+					case entered <- struct{}{}:
+					default:
+					}
+					if tc.respectCtxDone {
+						select {
+						case <-release:
+						case <-ctx.Done():
+							verifyCtxCancelled.Store(true)
+						}
+					} else {
+						<-release
+					}
+				}
+				return domain.ObservationSnapshot{
+					ObservationID: p.ObservationID,
+					SessionID:     p.SessionID,
+					Epoch:         p.Epoch,
+					CapturedAt:    time.Now(),
+					ActiveWindow: domain.WindowIdentity{
+						WindowID:             "w1",
+						PID:                  100,
+						ProcessStartUnixNano: 1,
+						AppID:                "com.example.app",
+						Title:                "App",
+						Integrity:            domain.IntegrityMedium,
+						Bounds:               domain.Rect{X: 0, Y: 0, Width: 1000, Height: 800},
+					},
+				}, nil
+			}
+
+			sb, err := broker.NewSafetyBroker(broker.Config{
+				SessionID:       "sess-policy-race",
+				Executor:        exec,
+				Verifier:        verifier,
+				RelaxedApproval: true,
+			})
+			if err != nil {
+				t.Fatalf("NewSafetyBroker: %v", err)
+			}
+			sb.SetTakeoverMonitorHealthy(true)
+
+			rt := ipc.VerifiedPrincipal{PrincipalID: "rt-race", Role: domain.RoleRuntime, InstanceGen: 1}
+			if err := sb.AcquireWriteLeaseForPrincipal(rt); err != nil {
+				t.Fatalf("AcquireWriteLeaseForPrincipal: %v", err)
+			}
+
+			errCh := make(chan error, 1)
+			go func() {
+				_, pErr := sb.ProposeVerified(context.Background(), rt, domain.ActionProposal{
+					SessionID:     "sess-policy-race",
+					Epoch:         sb.CurrentEpoch(),
+					ActionID:      "act-race-1",
+					ObservationID: "obs-race-1",
+					Action: domain.Action{
+						Kind:        domain.ActionClick,
+						TargetPoint: domain.Point{X: 100, Y: 100},
+						BaseRisk:    domain.RiskL2Interactive,
+						Summary:     "click toolbar button",
+					},
+				})
+				errCh <- pErr
+			}()
+
+			select {
+			case <-entered:
+			case pErr := <-errCh:
+				t.Fatalf("ProposeVerified returned before dispatch verify: %v", pErr)
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for verifier to block inside dispatch")
+			}
+
+			if err := sb.SetApprovalTier(broker.ApprovalTierStrict); err != nil {
+				close(release)
+				t.Fatalf("SetApprovalTier(strict): %v", err)
+			}
+			close(release)
+
+			select {
+			case pErr := <-errCh:
+				if !errors.Is(pErr, broker.ErrInvalidApproval) {
+					t.Fatalf("expected ErrInvalidApproval when policy changed during verification, got %v", pErr)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for ProposeVerified to return")
+			}
+			if exec.calls.Load() != 0 {
+				t.Fatalf("SECURITY FAILURE: executor called %d times after SetApprovalTier(strict)", exec.calls.Load())
+			}
+			if tc.respectCtxDone && !verifyCtxCancelled.Load() {
+				t.Fatal("expected SetApprovalTier to cancel in-flight verify context")
+			}
+		})
+	}
+}

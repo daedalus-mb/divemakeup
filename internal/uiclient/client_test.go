@@ -681,3 +681,152 @@ func TestLauncherClientExecTaskIntentsRoundTrip(t *testing.T) {
 		t.Fatalf("CancelExecTask unexpected: st=%+v err=%v", canSt, err)
 	}
 }
+
+func TestLauncherClientWave1BApprovalTierSettingsAndTicket(t *testing.T) {
+	dir, err := os.MkdirTemp("", "dv-uic-w1b-")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	peer := ipc.PeerIdentity{PID: os.Getpid(), BinaryPath: "/test/dive"}
+	auth := ipc.NewAuthenticator(30 * time.Second)
+	secLauncher, err := auth.RegisterPrincipal("ui-w1b-1", domain.RoleUI, peer)
+	if err != nil {
+		t.Fatalf("register launcher: %v", err)
+	}
+	secBroker, err := auth.RegisterPrincipal("ui-w1b-b", domain.RoleUI, peer)
+	if err != nil {
+		t.Fatalf("register broker: %v", err)
+	}
+
+	var gotWantTicket bool
+	var gotEnableTier string
+	var gotSetTier string
+	var gotSettingsTarget string
+	sock := filepath.Join(dir, "w1b.sock")
+	srv, err := ipc.NewServer(ipc.ServerConfig{
+		SocketPath:    sock,
+		Authenticator: auth,
+		PeerInspector: func(_ net.Conn) (ipc.PeerIdentity, error) { return peer, nil },
+		Handler: func(_ context.Context, _ ipc.VerifiedPrincipal, msgType string, payload []byte) (any, error) {
+			switch msgType {
+			case ipc.MsgBrokerStatus:
+				return ipc.BrokerStatusResponse{
+					SessionID:    "s-w1b",
+					Epoch:        2,
+					ApprovalTier: "strict",
+				}, nil
+			case ipc.MsgUserIntent:
+				var req ipc.UserIntentRequest
+				_ = json.Unmarshal(payload, &req)
+				switch req.Action {
+				case "status":
+					gotWantTicket = req.WantBrokerTicket
+					return ipc.UserIntentResponse{
+						Mode:             "controlled_exec",
+						BrokerReady:      true,
+						BrokerTicketPath: "/tmp/ui-read.ticket",
+						ApprovalTier:     "relaxed_safe",
+						LastErrorCode:    "macos_accessibility_required",
+					}, nil
+				case "enable_execution":
+					gotEnableTier = req.ApprovalTier
+					return ipc.UserIntentResponse{
+						Mode:         "controlled_exec",
+						BrokerReady:  true,
+						ApprovalTier: req.ApprovalTier,
+					}, nil
+				case "set_approval_tier":
+					gotSetTier = req.ApprovalTier
+					return ipc.UserIntentResponse{
+						Mode:         "controlled_exec",
+						BrokerReady:  true,
+						ApprovalTier: req.ApprovalTier,
+					}, nil
+				case "open_os_execution_settings":
+					gotSettingsTarget = req.Target
+					return ipc.UserIntentResponse{Mode: "tutor", Detail: "ok"}, nil
+				default:
+					return nil, ipc.ErrForbiddenRole
+				}
+			default:
+				return nil, ipc.ErrForbiddenRole
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	lTicket := filepath.Join(dir, "ui-w1b.ticket")
+	if err := ipc.WriteTicketFileExclusive(lTicket, ipc.Ticket{
+		PrincipalID: "ui-w1b-1",
+		Role:        domain.RoleUI,
+		SocketPath:  sock,
+		SecretHex:   hex.EncodeToString(secLauncher),
+	}); err != nil {
+		t.Fatalf("write launcher ticket: %v", err)
+	}
+	bTicket := filepath.Join(dir, "ui-w1b-b.ticket")
+	if err := ipc.WriteTicketFileExclusive(bTicket, ipc.Ticket{
+		PrincipalID: "ui-w1b-b",
+		Role:        domain.RoleUI,
+		SocketPath:  sock,
+		SecretHex:   hex.EncodeToString(secBroker),
+	}); err != nil {
+		t.Fatalf("write broker ticket: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	lc, err := DialLauncherTicket(ctx, lTicket)
+	if err != nil {
+		t.Fatalf("DialLauncherTicket: %v", err)
+	}
+	defer func() { _ = lc.Close() }()
+
+	st, err := lc.StatusWithBrokerTicket(ctx)
+	if err != nil || !gotWantTicket || st.BrokerTicketPath != "/tmp/ui-read.ticket" || st.ApprovalTier != "relaxed_safe" || st.LastErrorCode != "macos_accessibility_required" {
+		t.Fatalf("StatusWithBrokerTicket unexpected: st=%+v wantTicket=%v err=%v", st, gotWantTicket, err)
+	}
+
+	if _, err := lc.EnableExecutionWithTier(ctx, false, "strict"); err == nil {
+		t.Fatal("expected EnableExecutionWithTier(false) rejected")
+	}
+	en, err := lc.EnableExecutionWithTier(ctx, true, " strict ")
+	if err != nil || gotEnableTier != "strict" || en.ApprovalTier != "strict" {
+		t.Fatalf("EnableExecutionWithTier unexpected: en=%+v got=%q err=%v", en, gotEnableTier, err)
+	}
+
+	if _, err := lc.SetApprovalTier(ctx, "   "); err == nil {
+		t.Fatal("expected empty SetApprovalTier rejected")
+	}
+	tierSt, err := lc.SetApprovalTier(ctx, "standard")
+	if err != nil || gotSetTier != "standard" || tierSt.ApprovalTier != "standard" {
+		t.Fatalf("SetApprovalTier unexpected: st=%+v got=%q err=%v", tierSt, gotSetTier, err)
+	}
+
+	for _, bad := range []string{"", "camera", "accessibility;whoami", "ACCESSIBILITY"} {
+		if err := lc.OpenOSExecutionSettings(ctx, bad); err == nil {
+			t.Fatalf("expected invalid target %q rejected", bad)
+		}
+	}
+	if err := lc.OpenOSExecutionSettings(ctx, "accessibility"); err != nil || gotSettingsTarget != "accessibility" {
+		t.Fatalf("OpenOSExecutionSettings(accessibility) unexpected: target=%q err=%v", gotSettingsTarget, err)
+	}
+	if err := lc.OpenOSExecutionSettings(ctx, "input_monitoring"); err != nil || gotSettingsTarget != "input_monitoring" {
+		t.Fatalf("OpenOSExecutionSettings(input_monitoring) unexpected: target=%q err=%v", gotSettingsTarget, err)
+	}
+
+	bc, err := DialBrokerTicket(ctx, bTicket)
+	if err != nil {
+		t.Fatalf("DialBrokerTicket: %v", err)
+	}
+	defer func() { _ = bc.Close() }()
+	bst, err := bc.Status(ctx)
+	if err != nil || bst.ApprovalTier != "strict" {
+		t.Fatalf("BrokerReadClient.Status ApprovalTier unexpected: bst=%+v err=%v", bst, err)
+	}
+}

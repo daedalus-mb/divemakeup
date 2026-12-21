@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/web-casa/divemakeup/internal/buildflags"
 	"github.com/web-casa/divemakeup/internal/config"
 )
 
@@ -16,7 +17,7 @@ const (
 	QuickSettingsDrawerWidth = 368
 	// MaxCustomInstructionsRunes caps user-entered guidance instructions safely.
 	MaxCustomInstructionsRunes = 2000
-	defaultQuickSettingsVer    = "v0.7.5"
+	defaultQuickSettingsVer    = "v0.7.6"
 )
 
 // QuickSettingsPage identifies the active page inside the inline Quick Settings drawer.
@@ -98,12 +99,20 @@ type QuickSettingsState struct {
 	OnLangChange         func(lang Language)
 
 	// Row 4: Safety
-	CloudConsentActive   *ui.Signal[bool]
-	CloudConsentSummary  *ui.Signal[string]
-	SessionBudgetSummary *ui.Signal[string]
-	OnRevokeAIConsent    func()
+	ExecMode               *ui.Signal[bool]
+	ApprovalTier           *ui.Signal[string]
+	LauncherConnected      *ui.Signal[bool]
+	ExecPermNeeded         *ui.Signal[string]
+	CloudConsentActive     *ui.Signal[bool]
+	CloudConsentSummary    *ui.Signal[string]
+	SessionBudgetSummary   *ui.Signal[string]
+	OnSelectExecPreset     func(mode config.ExecutionStartupMode, tier config.ApprovalPolicyTier)
+	OnOpenExecPermSettings func(target string)
+	OnRetryEnableExec      func()
+	OnRevokeAIConsent      func()
 
 	// Row 5: Access
+	ShowExecPermRows     bool
 	ScreenPermissionOK   *ui.Signal[bool]
 	OnOpenOSSettings     func(target string) // "screen" or "mic"
 	OnRevealAppInFinder  func()
@@ -161,9 +170,14 @@ func NewQuickSettingsStateWithLang(langSig *ui.Signal[Language]) *QuickSettingsS
 		MicPermissionOK:      ui.NewSignal(false),
 		AutoListen:           ui.NewSignal(false),
 		EarconsEnabled:       ui.NewSignal(true),
+		ExecMode:             ui.NewSignal(false),
+		ApprovalTier:         ui.NewSignal("relaxed_safe"),
+		LauncherConnected:    ui.NewSignal(false),
+		ExecPermNeeded:       ui.NewSignal(""),
 		CloudConsentActive:   ui.NewSignal(false),
 		CloudConsentSummary:  ui.NewSignal(""),
 		SessionBudgetSummary: ui.NewSignal(""),
+		ShowExecPermRows:     runtime.GOOS == "darwin",
 		ScreenPermissionOK:   ui.NewSignal(false),
 		ShortcutLabel:        ui.NewSignal(defaultShortcutForOS(runtime.GOOS)),
 		ShowIn:               ui.NewSignal(ShowInBoth),
@@ -292,8 +306,9 @@ func (st *QuickSettingsState) applyCustomInstructions() {
 	st.customInstrPending = false
 }
 
-// QuickSettingsDesiredHeight returns the tight non-clipping height for each drawer page.
-func QuickSettingsDesiredHeight(page QuickSettingsPage) int {
+// QuickSettingsDesiredHeightFor returns the tight non-clipping height for a Quick Settings page
+// given build/platform capabilities and whether an execution permission banner is currently visible.
+func QuickSettingsDesiredHeightFor(page QuickSettingsPage, masReadOnly bool, showExecPermRows bool, hasPermNeeded bool) int {
 	switch page {
 	case QSYourAI:
 		return 418
@@ -302,8 +317,17 @@ func QuickSettingsDesiredHeight(page QuickSettingsPage) int {
 	case QSVoice:
 		return 310
 	case QSSafety:
-		return 280
+		if masReadOnly {
+			return 190
+		}
+		if hasPermNeeded {
+			return 376
+		}
+		return 320
 	case QSAccess:
+		if !masReadOnly && showExecPermRows {
+			return 440
+		}
 		return 310
 	case QSShortcut:
 		return 230
@@ -312,6 +336,11 @@ func QuickSettingsDesiredHeight(page QuickSettingsPage) int {
 	default:
 		return 524 // 8 crisp rows matching ~/jietu/002.png + compact motion cycle control with >= 13px typography.
 	}
+}
+
+// QuickSettingsDesiredHeight returns the tight non-clipping height for each drawer page.
+func QuickSettingsDesiredHeight(page QuickSettingsPage) int {
+	return QuickSettingsDesiredHeightFor(page, buildflags.DisableControlledExecution, runtime.GOOS == "darwin", true)
 }
 
 func nextActionMotionMode(mode config.ActionMotionMode) config.ActionMotionMode {
@@ -501,11 +530,23 @@ func renderQSRoot(state *QuickSettingsState, rad RadiusSpec) {
 	renderGlacierDivider()
 
 	// Row 4: Safety
-	safetyTitle, safetySub := v.QSSafety, v.QSSafetyRO
-	if state.CloudConsentActive != nil && state.CloudConsentActive.Get() {
+	safetyTitle, safetySub, safetyColor := v.QSSafety, v.QSSafetyRO, tokInkMuted
+	if !buildflags.DisableControlledExecution && state.ExecMode != nil && state.ExecMode.Get() {
+		v76 := v076For(lang)
+		tier := ""
+		if state.ApprovalTier != nil {
+			tier = strings.ToLower(strings.TrimSpace(state.ApprovalTier.Get()))
+		}
+		if tier == "" || tier == string(config.ApprovalPolicyRelaxedSafe) {
+			safetySub = v76.QSSafetyAuto
+		} else {
+			safetySub = v76.QSSafetyApproval
+		}
+		safetyColor = tokStatusWarnFg
+	} else if state.CloudConsentActive != nil && state.CloudConsentActive.Get() {
 		safetySub = v.QSSafetyROCloud
 	}
-	renderQSRow(safetyTitle, safetySub, tokInkMuted, "", rad, func() { state.goPage(QSSafety) })
+	renderQSRow(safetyTitle, safetySub, safetyColor, "", rad, func() { state.goPage(QSSafety) })
 	renderGlacierDivider()
 
 	// Row 5: Access
@@ -877,6 +918,7 @@ func renderQSVoice(state *QuickSettingsState, rad RadiusSpec) {
 func renderQSSafety(state *QuickSettingsState, rad RadiusSpec) {
 	lang := state.effectiveLang()
 	v := v070For(lang)
+	v76 := v076For(lang)
 	title := v.QSSafety
 	floorTitle := v.QSSafetyFloorTitle
 	floorBody := v.QSSafetyFloorBody
@@ -887,6 +929,98 @@ func renderQSSafety(state *QuickSettingsState, rad RadiusSpec) {
 	renderQSSubHeader(state, title, rad)
 
 	ui.Column().Style(s.Width(s.Fill), s.Padding(s.Pad(10, 12)), s.Gap(10)).Children(func() {
+		if buildflags.DisableControlledExecution {
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.Padding(s.Pad(8, 10)),
+				s.Radius(rad.Input),
+				s.Background(tokSurfaceSubtle),
+				s.BorderWidth(1),
+				s.BorderColor(tokBorder),
+			).Children(func() {
+				ui.Text(v76.ExecMASReadOnlyNote).Style(s.FontSize(CaptionFontSize), s.TextColor(tokInkSecondary))
+			})
+		} else {
+			execOn := state.ExecMode != nil && state.ExecMode.Get()
+			rawTier := ""
+			if state.ApprovalTier != nil {
+				rawTier = strings.ToLower(strings.TrimSpace(state.ApprovalTier.Get()))
+			}
+			isAuto := execOn && (rawTier == "" || rawTier == string(config.ApprovalPolicyRelaxedSafe))
+			isApproval := execOn && !isAuto
+			isReadOnly := !execOn
+
+			curTier := config.ApprovalPolicyTier(normalizeKnownApprovalTier(rawTier))
+			approvalTier := curTier
+			if approvalTier != config.ApprovalPolicyStandard && approvalTier != config.ApprovalPolicyStrict {
+				approvalTier = config.ApprovalPolicyStandard
+			}
+
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(3),
+				s.Gap(3),
+				s.Radius(rad.Segment),
+				s.Background(tokSurfaceSubtle),
+				s.BorderWidth(1),
+				s.BorderColor(tokBorder),
+			).Children(func() {
+				seg := func(label string, active bool, activeSpec execModeBadgeVisualSpec, mode config.ExecutionStartupMode, nextTier config.ApprovalPolicyTier) {
+					bg := s.Transparent
+					fg := tokInkSecondary
+					border := s.Transparent
+					fw := s.Medium
+					if active {
+						bg = activeSpec.bg
+						fg = activeSpec.fg
+						border = activeSpec.border
+						fw = s.Semibold
+					}
+					ui.Box().Style(
+						s.Grow(1),
+						s.MinWidth(0),
+						s.Padding(s.Pad(6, 6)),
+						s.Radius(max(rad.Segment-2, 4)),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Background(bg),
+						s.BorderWidth(1),
+						s.BorderColor(border),
+						s.Cursor(s.CursorPointer),
+						motionState,
+					).Label(label).OnClick(func() {
+						if state.OnSelectExecPreset != nil {
+							state.OnSelectExecPreset(mode, nextTier)
+						}
+					}).Children(func() {
+						ui.Text(label).Style(s.FontSize(CaptionFontSize), s.FontWeight(fw), s.TextColor(fg), s.NoWrap(true))
+					})
+				}
+				seg(v76.ModeBadgeAuto, isAuto, execModeBadgeVisual(lang, true, string(config.ApprovalPolicyRelaxedSafe)), config.ExecutionModeAuto, config.ApprovalPolicyRelaxedSafe)
+				seg(v76.ModeBadgeApproval, isApproval, execModeBadgeVisual(lang, true, string(approvalTier)), config.ExecutionModeApproval, approvalTier)
+				seg(v76.ModeBadgeReadOnly, isReadOnly, execModeBadgeVisual(lang, false, string(curTier)), config.ExecutionModeReadOnly, curTier)
+			})
+
+			if state.ExecPermNeeded != nil {
+				if target := normalizeExecPermTarget(state.ExecPermNeeded.Get()); target != "" {
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.Padding(s.Pad(8, 10)),
+						s.Gap(6),
+						s.Radius(rad.Input),
+						s.Background(tokStatusWarnBg),
+						s.BorderWidth(1),
+						s.BorderColor(s.LightDark(s.Hex("#FDE68A"), s.RGBA(245, 158, 11, 0.38))),
+					).Children(func() {
+						ui.Text(execPermNeededDesc(lang, target)).Style(s.FontSize(CaptionFontSize), s.TextColor(tokStatusWarnFg))
+						ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+							renderExecPermButtons(lang, target, rad, true, state.OnOpenExecPermSettings, state.OnRetryEnableExec)
+						})
+					})
+				}
+			}
+		}
+
 		ui.Column().Style(
 			s.Width(s.Fill),
 			s.Padding(s.Pad(10, 12)),
@@ -980,6 +1114,35 @@ func renderQSAccess(state *QuickSettingsState, rad RadiusSpec) {
 	ui.Column().Style(s.Width(s.Fill), s.Padding(s.Pad(10, 12)), s.Gap(8)).Children(func() {
 		permRow(screenLbl, screenOK, false, "screen")
 		permRow(micLbl, micOK, voiceOff, "mic")
+		if !buildflags.DisableControlledExecution && state.ShowExecPermRows {
+			v76 := v076For(lang)
+			execPermRow := func(label, target string) {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(s.Pad(10, 12)),
+					s.Gap(8),
+					s.Align(s.Center),
+					s.Radius(rad.Input),
+					s.Background(tokSurface),
+					s.BorderWidth(1),
+					s.BorderColor(tokBorder),
+				).Children(func() {
+					ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+						ui.Text(label).Style(s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary))
+						ui.Text(v76.AccessExecPermSub).Style(s.FontSize(CaptionFontSize), s.TextColor(tokInkMuted))
+					})
+					ui.Row().Style(styleGhostPillBtn, s.Padding(s.Pad(5, 10)), s.Radius(rad.Button)).Label(openBtn + " " + label).OnClick(func() {
+						if state.OnOpenExecPermSettings != nil {
+							state.OnOpenExecPermSettings(target)
+						}
+					}).Children(func() {
+						ui.Text(openBtn).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+					})
+				})
+			}
+			execPermRow(v76.AccessAccessibilityLabel, "accessibility")
+			execPermRow(v76.AccessInputMonLabel, "input_monitoring")
+		}
 		if runtime.GOOS == "darwin" || state.OnRevealAppInFinder != nil {
 			ui.Row().Style(styleGhostPillBtn, s.Width(s.Fill), s.Radius(rad.Button)).Label(finderBtn).OnClick(func() {
 				if state.OnRevealAppInFinder != nil {

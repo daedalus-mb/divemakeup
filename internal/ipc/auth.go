@@ -53,6 +53,7 @@ const (
 	MsgEmergencyStop        = "emergency.stop"
 	MsgBrokerStatus         = "broker.status"
 	MsgBrokerShutdown       = "broker.shutdown"
+	MsgSetApprovalTier      = "broker.set_approval_tier"
 	MsgProvisionPeer        = "peer.provision"
 	MsgTaskList             = "task.list"
 	MsgTaskSteps            = "task.steps"
@@ -531,8 +532,8 @@ func roleAllowsMessage(role domain.PrincipalRole, msgType string) bool {
 	case MsgApprovalDecision, MsgApprovalSubscribe, MsgApprovalWindowBounds:
 		// ONLY the isolated minimal approval process may subscribe to challenges, report its window bounds, or submit approval decisions.
 		return role == domain.RoleApproval
-	case MsgProvisionPeer, MsgBrokerShutdown:
-		// ONLY the verified parent launcher orchestrator may provision sibling peers or request graceful drain.
+	case MsgProvisionPeer, MsgBrokerShutdown, MsgSetApprovalTier:
+		// ONLY the verified parent launcher orchestrator may provision sibling peers, request graceful drain, or switch approval tier.
 		return role == domain.RoleLauncher
 	case MsgActionProposal, MsgActionResult, MsgCancelAction, MsgLeaseAcquire, MsgLeaseRelease:
 		// Strict ADR-0003/0004 separation: ONLY RoleRuntime and RoleMCP may hold write leases, propose, poll action results, or cancel.

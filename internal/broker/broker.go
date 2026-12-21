@@ -261,6 +261,7 @@ type SafetyBroker struct {
 	inflightCancel   context.CancelFunc
 	inflightActionID string
 	inflightLeaseGen uint64
+	inflightIsVerify bool
 
 	mu                      sync.Mutex
 	writeOwnerID            string
@@ -428,9 +429,19 @@ func (b *SafetyBroker) PolicyRevision() uint64 {
 	return b.policyRevision.Load()
 }
 
-// BumpPolicyRevision increments the policy version, automatically invalidating all older pending approvals.
+// BumpPolicyRevision increments the policy version, cancels any in-flight verification context,
+// and automatically invalidates all older pending approvals.
 func (b *SafetyBroker) BumpPolicyRevision() uint64 {
 	rev := b.policyRevision.Add(1)
+	b.cancelMu.Lock()
+	var verifyCancel context.CancelFunc
+	if b.inflightIsVerify {
+		verifyCancel = b.inflightCancel
+	}
+	b.cancelMu.Unlock()
+	if verifyCancel != nil {
+		verifyCancel()
+	}
 	b.mu.Lock()
 	for id, ch := range b.challenges {
 		if ch.policyRevision != rev {
@@ -461,24 +472,50 @@ func (b *SafetyBroker) SetTakeoverMonitorHealthy(healthy bool) {
 	}
 }
 
-// SetApprovalTier updates the active approval tier (rejecting forbidden "never" tier fail-closed)
-// and bumps policyRevision so pending challenges cannot bypass the updated policy.
+// ApprovalTier returns the active approval tier (defaulting to ApprovalTierStandard if unset).
+func (b *SafetyBroker) ApprovalTier() ApprovalTier {
+	b.mu.Lock()
+	pol := b.approvalPolicy
+	b.mu.Unlock()
+	if pol == nil {
+		return ApprovalTierStandard
+	}
+	return pol.Tier()
+}
+
+// SetApprovalTier updates the active approval tier (rejecting forbidden "never" tier fail-closed
+// and rejecting updates while draining) and bumps policyRevision so pending or in-flight
+// verifications cannot bypass the updated policy.
 func (b *SafetyBroker) SetApprovalTier(tier ApprovalTier) error {
+	if b.draining.Load() {
+		return ErrBrokerDraining
+	}
+	b.mu.Lock()
+	if b.draining.Load() {
+		b.mu.Unlock()
+		return ErrBrokerDraining
+	}
 	if b.approvalPolicy == nil {
 		b.approvalPolicy = NewApprovalPolicyController()
 	}
 	if err := b.approvalPolicy.SetTier(tier); err != nil {
+		b.mu.Unlock()
 		return err
 	}
+	b.conservativeMode.Store(tier != ApprovalTierRelaxedSafe)
+	b.mu.Unlock()
 	b.BumpPolicyRevision()
 	return nil
 }
 
 // ResetApprovalPolicyOnModelSwitch restores standard approval tier whenever the model changes.
 func (b *SafetyBroker) ResetApprovalPolicyOnModelSwitch() {
+	b.mu.Lock()
 	if b.approvalPolicy != nil {
 		b.approvalPolicy.ResetOnModelSwitch()
 	}
+	b.conservativeMode.Store(true)
+	b.mu.Unlock()
 	b.BumpPolicyRevision()
 }
 
@@ -1750,14 +1787,19 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 		// HandleTakeover aborts settle or slow capture in <1ms and bounded by MaxPreDispatchSampleTimeout.
 		verifyCtx, verifyCancel := context.WithTimeout(ctx, MaxPreDispatchSampleTimeout+b.preDispatchSettleDelay)
 		b.cancelMu.Lock()
-		if b.draining.Load() || b.stopping.Load() || !b.monitorHealthy.Load() || !b.epochs.IsValid(proposal.Epoch) {
+		if b.draining.Load() || b.stopping.Load() || !b.monitorHealthy.Load() || !b.epochs.IsValid(proposal.Epoch) || policyRev != b.policyRevision.Load() {
+			revChanged := !b.draining.Load() && !b.stopping.Load() && b.monitorHealthy.Load() && b.epochs.IsValid(proposal.Epoch) && policyRev != b.policyRevision.Load()
 			b.cancelMu.Unlock()
 			verifyCancel()
+			if revChanged {
+				return failDispatch("policy revision changed before dispatch", ErrInvalidApproval)
+			}
 			return failDispatch(ErrStaleEpoch.Error(), ErrStaleEpoch)
 		}
 		b.inflightCancel = verifyCancel
 		b.inflightActionID = proposal.ActionID
 		b.inflightLeaseGen = leaseGen
+		b.inflightIsVerify = true
 		b.cancelMu.Unlock()
 		activeVerifyCancel = verifyCancel
 
@@ -1799,6 +1841,9 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 				return domain.ActionResult{}, esc
 			}
 			if ctxErr := verifyCtx.Err(); ctxErr != nil {
+				if policyRev != b.policyRevision.Load() {
+					return failDispatch("policy revision changed before execute", ErrInvalidApproval)
+				}
 				return failDispatch(fmt.Sprintf("pre-dispatch patch verify cancelled/expired: %v", ctxErr), fmt.Errorf("%w: %v", ErrTargetVerification, ctxErr))
 			}
 			if pErr != nil {
@@ -1820,6 +1865,9 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 			}
 			// Fail closed even if a slow verifier ignored verifyCtx cancellation and returned late (Codex A P1-3).
 			if ctxErr := verifyCtx.Err(); ctxErr != nil {
+				if policyRev != b.policyRevision.Load() {
+					return failDispatch("policy revision changed before execute", ErrInvalidApproval)
+				}
 				return failDispatch(fmt.Sprintf("pre-dispatch target verification cancelled/expired: %v", ctxErr), fmt.Errorf("%w: %v", ErrTargetVerification, ctxErr))
 			}
 			if err != nil {
@@ -1968,10 +2016,13 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 	}
 	execCtx, cancel := context.WithCancel(ctx)
 	b.cancelMu.Lock()
-	if b.draining.Load() || b.stopping.Load() || !b.monitorHealthy.Load() || !b.epochs.IsValid(proposal.Epoch) {
+	if b.draining.Load() || b.stopping.Load() || !b.monitorHealthy.Load() || !b.epochs.IsValid(proposal.Epoch) || policyRev != b.policyRevision.Load() {
+		drainingNow := b.draining.Load()
+		staleNow := b.stopping.Load() || !b.monitorHealthy.Load() || !b.epochs.IsValid(proposal.Epoch)
 		b.inflightCancel = nil
 		b.inflightActionID = ""
 		b.inflightLeaseGen = 0
+		b.inflightIsVerify = false
 		b.cancelMu.Unlock()
 		if activeVerifyCancel != nil {
 			activeVerifyCancel()
@@ -1980,16 +2031,21 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 		cancel()
 		rollbackPendingHolds()
 		denyVisualIfPending()
-		if b.draining.Load() {
+		if drainingNow {
 			finishAction(domain.OutcomeRejected, ErrBrokerDraining.Error())
 			return b.rejected(proposal, ErrBrokerDraining.Error()), ErrBrokerDraining
 		}
-		finishAction(domain.OutcomeRejected, ErrStaleEpoch.Error())
-		return b.rejected(proposal, ErrStaleEpoch.Error()), ErrStaleEpoch
+		if staleNow {
+			finishAction(domain.OutcomeRejected, ErrStaleEpoch.Error())
+			return b.rejected(proposal, ErrStaleEpoch.Error()), ErrStaleEpoch
+		}
+		finishAction(domain.OutcomeRejected, "policy revision changed before execute")
+		return b.rejected(proposal, "policy revision changed before execute"), ErrInvalidApproval
 	}
 	b.inflightCancel = cancel
 	b.inflightActionID = proposal.ActionID
 	b.inflightLeaseGen = leaseGen
+	b.inflightIsVerify = false
 	b.cancelMu.Unlock()
 	if activeVerifyCancel != nil {
 		activeVerifyCancel()
@@ -2291,6 +2347,7 @@ func (b *SafetyBroker) waitForPostApprovalFocus(
 	b.inflightCancel = waitCancel
 	b.inflightActionID = proposal.ActionID
 	b.inflightLeaseGen = leaseGen
+	b.inflightIsVerify = true
 	b.cancelMu.Unlock()
 	defer func() {
 		b.clearInflightCancel()
@@ -2306,6 +2363,9 @@ func (b *SafetyBroker) waitForPostApprovalFocus(
 			return ErrInvalidApproval
 		}
 		if err := waitCtx.Err(); err != nil {
+			if policyRev != b.policyRevision.Load() {
+				return ErrInvalidApproval
+			}
 			if lastErr != nil {
 				return lastErr
 			}
@@ -2323,6 +2383,9 @@ func (b *SafetyBroker) waitForPostApprovalFocus(
 		select {
 		case <-waitCtx.Done():
 			timer.Stop()
+			if policyRev != b.policyRevision.Load() {
+				return ErrInvalidApproval
+			}
 			return lastErr
 		case <-timer.C:
 		}
@@ -2454,6 +2517,7 @@ func (b *SafetyBroker) setInflightCancel(actionID string, leaseGen uint64, cance
 	b.inflightCancel = cancel
 	b.inflightActionID = actionID
 	b.inflightLeaseGen = leaseGen
+	b.inflightIsVerify = false
 	b.cancelMu.Unlock()
 }
 
@@ -2462,6 +2526,7 @@ func (b *SafetyBroker) clearInflightCancel() {
 	b.inflightCancel = nil
 	b.inflightActionID = ""
 	b.inflightLeaseGen = 0
+	b.inflightIsVerify = false
 	b.cancelMu.Unlock()
 }
 

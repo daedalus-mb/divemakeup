@@ -622,24 +622,20 @@ func TestV075VendorFallbackResolutionAndImageConsent(t *testing.T) {
 		t.Fatalf("unexpected custom loopback resolution: source=%q ep=%q keyLen=%d", loopResParsed.Source, loopResParsed.Endpoint, len(loopResParsed.APIKey))
 	}
 
-	// 5. shouldSendPlannerImages policy for vendor_fallback (SendImage opt-in + capability-scoped :screen consent).
+	// 5. shouldSendPlannerImages policy for vendor_fallback & config.provider.custom (v0.7.6:
+	// auto-send screenshots in execution mode without extra Planner.SendImage toggle when on
+	// loopback or when capability-scoped "<provider>:screen" consent is granted; never accept legacy
+	// unscoped provider IDs and never bypass ax_only).
 	imgCfg := config.DefaultConfig()
 	imgCfg.Provider.Active = config.ProviderOpenAI
 	cloudRes := resolvedClassicPlanner{Source: "vendor_fallback", Endpoint: "https://api.openai.com/v1/chat/completions"}
 	loopRes := resolvedClassicPlanner{Source: "vendor_fallback", Endpoint: "http://127.0.0.1:11434/v1/chat/completions"}
 
 	if shouldSendPlannerImages(imgCfg, cloudRes, "vlm_only") {
-		t.Fatal("vendor_fallback cloud MUST NOT upload images when SendImage=false")
-	}
-	if shouldSendPlannerImages(imgCfg, loopRes, "vlm_only") {
-		t.Fatal("vendor_fallback loopback MUST NOT bypass SendImage=false")
-	}
-	imgCfg.Planner.SendImage = true
-	if shouldSendPlannerImages(imgCfg, cloudRes, "vlm_only") {
 		t.Fatal("vendor_fallback cloud MUST NOT upload images without capability-scoped consent")
 	}
 	if !shouldSendPlannerImages(imgCfg, loopRes, "vlm_only") {
-		t.Fatal("vendor_fallback loopback should allow images when SendImage=true and grounding != ax_only")
+		t.Fatal("vendor_fallback loopback should automatically allow images when grounding != ax_only")
 	}
 	if shouldSendPlannerImages(imgCfg, loopRes, string(config.GroundingModeAXOnly)) {
 		t.Fatal("ax_only MUST block vendor_fallback images even on loopback")
@@ -651,20 +647,20 @@ func TestV075VendorFallbackResolutionAndImageConsent(t *testing.T) {
 	}
 	imgCfg.Privacy.GrantAIProviderConsent("openai:screen")
 	if !shouldSendPlannerImages(imgCfg, cloudRes, "vlm_only") {
-		t.Fatal("SendImage=true with \"openai:screen\" on openai vendor fallback MUST return true")
+		t.Fatal("\"openai:screen\" on openai vendor fallback MUST return true without Planner.SendImage")
 	}
 	if shouldSendPlannerImages(imgCfg, cloudRes, string(config.GroundingModeAXOnly)) {
 		t.Fatal("ax_only MUST block vendor_fallback cloud images even with :screen consent")
 	}
 
-	// Qwen capability-scoped screen consent cases.
+	// Qwen capability-scoped screen consent cases (no separate Planner.SendImage required).
 	qwenCfg := config.DefaultConfig()
 	qwenCfg.Provider.Active = config.ProviderQwen
 	qwenRes := resolvedClassicPlanner{Source: "vendor_fallback", Endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"}
 	qwenCfg.Planner.SendImage = false
 	qwenCfg.Privacy.GrantAIProviderConsent("qwen:screen")
-	if shouldSendPlannerImages(qwenCfg, qwenRes, "vlm_only") {
-		t.Fatal("SendImage=false with qwen:screen MUST return false")
+	if !shouldSendPlannerImages(qwenCfg, qwenRes, "vlm_only") {
+		t.Fatal("SendImage=false with qwen:screen MUST return true on vendor_fallback")
 	}
 	qwenLegacyCfg := config.DefaultConfig()
 	qwenLegacyCfg.Provider.Active = config.ProviderQwen
@@ -673,9 +669,43 @@ func TestV075VendorFallbackResolutionAndImageConsent(t *testing.T) {
 	if shouldSendPlannerImages(qwenLegacyCfg, qwenRes, "vlm_only") {
 		t.Fatal("SendImage=true with legacy unscoped \"qwen\" MUST return false")
 	}
-	qwenCfg.Planner.SendImage = true
-	if !shouldSendPlannerImages(qwenCfg, qwenRes, "vlm_only") {
-		t.Fatal("SendImage=true with \"qwen:screen\" MUST return true")
+
+	// Custom primary provider cases (mirrors internal/ui/ai_consent.go host classification).
+	customCfg := config.DefaultConfig()
+	customCfg.Provider.Active = config.ProviderCustom
+	customDeepSeekRes := resolvedClassicPlanner{Source: "config.provider.custom", Endpoint: "https://api.deepseek.com/v1/chat/completions"}
+	customUnknownRes := resolvedClassicPlanner{Source: "config.provider.custom", Endpoint: "https://llm.example.org/v1/chat/completions"}
+	customLoopRes := resolvedClassicPlanner{Source: "config.provider.custom", Endpoint: "http://127.0.0.1:11434/v1/chat/completions"}
+	if !shouldSendPlannerImages(customCfg, customLoopRes, "vlm_only") {
+		t.Fatal("config.provider.custom loopback should allow images automatically")
+	}
+	if shouldSendPlannerImages(customCfg, customLoopRes, string(config.GroundingModeAXOnly)) {
+		t.Fatal("ax_only MUST block config.provider.custom loopback images")
+	}
+	if shouldSendPlannerImages(customCfg, customDeepSeekRes, "vlm_only") {
+		t.Fatal("config.provider.custom DeepSeek without :screen consent MUST return false")
+	}
+	customCfg.Privacy.GrantAIProviderConsent("deepseek")
+	if shouldSendPlannerImages(customCfg, customDeepSeekRes, "vlm_only") {
+		t.Fatal("legacy unscoped \"deepseek\" MUST NOT authorize custom screenshot uploads")
+	}
+	customCfg.Privacy.GrantAIProviderConsent("deepseek:screen")
+	if !shouldSendPlannerImages(customCfg, customDeepSeekRes, "vlm_only") {
+		t.Fatal("\"deepseek:screen\" MUST authorize config.provider.custom DeepSeek screenshot uploads")
+	}
+	if shouldSendPlannerImages(customCfg, customUnknownRes, "vlm_only") {
+		t.Fatal("custom unknown host without custom:<host>:screen MUST return false")
+	}
+	customCfg.Privacy.GrantAIProviderConsent("custom:llm.example.org:screen")
+	if !shouldSendPlannerImages(customCfg, customUnknownRes, "vlm_only") {
+		t.Fatal("\"custom:llm.example.org:screen\" MUST authorize custom unknown host screenshot uploads")
+	}
+	// Even with Planner.SendImage=true, missing :screen consent on config.provider.custom must stay blocked.
+	customNoConsent := config.DefaultConfig()
+	customNoConsent.Provider.Active = config.ProviderCustom
+	customNoConsent.Planner.SendImage = true
+	if shouldSendPlannerImages(customNoConsent, customDeepSeekRes, "vlm_only") {
+		t.Fatal("config.provider.custom without :screen consent MUST stay blocked even when Planner.SendImage=true")
 	}
 }
 

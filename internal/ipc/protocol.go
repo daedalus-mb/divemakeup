@@ -314,7 +314,19 @@ type BrokerStatusResponse struct {
 	Draining        bool                  `json:"draining,omitempty"`
 	WriteOwnerID    string                `json:"write_owner_id,omitempty"`
 	LedgerHasOwned  bool                  `json:"ledger_has_owned"`
+	ApprovalTier    string                `json:"approval_tier,omitempty"`
 	ActionVisual    *ActionVisualFeedback `json:"action_visual,omitempty"`
+}
+
+// SetApprovalTierRequest updates SafetyBroker's active approval tier (RoleLauncher-only).
+// Forbidden bypass tiers such as "never" are rejected fail-closed.
+type SetApprovalTierRequest struct {
+	Tier string `json:"tier"`
+}
+
+// SetApprovalTierResponse confirms SafetyBroker's effective approval tier after an update.
+type SetApprovalTierResponse struct {
+	Tier string `json:"tier"`
 }
 
 // ProvisionPeerRequest is sent ONLY by the sole authenticated RoleLauncher to register a verified
@@ -406,8 +418,11 @@ type ExecTaskStatusPayload struct {
 
 // UserIntentRequest is accepted ONLY by cmd/dive-launcher's local control server from RoleUI.
 type UserIntentRequest struct {
-	Action              string   `json:"action"` // "status" | "enable_execution" | "disable_execution" | "emergency_stop" | "local_llm_status" | "local_llm_download" | "local_llm_cancel" | "local_llm_start" | "local_llm_stop" | "reveal_app_in_finder" | "run_exec_task" | "exec_task_status" | "cancel_exec_task"
+	Action              string   `json:"action"` // "status" | "enable_execution" | "disable_execution" | "emergency_stop" | "set_approval_tier" | "open_os_execution_settings" | "local_llm_status" | "local_llm_download" | "local_llm_cancel" | "local_llm_start" | "local_llm_stop" | "reveal_app_in_finder" | "run_exec_task" | "exec_task_status" | "cancel_exec_task"
 	ConsentAcknowledged bool     `json:"consent_acknowledged,omitempty"`
+	ApprovalTier        string   `json:"approval_tier,omitempty"`
+	Target              string   `json:"target,omitempty"`
+	WantBrokerTicket    bool     `json:"want_broker_ticket,omitempty"`
 	ModelID             string   `json:"model_id,omitempty"`
 	CustomGGUFPath      string   `json:"custom_gguf_path,omitempty"`
 	CustomMMProjPath    string   `json:"custom_mmproj_path,omitempty"`
@@ -429,6 +444,8 @@ type UserIntentResponse struct {
 	BrokerTicketPath string                 `json:"broker_ticket_path,omitempty"`
 	ApprovalPID      int                    `json:"approval_pid,omitempty"`
 	BrokerReady      bool                   `json:"broker_ready"`
+	ApprovalTier     string                 `json:"approval_tier,omitempty"`
+	LastErrorCode    string                 `json:"last_error_code,omitempty"`
 	Detail           string                 `json:"detail,omitempty"`
 	LocalLLM         *LocalLLMStatusPayload `json:"local_llm,omitempty"`
 	ExecTask         *ExecTaskStatusPayload `json:"exec_task,omitempty"`

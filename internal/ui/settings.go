@@ -190,6 +190,9 @@ type SettingsState struct {
 	HandsFree            *ui.Signal[bool]
 	LauncherConnected    *ui.Signal[bool]
 	ExecMode             *ui.Signal[bool]
+	ExecStartupMode      *ui.Signal[config.ExecutionStartupMode]
+	ExecApprovalTier     *ui.Signal[config.ApprovalPolicyTier]
+	ExecPermNeeded       *ui.Signal[string]
 	OutputRoute          *ui.Signal[string]
 	ToggleMaxSecs        *ui.Signal[string]
 	ProtectTerminal      *ui.Signal[bool]
@@ -247,6 +250,9 @@ type SettingsState struct {
 	OnContext                         func(ctx *ui.Context)
 	OnRequestEnableExec               func()
 	OnRequestDisableExec              func()
+	OnApplyExecSettings               func(mode config.ExecutionStartupMode, tier config.ApprovalPolicyTier)
+	OnOpenExecPermSettings            func(target string)
+	OnRetryEnableExec                 func()
 
 	baseCfg        config.Config
 	displaysEdited bool
@@ -341,6 +347,12 @@ func NewSettingsState(langSig *ui.Signal[Language], initialCfg config.Config, ke
 		cloudURL = config.DefaultCustomBaseURL
 		cloudMod = config.DefaultCustomModel
 	}
+	execStartupMode := cfg.Execution.EffectiveStartupMode()
+	execApprovalTier := cfg.Execution.EffectiveApprovalTier()
+	if buildflags.DisableControlledExecution {
+		execStartupMode = config.ExecutionModeReadOnly
+		execApprovalTier = config.ApprovalPolicyStandard
+	}
 	builtinSkillsReg, _ := skills.NewRegistry(skills.RegistryOptions{IncludeBuiltin: true})
 	return &SettingsState{
 		Lang:                    langSig,
@@ -412,6 +424,9 @@ func NewSettingsState(langSig *ui.Signal[Language], initialCfg config.Config, ke
 		HandsFree:               ui.NewSignal(cfg.Audio.HandsFreeEnabled),
 		LauncherConnected:       ui.NewSignal(false),
 		ExecMode:                ui.NewSignal(false),
+		ExecStartupMode:         ui.NewSignal(execStartupMode),
+		ExecApprovalTier:        ui.NewSignal(execApprovalTier),
+		ExecPermNeeded:          ui.NewSignal(""),
 		OutputRoute:             ui.NewSignal(route),
 		ToggleMaxSecs:           ui.NewSignal(strconv.Itoa(cfg.Audio.MaxTogglePTTDurationSec)),
 		ProtectTerminal:         ui.NewSignal(cfg.Privacy.ProtectTerminals),
@@ -869,6 +884,16 @@ func (st *SettingsState) syncFromConfigCore(cfg config.Config, keyConfigured boo
 	st.MicEnabled.Set(clean.Audio.MicEnabled)
 	// HandsFree switch is wired to unified MicArbiter + SleepWake + EchoGate continuous capture (v0.5.1).
 	st.HandsFree.Set(clean.Audio.HandsFreeEnabled)
+	if st.ExecStartupMode != nil {
+		st.ExecStartupMode.Set(clean.Execution.EffectiveStartupMode())
+	}
+	if st.ExecApprovalTier != nil {
+		tier := clean.Execution.EffectiveApprovalTier()
+		if buildflags.DisableControlledExecution {
+			tier = config.ApprovalPolicyStandard
+		}
+		st.ExecApprovalTier.Set(tier)
+	}
 	route := string(clean.Audio.OutputRoute)
 	if route == "" {
 		route = string(config.AudioRouteUnknown)
@@ -1495,6 +1520,17 @@ func (st *SettingsState) BuildConfig() (config.Config, error) {
 	if st.LiveBarDock != nil {
 		cfg.UI.LiveBarDock = config.LiveBarDock(strings.TrimSpace(st.LiveBarDock.Get()))
 	}
+	if buildflags.DisableControlledExecution {
+		cfg.Execution.StartupMode = config.ExecutionModeReadOnly
+		cfg.Execution.ApprovalTier = config.ApprovalPolicyStandard
+	} else {
+		if st.ExecStartupMode != nil {
+			cfg.Execution.StartupMode = st.ExecStartupMode.Get()
+		}
+		if st.ExecApprovalTier != nil {
+			cfg.Execution.ApprovalTier = st.ExecApprovalTier.Get()
+		}
+	}
 	// Derive persisted Profile purely from effective configuration so BuildConfig() is 100%
 	// side-effect free and manual edits never persist a stale preset ID (Codex P1-1 / P2-3).
 	if matched := config.DetectProfile(cfg); matched != "" {
@@ -2053,6 +2089,7 @@ func RenderSettings(state *SettingsState) {
 			// Mode status & switch pill at sidebar base (Tutor <-> Controlled Execution).
 			ui.Dynamic(func() {
 				c := copyFor(state.Lang.Get())
+				v76 := v076For(state.Lang.Get())
 				execOn := !buildflags.DisableControlledExecution && state.ExecMode != nil && state.ExecMode.Get()
 				if execOn {
 					canDisable := state.OnRequestDisableExec != nil
@@ -2080,9 +2117,15 @@ func RenderSettings(state *SettingsState) {
 							}
 						})
 					}
+					pillText := v76.SidebarAuto
+					if state.ExecApprovalTier != nil {
+						if tier := state.ExecApprovalTier.Get(); tier != "" && tier != config.ApprovalPolicyRelaxedSafe {
+							pillText = v76.SidebarApproval
+						}
+					}
 					row.Children(func() {
 						ui.Icon(iconZap).Style(s.Width(15), s.Height(15), s.TextColor(tokStatusWarnFg))
-						ui.Text(c.ModeExec).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(tokStatusWarnFg))
+						ui.Text(pillText).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(tokStatusWarnFg))
 					})
 					return
 				}
@@ -3046,9 +3089,237 @@ func renderVoiceTab(state *SettingsState, c Copy) {
 	})
 }
 
+func renderExecutionSafetyCard(state *SettingsState) {
+	ui.Column().Style(styleCard, s.Padding(s.Pad(14, 18)), s.Gap(10)).Children(func() {
+		ui.Dynamic(func() {
+			curLang := state.Lang.Get()
+			v76 := v076For(curLang)
+
+			headerIcon := iconZap
+			headerBg := tokAccentSoft
+			headerFg := tokAccent
+			if buildflags.DisableControlledExecution {
+				headerIcon = iconShield
+				headerBg = tokStatusOKBg
+				headerFg = tokStatusOKFg
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+				renderIconTile(headerIcon, headerBg, headerFg)
+				ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
+					ui.Text(v76.ExecCardTitle).Style(styleBodyLabel)
+					ui.Text(v76.ExecCardDesc).Style(styleMutedCaption)
+				})
+			})
+
+			if buildflags.DisableControlledExecution {
+				ui.Row().Style(
+					s.Width(s.Fill), s.Padding(s.Pad(10, 12)), s.Radius(10),
+					s.Background(tokAccentSoft), s.BorderWidth(1), s.BorderColor(tokBorder),
+					s.Gap(8), s.Align(s.Center),
+				).Children(func() {
+					ui.Icon(iconInfo).Style(s.Width(15), s.Height(15), s.TextColor(tokAccentInk), s.NoShrink(true))
+					ui.Text(v76.ExecMASReadOnlyNote).Style(s.FontSize(12.5), s.TextColor(tokInkPrimary), s.Grow(1), s.MinWidth(0))
+				})
+				return
+			}
+
+			curMode := config.ExecutionModeAuto
+			if state.ExecStartupMode != nil {
+				if m := state.ExecStartupMode.Get(); m != "" {
+					curMode = m
+				}
+			}
+			curTier := config.ApprovalPolicyRelaxedSafe
+			if state.ExecApprovalTier != nil {
+				if t := state.ExecApprovalTier.Get(); t != "" {
+					curTier = t
+				}
+			} else if curMode == config.ExecutionModeApproval {
+				curTier = config.ApprovalPolicyStandard
+			}
+
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.Text(v76.ExecModeLabel).Style(styleBodySub)
+				modeOptions := []struct {
+					Mode  config.ExecutionStartupMode
+					Title string
+					Desc  string
+				}{
+					{config.ExecutionModeAuto, v76.ExecModeAuto, v76.ExecModeAutoDesc},
+					{config.ExecutionModeApproval, v76.ExecModeApproval, v76.ExecModeApprovalDesc},
+					{config.ExecutionModeReadOnly, v76.ExecModeReadOnly, v76.ExecModeReadOnlyDesc},
+				}
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+					for _, opt := range modeOptions {
+						o := opt
+						selected := o.Mode == curMode
+						optStyle := s.Of(
+							s.Grow(1),
+							s.MinWidth(0),
+							s.Padding(s.Pad(8, 10)),
+							s.Radius(10),
+							s.Gap(2),
+							s.Align(s.Start),
+							s.Cursor(s.CursorPointer),
+							s.BorderWidth(1),
+							motionState,
+						)
+						titleCol := tokInkPrimary
+						titleWt := s.Medium
+						descCol := tokInkMuted
+						if selected {
+							optStyle = s.Of(optStyle, s.Background(tokAccentSoft), s.BorderColor(tokAccent))
+							titleCol = tokAccentInk
+							titleWt = s.Semibold
+							descCol = tokInkSecondary
+						} else {
+							optStyle = s.Of(optStyle, s.Background(tokSurface), s.BorderColor(tokBorder), s.Hover(s.Background(tokSurfaceHover)))
+						}
+						ui.Column().Style(optStyle).Label(o.Title).OnClick(func() {
+							nextMode := o.Mode
+							nextTier := curTier
+							if nextMode != curMode {
+								switch nextMode {
+								case config.ExecutionModeAuto:
+									nextTier = config.ApprovalPolicyRelaxedSafe
+								case config.ExecutionModeApproval:
+									nextTier = config.ApprovalPolicyStandard
+								}
+							}
+							if state.ExecStartupMode != nil {
+								state.ExecStartupMode.Set(nextMode)
+							}
+							if nextMode != curMode && (nextMode == config.ExecutionModeAuto || nextMode == config.ExecutionModeApproval) {
+								if state.ExecApprovalTier != nil {
+									state.ExecApprovalTier.Set(nextTier)
+								}
+							}
+							if state.OnApplyExecSettings != nil {
+								state.OnApplyExecSettings(nextMode, nextTier)
+							}
+						}).Children(func() {
+							ui.Text(o.Title).Style(s.FontSize(13), s.FontWeight(titleWt), s.TextColor(titleCol))
+							ui.Text(o.Desc).Style(s.FontSize(11.5), s.TextColor(descCol), s.MaxLines(2))
+						})
+					}
+				})
+			})
+
+			if curMode != config.ExecutionModeReadOnly {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10), s.Wrap(true)).Children(func() {
+					ui.Text(v76.ApprovalTierLabel).Style(styleBodySub)
+					ui.Spacer()
+					tierOptions := []struct{ Value, Label string }{
+						{string(config.ApprovalPolicyRelaxedSafe), v76.TierRelaxedSafe},
+						{string(config.ApprovalPolicyStandard), v76.TierStandard},
+						{string(config.ApprovalPolicyStrict), v76.TierStrict},
+					}
+					renderCompactSegmentedControl(tierOptions, string(curTier), func(val string) {
+						nextTier := config.ApprovalPolicyTier(val)
+						if state.ExecApprovalTier != nil {
+							state.ExecApprovalTier.Set(nextTier)
+						}
+						if state.OnApplyExecSettings != nil {
+							state.OnApplyExecSettings(curMode, nextTier)
+						}
+					})
+				})
+			}
+
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Icon(iconShield).Style(s.Width(14), s.Height(14), s.TextColor(tokStatusOKFg), s.NoShrink(true))
+				ui.Text(v76.ExecHardFloorNote).Style(s.FontSize(11.5), s.TextColor(tokInkMuted), s.Grow(1), s.MinWidth(0))
+			})
+
+			if state.ExecPermNeeded != nil {
+				if rawNeed := strings.ToLower(strings.TrimSpace(state.ExecPermNeeded.Get())); rawNeed != "" {
+					showAccess := strings.Contains(rawNeed, "access")
+					showInput := strings.Contains(rawNeed, "input")
+					if !showAccess && !showInput {
+						showAccess = true
+						showInput = true
+					}
+					permDesc := v76.PermNeededBothDesc
+					if showAccess && !showInput {
+						permDesc = v76.PermNeededAccessibilityDesc
+					} else if showInput && !showAccess {
+						permDesc = v76.PermNeededInputMonDesc
+					}
+					ui.Column().Style(
+						s.Width(s.Fill), s.Padding(s.Pad(10, 12)), s.Radius(10),
+						s.Background(tokStatusWarnBg), s.BorderWidth(1),
+						s.BorderColor(s.LightDark(s.Hex("#FCD34D"), s.RGBA(251, 191, 36, 0.35))),
+						s.Gap(8),
+					).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(8)).Children(func() {
+							ui.Icon(iconInfo).Style(s.Width(15), s.Height(15), s.TextColor(tokStatusWarnFg), s.NoShrink(true))
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+								ui.Text(v76.PermNeededBannerTitle).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(tokStatusWarnFg))
+								ui.Text(permDesc).Style(s.FontSize(12), s.TextColor(tokStatusWarnFg))
+							})
+						})
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+							if showAccess {
+								ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v76.OpenAccessibilityBtn).OnClick(func() {
+									if state.OnOpenExecPermSettings != nil {
+										state.OnOpenExecPermSettings("accessibility")
+									}
+								}).Children(func() {
+									ui.Icon(iconExternalLink).Style(s.Width(12), s.Height(12), s.TextColor(tokInkSecondary))
+									ui.Text(v76.OpenAccessibilityBtn).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+								})
+							}
+							if showInput {
+								ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v76.OpenInputMonBtn).OnClick(func() {
+									if state.OnOpenExecPermSettings != nil {
+										state.OnOpenExecPermSettings("input_monitoring")
+									}
+								}).Children(func() {
+									ui.Icon(iconExternalLink).Style(s.Width(12), s.Height(12), s.TextColor(tokInkSecondary))
+									ui.Text(v76.OpenInputMonBtn).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+								})
+							}
+							ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(v76.RetryExecBtn).OnClick(func() {
+								if state.OnRetryEnableExec != nil {
+									state.OnRetryEnableExec()
+								}
+							}).Children(func() {
+								ui.Icon(iconRefresh).Style(s.Width(12), s.Height(12), s.TextColor(s.Hex("#FFFFFF")))
+								ui.Text(v76.RetryExecBtn).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+							})
+						})
+					})
+				}
+			}
+		})
+	})
+}
+
 func renderPrivacyBudgetTab(state *SettingsState, c Copy, openURL func(string)) {
 	lang := state.Lang.Get()
 	ui.Text(c.SettingsPrivacySec).Style(stylePageTitle)
+
+	renderExecutionSafetyCard(state)
+
+	// Budget Guardrails Card (kept near the top so numeric budget inputs remain immediately
+	// reachable without scrolling across macOS, Windows, and Linux font metrics).
+	ui.Text(c.SettingsBudgetSec).Style(styleSectionTitle)
+	ui.Column().Style(styleCard).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.Gap(6)).Children(func() {
+				ui.Text(c.SettingsBudgetMin).Style(styleBodySub)
+				ui.TextInput(state.MaxSessionMin).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsBudgetMin)
+			})
+			ui.Column().Style(s.Grow(1), s.Gap(6)).Children(func() {
+				ui.Text(c.SettingsBudgetSoft).Style(styleBodySub)
+				ui.TextInput(state.SoftCostUSD).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsBudgetSoft)
+			})
+			ui.Column().Style(s.Grow(1), s.Gap(6)).Children(func() {
+				ui.Text(c.SettingsBudgetHard).Style(styleBodySub)
+				ui.TextInput(state.HardCostUSD).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsBudgetHard)
+			})
+		})
+	})
 
 	// Privacy Protection Card
 	ui.Column().Style(styleCard).Children(func() {
@@ -3075,26 +3346,6 @@ func renderPrivacyBudgetTab(state *SettingsState, c Copy, openURL func(string)) 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
 			renderIconTile(iconShield, tokStatusOKBg, tokStatusOKFg)
 			ui.Text(c.SettingsHardFloor).Style(s.FontSize(14), s.TextColor(tokInkSecondary), s.Grow(1))
-		})
-	})
-
-	// Budget Guardrails Card (kept near the top so numeric budget inputs remain immediately
-	// reachable without scrolling across macOS, Windows, and Linux font metrics).
-	ui.Text(c.SettingsBudgetSec).Style(styleSectionTitle)
-	ui.Column().Style(styleCard).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.Gap(6)).Children(func() {
-				ui.Text(c.SettingsBudgetMin).Style(styleBodySub)
-				ui.TextInput(state.MaxSessionMin).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsBudgetMin)
-			})
-			ui.Column().Style(s.Grow(1), s.Gap(6)).Children(func() {
-				ui.Text(c.SettingsBudgetSoft).Style(styleBodySub)
-				ui.TextInput(state.SoftCostUSD).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsBudgetSoft)
-			})
-			ui.Column().Style(s.Grow(1), s.Gap(6)).Children(func() {
-				ui.Text(c.SettingsBudgetHard).Style(styleBodySub)
-				ui.TextInput(state.HardCostUSD).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsBudgetHard)
-			})
 		})
 	})
 

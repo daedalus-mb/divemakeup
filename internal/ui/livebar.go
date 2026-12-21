@@ -15,12 +15,14 @@ import (
 
 const (
 	liveBarCompactWidth     = 260
+	liveBarCompactExecWidth = 328
 	liveBarCompactHeight    = 44
 	liveBarMiniSize         = 44
 	liveBarWindowWidth      = 520
 	liveBarCompactH         = 66 // 6px soft shadow breathing + 54px crisp single-row Liquid Glass capsule + 6px
 	liveBarBannerExtraH     = 78
 	liveBarConsentH         = 160 // Fits Consent title + 2-line warning + 2 action buttons + card padding & shadow
+	liveBarPermBannerH      = 196 // Fits macOS permission banner title + 2-line desc + up to 2 wrapped button rows + shadow
 	liveBarAIConsentH       = 264 // Fits Third-Party AI Consent title + provider + data list + body + privacy link + Agree/Cancel at >=13px
 	liveBarTranscriptH      = 54
 	liveBarSkillGuideH      = 52 // 44px compact active skill strip + 8px container gap
@@ -229,6 +231,8 @@ type LiveBarState struct {
 	ActiveIssue              *ui.Signal[*control.Issue]
 	LauncherConnected        *ui.Signal[bool]
 	ExecMode                 *ui.Signal[bool]
+	ApprovalTier             *ui.Signal[string]
+	ExecPermNeeded           *ui.Signal[string]
 	ExecStarting             *ui.Signal[bool]
 	ExecTaskActive           *ui.Signal[bool]
 	ExecTaskStage            *ui.Signal[string]
@@ -252,6 +256,10 @@ type LiveBarState struct {
 	OnQuit                   func()
 	OnDesiredHeight          func(height int)
 	OnDesiredSize            func(w, h int)
+	OnQuickToggleExec        func()
+	OnOpenExecPermSettings   func(target string)
+	OnRetryEnableExec        func()
+	OnDismissExecPerm        func()
 	OnConfirmEnableExec      func()
 	OnRequestEnableExec      func()
 	OnCancelExecTask         func()
@@ -332,6 +340,8 @@ func NewLiveBarStateWithLang(langSig *ui.Signal[Language], initialEpoch uint64) 
 		ActiveIssue:       ui.NewSignal[*control.Issue](nil),
 		LauncherConnected: ui.NewSignal(false),
 		ExecMode:          ui.NewSignal(false),
+		ApprovalTier:      ui.NewSignal("relaxed_safe"),
+		ExecPermNeeded:    ui.NewSignal(""),
 		ExecStarting:      ui.NewSignal(false),
 		ExecTaskActive:    ui.NewSignal(false),
 		ExecTaskStage:     ui.NewSignal(""),
@@ -469,6 +479,146 @@ func (st *LiveBarState) SetActiveSkill(run *SkillRunStatus) {
 	st.ActiveSkill.Set(&cp)
 }
 
+func (st *LiveBarState) showExecModeBadge() bool {
+	return !buildflags.DisableControlledExecution && st != nil && st.LauncherConnected != nil && st.LauncherConnected.Get()
+}
+
+func (st *LiveBarState) hasExecPermNeeded() bool {
+	return !buildflags.DisableControlledExecution && st != nil && st.ExecPermNeeded != nil && strings.TrimSpace(st.ExecPermNeeded.Get()) != ""
+}
+
+type execModeBadgeVisualSpec struct {
+	label  string
+	bg     s.Color
+	fg     s.Color
+	border s.Color
+}
+
+func execModeBadgeVisual(lang Language, execMode bool, tier string) execModeBadgeVisualSpec {
+	v := v076For(lang)
+	normTier := strings.ToLower(strings.TrimSpace(tier))
+	if execMode && normTier != "standard" && normTier != "strict" {
+		return execModeBadgeVisualSpec{
+			label:  v.ModeBadgeAuto,
+			bg:     s.LightDark(s.Hex("#EEF2FF"), s.RGBA(99, 102, 241, 0.22)),
+			fg:     s.LightDark(s.Hex("#3730A3"), s.Hex("#A5B4FC")),
+			border: s.LightDark(s.Hex("#C7D2FE"), s.RGBA(129, 140, 248, 0.38)),
+		}
+	}
+	if execMode {
+		return execModeBadgeVisualSpec{
+			label:  v.ModeBadgeApproval,
+			bg:     tokStatusWarnBg,
+			fg:     tokStatusWarnFg,
+			border: s.LightDark(s.Hex("#FDE68A"), s.RGBA(245, 158, 11, 0.38)),
+		}
+	}
+	return execModeBadgeVisualSpec{
+		label:  v.ModeBadgeReadOnly,
+		bg:     tokStatusOKBg,
+		fg:     tokStatusOKFg,
+		border: s.LightDark(s.Hex("#A7F3D0"), s.RGBA(16, 185, 129, 0.38)),
+	}
+}
+
+func renderExecModePillBadge(langSig *ui.Signal[Language], execModeSig *ui.Signal[bool], tierSig *ui.Signal[string], onClick func()) {
+	specFn := func() execModeBadgeVisualSpec {
+		lang := LangZH
+		if langSig != nil {
+			lang = langSig.Get()
+		}
+		execMode := execModeSig != nil && execModeSig.Get()
+		tier := ""
+		if tierSig != nil {
+			tier = tierSig.Get()
+		}
+		return execModeBadgeVisual(lang, execMode, tier)
+	}
+	ui.Box().Style(
+		s.Padding(s.Pad(3, 8)),
+		s.Radius(999),
+		s.NoShrink(true),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(func() s.Color { return specFn().bg }),
+		s.BorderWidth(1),
+		s.BorderColor(func() s.Color { return specFn().border }),
+		s.Cursor(s.CursorPointer),
+		s.Pressed(s.Scale(0.95)),
+	).Label(func() string { return specFn().label }).OnClick(func() {
+		if onClick != nil {
+			onClick()
+		}
+	}).Children(func() {
+		ui.Text(func() string { return specFn().label }).Style(
+			s.FontSize(12),
+			s.FontWeight(s.Semibold),
+			s.TextColor(func() s.Color { return specFn().fg }),
+			s.NoWrap(true),
+		)
+	})
+}
+
+func normalizeExecPermTarget(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return ""
+	case "accessibility":
+		return "accessibility"
+	case "input_monitoring":
+		return "input_monitoring"
+	default:
+		return "both"
+	}
+}
+
+func execPermNeededDesc(lang Language, target string) string {
+	v := v076For(lang)
+	switch target {
+	case "accessibility":
+		return v.PermNeededAccessibilityDesc
+	case "input_monitoring":
+		return v.PermNeededInputMonDesc
+	default:
+		return v.PermNeededBothDesc
+	}
+}
+
+func renderExecPermButtons(lang Language, target string, rad RadiusSpec, compact bool, onOpen func(target string), onRetry func()) {
+	v := v076For(lang)
+	pad := s.Pad(6, 12)
+	fontSize := CaptionFontSize
+	if compact {
+		pad = s.Pad(5, 10)
+		fontSize = 12
+	}
+	if target == "accessibility" || target == "both" {
+		ui.Row().Style(stylePrimaryPillBtn, s.Padding(pad), s.Radius(rad.Button), s.NoShrink(true)).Label(v.OpenAccessibilityBtn).OnClick(func() {
+			if onOpen != nil {
+				onOpen("accessibility")
+			}
+		}).Children(func() {
+			ui.Text(v.OpenAccessibilityBtn).Style(s.FontSize(fontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+		})
+	}
+	if target == "input_monitoring" || target == "both" {
+		ui.Row().Style(stylePrimaryPillBtn, s.Padding(pad), s.Radius(rad.Button), s.NoShrink(true)).Label(v.OpenInputMonBtn).OnClick(func() {
+			if onOpen != nil {
+				onOpen("input_monitoring")
+			}
+		}).Children(func() {
+			ui.Text(v.OpenInputMonBtn).Style(s.FontSize(fontSize), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+		})
+	}
+	ui.Row().Style(styleGhostPillBtn, s.Padding(pad), s.Radius(rad.Button), s.NoShrink(true)).Label(v.RetryExecBtn).OnClick(func() {
+		if onRetry != nil {
+			onRetry()
+		}
+	}).Children(func() {
+		ui.Text(v.RetryExecBtn).Style(s.FontSize(fontSize), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+	})
+}
+
 func (st *LiveBarState) extraLayersHeight() int {
 	h := 0
 	if st.ActiveSkill != nil && st.ActiveSkill.Get() != nil {
@@ -484,8 +634,11 @@ func (st *LiveBarState) extraLayersHeight() int {
 	}
 	if !buildflags.DisableControlledExecution && st.ConsentPending.Get() && !st.ExecMode.Get() {
 		h += liveBarConsentH
-	} else if !buildflags.DisableControlledExecution && strings.TrimSpace(st.ExecStatusHint.Get()) != "" {
+	} else if !buildflags.DisableControlledExecution && !st.hasExecPermNeeded() && strings.TrimSpace(st.ExecStatusHint.Get()) != "" {
 		h += liveBarBannerExtraH
+	}
+	if st.hasExecPermNeeded() {
+		h += liveBarPermBannerH
 	}
 	if iss := st.ActiveIssue.Get(); iss != nil {
 		h += issueCardDesiredHeight(iss, st.Lang.Get())
@@ -523,6 +676,9 @@ func (st *LiveBarState) DesiredSize() (int, int) {
 		}
 		if st.CollapsedMini != nil && st.CollapsedMini.Get() {
 			return liveBarMiniSize, liveBarMiniSize
+		}
+		if st.showExecModeBadge() {
+			return liveBarCompactExecWidth, liveBarCompactHeight
 		}
 		return liveBarCompactWidth, liveBarCompactHeight
 	}
@@ -930,8 +1086,13 @@ func RenderLiveBar(state *LiveBarState) {
 				dragLbl := func() string {
 					return v071Label(state.Lang.Get(), "drag_floating_bar")
 				}
+				showBadge := state.showExecModeBadge()
+				compactW := liveBarCompactWidth
+				if showBadge {
+					compactW = liveBarCompactExecWidth
+				}
 				ui.Row().DragWindow().Style(
-					s.Width(liveBarCompactWidth),
+					s.Width(compactW),
 					s.Height(liveBarCompactHeight),
 					s.Padding(s.Pad(0, 6, 0, 6)),
 					s.Gap(5),
@@ -987,6 +1148,10 @@ func RenderLiveBar(state *LiveBarState) {
 					}).Children(func() {
 						RenderGlacierOrb(26, state.currentOrbState, reduceFn)
 					})
+
+					if showBadge {
+						renderExecModePillBadge(state.Lang, state.ExecMode, state.ApprovalTier, state.OnQuickToggleExec)
+					}
 
 					// Center prompt trigger (thresholded manual drag >= 4 DIP; short tap opens IslandSheet).
 					ui.Row().Style(
@@ -1439,6 +1604,9 @@ func RenderLiveBar(state *LiveBarState) {
 				})
 				return
 			}
+			if state.hasExecPermNeeded() {
+				return
+			}
 			if hint := strings.TrimSpace(state.ExecStatusHint.Get()); hint != "" {
 				ui.Row().Style(liveBarSubtitlePill).Material(glacierGlassMaterial(false)).Children(func() {
 					ui.Text(hint).Style(s.FontSize(CaptionFontSize), s.TextColor(tokStatusWarnFg), s.Grow(1), s.MaxLines(2))
@@ -1449,6 +1617,36 @@ func RenderLiveBar(state *LiveBarState) {
 					})
 				})
 			}
+		})
+
+		// 3b. Actionable macOS Execution Permission Banner (hidden on MAS store builds).
+		ui.Dynamic(func() {
+			if !state.hasExecPermNeeded() {
+				return
+			}
+			target := normalizeExecPermTarget(state.ExecPermNeeded.Get())
+			lang := state.Lang.Get()
+			v := v076For(lang)
+			rad := ActiveRadiusSpec()
+			ui.Column().Style(liveBarFloatingCard).Material(glacierGlassMaterial(false)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Icon(iconShield).Style(s.Width(15), s.Height(15), s.TextColor(tokStatusWarnFg), s.NoShrink(true))
+					ui.Text(v.PermNeededBannerTitle).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(tokStatusWarnFg), s.Grow(1), s.MinWidth(0))
+					ui.Box().Style(s.Width(22), s.Height(22), s.Radius(11), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Hover(s.Background(tokSurfaceHover))).Label(v.PermNeededBannerTitle + " · " + copyFor(lang).Cancel).OnClick(func() {
+						if state.OnDismissExecPerm != nil {
+							state.OnDismissExecPerm()
+							return
+						}
+						state.ExecPermNeeded.Set("")
+					}).Children(func() {
+						ui.Icon(iconX).Style(s.Width(12), s.Height(12), s.TextColor(tokInkMuted))
+					})
+				})
+				ui.Text(execPermNeededDesc(lang, target)).Style(s.FontSize(CaptionFontSize), s.TextColor(tokInkSecondary), s.MaxLines(2))
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+					renderExecPermButtons(lang, target, rad, false, state.OnOpenExecPermSettings, state.OnRetryEnableExec)
+				})
+			})
 		})
 
 		// 4. Clean Actionable Issue Card.

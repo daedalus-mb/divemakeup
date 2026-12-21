@@ -419,7 +419,28 @@ func resolveBrokerBinDir() (string, error) {
 	return filepath.Clean(filepath.Dir(exe)), nil
 }
 
-func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPath string, stdinBootstrap bool) int {
+func parseApprovalTierFlag(raw string) (broker.ApprovalTier, error) {
+	switch broker.ApprovalTier(strings.TrimSpace(raw)) {
+	case broker.ApprovalTierStandard:
+		return broker.ApprovalTierStandard, nil
+	case broker.ApprovalTierStrict:
+		return broker.ApprovalTierStrict, nil
+	case broker.ApprovalTierRelaxedSafe:
+		return broker.ApprovalTierRelaxedSafe, nil
+	default:
+		return "", broker.ErrInvalidApprovalTier
+	}
+}
+
+func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPath string, stdinBootstrap bool, approvalTier broker.ApprovalTier) int {
+	if _, err := parseApprovalTierFlag(string(approvalTier)); err != nil {
+		logger.Error("fail-closed: invalid approval tier", "tier", approvalTier, "err", err)
+		return 1
+	}
+	if approvalTier == broker.ApprovalTierRelaxedSafe && !stdinBootstrap {
+		logger.Error("fail-closed: -approval-tier=relaxed_safe is permitted only with -serve and -launcher-stdin-bootstrap=true")
+		return 1
+	}
 	binDir, err := resolveBrokerBinDir()
 	if err != nil {
 		logger.Error("fail-closed: cannot resolve trusted sibling binary dir", "err", err)
@@ -574,7 +595,7 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 			PreDispatchSettleDelay: 35 * time.Millisecond, // Pi Shard 1 P1-1: single-capture JPEG patch verification active in production.
 			PostApprovalFocusWait:  broker.DefaultPostApprovalFocusWait,
 			Telemetry:              rec,
-			RelaxedApproval:        false, // Codex P0-1: Always enforce strict interactive approval in production builds.
+			RelaxedApproval:        approvalTier == broker.ApprovalTierRelaxedSafe,
 		},
 		OnApprovalStart: func(ttl time.Duration) {
 			if watcher != nil {
@@ -630,6 +651,10 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 		return 1
 	}
 	defer func() { _ = daemon.Close() }()
+	if err := daemon.Broker().SetApprovalTier(approvalTier); err != nil {
+		logger.Error("fail-closed: apply approval tier failed", "tier", approvalTier, "err", err)
+		return 1
+	}
 
 	if stdinBootstrap {
 		if err := daemon.RegisterLauncherBootstrap(boot, bootSecret); err != nil {
@@ -706,6 +731,7 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 	logger.Info("dive-broker serving authenticated local IPC",
 		"socket", daemon.Server().SocketPath(),
 		"session_id", sessionID,
+		"approval_tier", daemon.Broker().ApprovalTier(),
 		"sqlite_version", taskStore.SQLiteVersion(),
 		"pid", os.Getpid(),
 	)
@@ -728,17 +754,27 @@ func main() {
 	dbPath := flag.String("db", "", "Owner-only SQLite WAL database path for -serve mode")
 	sessionID := flag.String("session", "", "Explicit broker session ID for -serve mode")
 	stdinBootstrap := flag.Bool("launcher-stdin-bootstrap", false, "Read sole RoleLauncher bootstrap secret once from inherited stdin pipe")
+	approvalTier := flag.String("approval-tier", string(broker.ApprovalTierStandard), "Initial approval tier for -serve mode (standard, strict, or relaxed_safe with -launcher-stdin-bootstrap)")
 	excludePID := flag.Int("exclude-pid", 0, "Optional external GUI PID to exclude during -probe capture self-pollution verification")
 	probeFrames := flag.Int("probe-frames", 1, "Number of captures (1..10) to run within one warm Observer during -probe")
 	ledgerPath := flag.String("ledger-snapshot", "", "Optional path to persist InputLedger crash-recovery snapshot")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	parsedTier, tierErr := parseApprovalTierFlag(*approvalTier)
+	if tierErr != nil {
+		logger.Error("fail-closed: invalid -approval-tier value", "tier", *approvalTier, "err", tierErr)
+		os.Exit(1)
+	}
+	if parsedTier == broker.ApprovalTierRelaxedSafe && (!*serve || !*stdinBootstrap) {
+		logger.Error("fail-closed: -approval-tier=relaxed_safe is permitted only with -serve and -launcher-stdin-bootstrap=true")
+		os.Exit(1)
+	}
 	if *probe {
 		os.Exit(runHardwareProbe(logger, *excludePID, *probeFrames))
 	}
 	if *serve {
-		os.Exit(runServeDaemon(logger, *socketPath, *sessionID, *dbPath, *ledgerPath, *stdinBootstrap))
+		os.Exit(runServeDaemon(logger, *socketPath, *sessionID, *dbPath, *ledgerPath, *stdinBootstrap, parsedTier))
 	}
 
 	epochs := domain.NewEpochController()
