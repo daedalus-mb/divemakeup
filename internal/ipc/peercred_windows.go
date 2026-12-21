@@ -177,39 +177,56 @@ func isRetriableAFUnixDACLError(err error) bool {
 }
 
 func applyOwnerOnlyDACLToSocket(dir, sockPath string, acl *windows.ACL) error {
-	p16, err := windows.UTF16PtrFromString(sockPath)
-	if err != nil {
-		return fmt.Errorf("ipc: encode socket path %s: %w", sockPath, err)
-	}
-	h, err := windows.CreateFile(
-		p16,
-		windows.WRITE_DAC,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+	// 1. Primary path: SetNamedSecurityInfo works on standard Windows 10/11 and CI runners.
+	err := windows.SetNamedSecurityInfo(
+		sockPath,
+		windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
 		nil,
-		windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS,
-		0,
+		nil,
+		acl,
+		nil,
 	)
-	if err == nil {
-		defer func() { _ = windows.CloseHandle(h) }()
-		err = windows.SetSecurityInfo(
-			h,
-			windows.SE_FILE_OBJECT,
-			windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-			nil,
-			nil,
-			acl,
-			nil,
-		)
-	}
 	if err == nil {
 		return nil
 	}
-	if isRetriableAFUnixDACLError(err) &&
-		strings.EqualFold(filepath.Clean(filepath.Dir(sockPath)), filepath.Clean(dir)) {
-		// Parent directory already holds a verified owner-only PROTECTED_DACL with inheritance
-		// (applied BEFORE net.Listen). Permit restricted/virtualized %TEMP% environments (e.g.
-		// Claude Desktop on Windows 11 26xxx) only when sockPath is verified to be an actual socket.
+	// Non-reparse-point errors (e.g. ERROR_ACCESS_DENIED) remain strictly fail-closed.
+	if !isRetriableAFUnixDACLError(err) {
+		return fmt.Errorf("ipc: apply owner-only DACL to %s: %w", sockPath, err)
+	}
+
+	// 2. Fallback for Windows 11 26xxx / restricted %TEMP% where SetNamedSecurityInfo returns
+	// ERROR_CANT_ACCESS_FILE (1920) or ERROR_SHARING_VIOLATION (32) on IO_REPARSE_TAG_AF_UNIX (Issue #16).
+	if p16, pErr := windows.UTF16PtrFromString(sockPath); pErr == nil {
+		h, cErr := windows.CreateFile(
+			p16,
+			windows.WRITE_DAC,
+			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+			nil,
+			windows.OPEN_EXISTING,
+			windows.FILE_FLAG_OPEN_REPARSE_POINT,
+			0,
+		)
+		if cErr == nil {
+			defer func() { _ = windows.CloseHandle(h) }()
+			if sErr := windows.SetSecurityInfo(
+				h,
+				windows.SE_FILE_OBJECT,
+				windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+				nil,
+				nil,
+				acl,
+				nil,
+			); sErr == nil {
+				return nil
+			}
+		}
+	}
+
+	// 3. Final bounded tolerance: parent directory already holds a verified owner-only
+	// PROTECTED_DACL with SUB_CONTAINERS_AND_OBJECTS_INHERIT (applied BEFORE net.Listen).
+	// Permit only if sockPath is strictly inside dir and verified to be an actual non-symlink socket.
+	if strings.EqualFold(filepath.Clean(filepath.Dir(sockPath)), filepath.Clean(dir)) {
 		if fi, statErr := os.Lstat(sockPath); statErr == nil &&
 			fi.Mode()&os.ModeSymlink == 0 &&
 			fi.Mode()&os.ModeSocket != 0 {
