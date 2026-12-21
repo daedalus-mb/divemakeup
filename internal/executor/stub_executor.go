@@ -21,6 +21,10 @@ func (s *stubExecutor) Execute(_ context.Context, _ domain.Action) (domain.Outco
 	return domain.OutcomeRejected, ErrExecutorUnsupported
 }
 
+func (s *stubExecutor) ExecuteWithProgress(_ context.Context, _ domain.Action) (domain.Outcome, broker.ExecProgress, error) {
+	return domain.OutcomeRejected, broker.ExecProgress{}, ErrExecutorUnsupported
+}
+
 func (s *stubExecutor) ReleaseKey(_ string) error {
 	return ErrExecutorUnsupported
 }

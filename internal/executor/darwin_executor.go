@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -90,6 +91,7 @@ type darwinExecSyms struct {
 	cgEventCreate                func(source uintptr) uintptr
 	cgEventSetType               func(event uintptr, evType uint32)
 	cgEventGetLocation           func(event uintptr) cgPoint
+	cgEventSetLocation           func(event uintptr, location cgPoint)
 	cgEventCreateMouseEvent      func(source uintptr, mouseType uint32, pos cgPoint, button uint32) uintptr
 	cgEventCreateKeyboardEvent   func(source uintptr, virtualKey uint16, keyDown bool) uintptr
 	cgEventKeyboardSetUnicodeStr func(event uintptr, length uint64, utf16Ptr *uint16)
@@ -100,7 +102,9 @@ type darwinExecSyms struct {
 
 	// Optional read-only diagnostics & CoreFoundation / Accessibility symbols.
 	cgPreflightListenEventAccess func() bool
+	cgWindowListCopyWindowInfo   func(option uint32, relativeToWindow uint32) uintptr
 	axIsProcessTrusted           func() bool
+	axCreateSystemWide           func() uintptr
 	axCreateApplication          func(pid int32) uintptr
 	axCopyElementAtPosition      func(application uintptr, x float32, y float32, element *uintptr) int32
 	axCopyAttributeValue         func(element uintptr, attribute uintptr, value *uintptr) int32
@@ -109,6 +113,10 @@ type darwinExecSyms struct {
 	axGetPid                     func(element uintptr, pid *int32) int32
 	axValueGetValue              func(value uintptr, valueType int32, valuePtr unsafe.Pointer) bool
 	axValueGetTypeID             func() uintptr
+	cfArrayGetCount              func(theArray uintptr) int64
+	cfArrayGetValueAtIndex       func(theArray uintptr, idx int64) uintptr
+	cfDictGetValue               func(theDict uintptr, key uintptr) uintptr
+	cfNumberGetValue             func(number uintptr, theType int64, valuePtr unsafe.Pointer) bool
 	cfDataGetBytePtr             func(data uintptr) uintptr
 	cfDataGetLength              func(data uintptr) int64
 	cfStringCreateWithCString    func(alloc uintptr, cStr *byte, enc uint32) uintptr
@@ -212,6 +220,7 @@ func (d *darwinExecSyms) init() error {
 			{&d.cgEventCreate, cg, "CGEventCreate"},
 			{&d.cgEventSetType, cg, "CGEventSetType"},
 			{&d.cgEventGetLocation, cg, "CGEventGetLocation"},
+			{&d.cgEventSetLocation, cg, "CGEventSetLocation"},
 			{&d.cgEventCreateMouseEvent, cg, "CGEventCreateMouseEvent"},
 			{&d.cgEventCreateKeyboardEvent, cg, "CGEventCreateKeyboardEvent"},
 			{&d.cgEventKeyboardSetUnicodeStr, cg, "CGEventKeyboardSetUnicodeString"},
@@ -246,6 +255,9 @@ func (d *darwinExecSyms) init() error {
 		if sym, sErr := purego.Dlsym(cg, "CGPreflightListenEventAccess"); sErr == nil && sym != 0 {
 			purego.RegisterFunc(&d.cgPreflightListenEventAccess, sym)
 		}
+		if sym, sErr := purego.Dlsym(cg, "CGWindowListCopyWindowInfo"); sErr == nil && sym != 0 {
+			purego.RegisterFunc(&d.cgWindowListCopyWindowInfo, sym)
+		}
 		if sym, sErr := purego.Dlsym(cf, "CFDataGetBytePtr"); sErr == nil && sym != 0 {
 			purego.RegisterFunc(&d.cfDataGetBytePtr, sym)
 		}
@@ -256,6 +268,10 @@ func (d *darwinExecSyms) init() error {
 			dst  any
 			name string
 		}{
+			{&d.cfArrayGetCount, "CFArrayGetCount"},
+			{&d.cfArrayGetValueAtIndex, "CFArrayGetValueAtIndex"},
+			{&d.cfDictGetValue, "CFDictionaryGetValue"},
+			{&d.cfNumberGetValue, "CFNumberGetValue"},
 			{&d.cfStringCreateWithCString, "CFStringCreateWithCString"},
 			{&d.cfStringGetCString, "CFStringGetCString"},
 			{&d.cfStringGetTypeID, "CFStringGetTypeID"},
@@ -282,6 +298,7 @@ func (d *darwinExecSyms) init() error {
 				name string
 			}{
 				{&d.axIsProcessTrusted, "AXIsProcessTrusted"},
+				{&d.axCreateSystemWide, "AXUIElementCreateSystemWide"},
 				{&d.axCreateApplication, "AXUIElementCreateApplication"},
 				{&d.axCopyElementAtPosition, "AXUIElementCopyElementAtPosition"},
 				{&d.axCopyAttributeValue, "AXUIElementCopyAttributeValue"},
@@ -551,7 +568,106 @@ func (e *darwinExecutor) moveTo(ctx context.Context, to domain.Point, preset dom
 	return nil
 }
 
+func (d *darwinExecSyms) axFrontmostPID() int {
+	if d.axCreateSystemWide == nil || d.axCopyAttributeValue == nil || d.axGetPid == nil ||
+		d.cfStringCreateWithCString == nil || d.cfRelease == nil {
+		return 0
+	}
+	sysElem := d.axCreateSystemWide()
+	if sysElem == 0 {
+		return 0
+	}
+	defer d.cfRelease(sysElem)
+	if d.axSetMessagingTimeout != nil {
+		_ = d.axSetMessagingTimeout(sysElem, darwinAXPressTimeoutSec)
+	}
+	attr := d.makeCFString("AXFocusedApplication")
+	if attr == 0 {
+		return 0
+	}
+	defer d.cfRelease(attr)
+	var focusedApp uintptr
+	if rc := d.axCopyAttributeValue(sysElem, attr, &focusedApp); rc != 0 || focusedApp == 0 {
+		return 0
+	}
+	defer d.cfRelease(focusedApp)
+	var pid int32
+	if rc := d.axGetPid(focusedApp, &pid); rc != 0 || pid <= 0 {
+		return 0
+	}
+	return int(pid)
+}
+
+func (d *darwinExecSyms) cgFrontmostLayer0PID() int {
+	if d.cgWindowListCopyWindowInfo == nil || d.cfArrayGetCount == nil ||
+		d.cfArrayGetValueAtIndex == nil || d.cfDictGetValue == nil ||
+		d.cfNumberGetValue == nil || d.cfStringCreateWithCString == nil || d.cfRelease == nil {
+		return 0
+	}
+	const (
+		kCGWindowListOptionOnScreenOnly    uint32 = 1 << 0
+		kCGWindowListExcludeDesktopElement uint32 = 1 << 4
+		kCFNumberSInt64Type                int64  = 4
+	)
+	list := d.cgWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElement, 0)
+	if list == 0 {
+		return 0
+	}
+	defer d.cfRelease(list)
+	keyLayer := d.makeCFString("kCGWindowLayer")
+	if keyLayer == 0 {
+		return 0
+	}
+	defer d.cfRelease(keyLayer)
+	keyPID := d.makeCFString("kCGWindowOwnerPID")
+	if keyPID == 0 {
+		return 0
+	}
+	defer d.cfRelease(keyPID)
+
+	n := d.cfArrayGetCount(list)
+	for i := int64(0); i < n; i++ {
+		dict := d.cfArrayGetValueAtIndex(list, i)
+		if dict == 0 {
+			continue
+		}
+		layerRef := d.cfDictGetValue(dict, keyLayer)
+		if layerRef == 0 {
+			continue
+		}
+		var layer int64
+		if !d.cfNumberGetValue(layerRef, kCFNumberSInt64Type, unsafe.Pointer(&layer)) || layer != 0 {
+			continue
+		}
+		pidRef := d.cfDictGetValue(dict, keyPID)
+		if pidRef == 0 {
+			continue
+		}
+		var pid int64
+		if d.cfNumberGetValue(pidRef, kCFNumberSInt64Type, unsafe.Pointer(&pid)) && pid > 0 {
+			return int(pid)
+		}
+	}
+	return 0
+}
+
+// frontmostPID queries live frontmost process identity via synchronous HIServices/WindowServer IPC
+// (AXFocusedApplication -> CGWindowListCopyWindowInfo layer-0 fallback -> NSWorkspace fallback).
+// Headless dive-broker runs without an NSApplication/CFRunLoop pump on macOS 14+, where
+// NSWorkspace.sharedWorkspace.frontmostApplication otherwise caches its first queried PID forever.
 func (e *darwinExecutor) frontmostPID() int {
+	if pid := globalDarwinExec.axFrontmostPID(); pid > 0 {
+		return pid
+	}
+	if pid := globalDarwinExec.cgFrontmostLayer0PID(); pid > 0 {
+		return pid
+	}
+	if globalDarwinExec.objcAutoreleasePush != nil && globalDarwinExec.objcAutoreleasePop != nil {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		pool := globalDarwinExec.objcAutoreleasePush()
+		defer globalDarwinExec.objcAutoreleasePop(pool)
+	}
 	ws := globalDarwinExec.objcMsgSendPtr(globalDarwinExec.clsWorkspace, globalDarwinExec.selSharedWorkspace)
 	if ws == 0 {
 		return 0
@@ -912,47 +1028,52 @@ func (e *darwinExecutor) tryPasteText(ctx context.Context, text string) (handled
 }
 
 func (e *darwinExecutor) Execute(ctx context.Context, act domain.Action) (domain.Outcome, error) {
+	out, _, err := e.ExecuteWithProgress(ctx, act)
+	return out, err
+}
+
+func (e *darwinExecutor) ExecuteWithProgress(ctx context.Context, act domain.Action) (domain.Outcome, broker.ExecProgress, error) {
 	if err := ctx.Err(); err != nil {
-		return domain.OutcomeNotStarted, err
+		return domain.OutcomeNotStarted, broker.ExecProgress{}, err
 	}
 
 	switch act.Kind {
 	case domain.ActionOpenURL:
 		cleanURL, err := domain.ValidateOpenURLTarget(act.Text)
 		if err != nil {
-			return domain.OutcomeRejected, err
+			return domain.OutcomeRejected, broker.ExecProgress{}, err
 		}
 		lower := strings.ToLower(cleanURL)
 		if strings.HasPrefix(cleanURL, "-") || (!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) {
-			return domain.OutcomeRejected, fmt.Errorf("%w: only http/https URLs permitted", domain.ErrInvalidOpenURL)
+			return domain.OutcomeRejected, broker.ExecProgress{}, fmt.Errorf("%w: only http/https URLs permitted", domain.ErrInvalidOpenURL)
 		}
 		e.setAutomation(true)
 		defer e.setAutomation(false)
 		if err := exec.CommandContext(ctx, "/usr/bin/open", cleanURL).Run(); err != nil {
-			return domain.OutcomeFailed, fmt.Errorf("darwin open_url failed: %w", err)
+			return domain.OutcomeFailed, broker.ExecProgress{}, fmt.Errorf("darwin open_url failed: %w", err)
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionOpenApp:
 		cleanApp, _, err := domain.ValidateOpenAppTarget(act.Text)
 		if err != nil {
-			return domain.OutcomeRejected, err
+			return domain.OutcomeRejected, broker.ExecProgress{}, err
 		}
 		e.setAutomation(true)
 		defer e.setAutomation(false)
 		var lastErr error
 		for _, args := range darwinOpenAppArgs(cleanApp) {
 			if err := exec.CommandContext(ctx, "/usr/bin/open", args...).Run(); err == nil {
-				return domain.OutcomeSubmitted, nil
+				return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 			} else {
 				lastErr = err
 			}
 		}
-		return domain.OutcomeFailed, fmt.Errorf("darwin open_app failed for %q: %w", cleanApp, lastErr)
+		return domain.OutcomeFailed, broker.ExecProgress{}, fmt.Errorf("darwin open_app failed for %q: %w", cleanApp, lastErr)
 	}
 
 	if err := globalDarwinExec.init(); err != nil {
-		return domain.OutcomeFailed, err
+		return domain.OutcomeFailed, broker.ExecProgress{}, err
 	}
 
 	// Zero-cursor Accessibility direct press for unambiguous discrete controls on single left click.
@@ -961,23 +1082,23 @@ func (e *darwinExecutor) Execute(ctx context.Context, act domain.Action) (domain
 		(act.MouseButton == "" || strings.EqualFold(strings.TrimSpace(act.MouseButton), "left"))
 	if isSingleLeftClick && act.TargetPID > 0 {
 		if err := e.preflightInput(false); err != nil {
-			return domain.OutcomeFailed, err
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
 		pressed, axErr := e.tryAXDirectPress(act.TargetPID, float32(act.TargetPoint.X), float32(act.TargetPoint.Y))
 		if axErr != nil {
-			return domain.OutcomeUnknown, axErr
+			return domain.OutcomeUnknown, broker.ExecProgress{}, axErr
 		}
 		if pressed {
-			return domain.OutcomeSubmitted, nil
+			return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 		}
 	}
 
 	if actionMovesPointer(act) {
 		if err := waitForUserMouseRelease(ctx, e.opts.IsUserMouseButtonHeld); err != nil {
 			if errors.Is(err, ErrUserMouseHeld) {
-				return domain.OutcomeFailed, err
+				return domain.OutcomeFailed, broker.ExecProgress{}, err
 			}
-			return domain.OutcomeNotStarted, err
+			return domain.OutcomeNotStarted, broker.ExecProgress{}, err
 		}
 	}
 
@@ -987,37 +1108,37 @@ func (e *darwinExecutor) Execute(ctx context.Context, act domain.Action) (domain
 	switch act.Kind {
 	case domain.ActionFocusWindow:
 		if err := e.ensureAppActivated(ctx, act.TargetPID); err != nil {
-			return domain.OutcomeFailed, err
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick,
 		domain.ActionDrag, domain.ActionScroll, domain.ActionPress, domain.ActionHotkey, domain.ActionText:
 		isKeyboard := act.Kind == domain.ActionPress || act.Kind == domain.ActionHotkey || act.Kind == domain.ActionText
 		if err := e.preflightInput(isKeyboard); err != nil {
-			return domain.OutcomeFailed, err
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
 		if act.TargetPID > 0 {
 			if err := e.ensureAppActivated(ctx, act.TargetPID); err != nil {
-				return domain.OutcomeFailed, err
+				return domain.OutcomeFailed, broker.ExecProgress{}, err
 			}
 		}
 	case domain.ActionMove:
 		if err := e.preflightInput(false); err != nil {
-			return domain.OutcomeFailed, err
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
 	}
 
 	switch act.Kind {
 	case domain.ActionMove:
 		if err := e.moveTo(ctx, act.TargetPoint, act.Speed, false); err != nil {
-			return domain.OutcomeUnknown, err
+			return domain.OutcomeUnknown, broker.ExecProgress{}, err
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick:
 		if err := e.moveTo(ctx, act.TargetPoint, act.Speed, false); err != nil {
-			return domain.OutcomeUnknown, err
+			return domain.OutcomeUnknown, broker.ExecProgress{}, err
 		}
 		btn, downType, upType := darwinMouseButton(act.MouseButton)
 		if act.Kind == domain.ActionRightClick {
@@ -1029,92 +1150,96 @@ func (e *darwinExecutor) Execute(ctx context.Context, act domain.Action) (domain
 		}
 		for c := int64(1); c <= clicks; c++ {
 			if err := ctx.Err(); err != nil {
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
 			if err := e.postMouse(downType, act.TargetPoint, btn, c); err != nil {
-				return domain.OutcomeFailed, err
+				return domain.OutcomeFailed, broker.ExecProgress{}, err
 			}
 			if act.Hold && c == clicks {
-				return domain.OutcomeSubmitted, nil
+				return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 			}
 			if err := e.postMouse(upType, act.TargetPoint, btn, c); err != nil {
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionDrag:
 		if err := e.moveTo(ctx, act.TargetPoint, act.Speed, false); err != nil {
-			return domain.OutcomeUnknown, err
+			return domain.OutcomeUnknown, broker.ExecProgress{}, err
 		}
 		if err := e.postMouse(kCGEventLeftMouseDown, act.TargetPoint, kCGMouseButtonLeft, 1); err != nil {
-			return domain.OutcomeFailed, err
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
 		if err := e.moveTo(ctx, act.EndPoint, act.Speed, true); err != nil {
 			_ = e.postMouse(kCGEventLeftMouseUp, act.EndPoint, kCGMouseButtonLeft, 1)
-			return domain.OutcomeUnknown, err
+			return domain.OutcomeUnknown, broker.ExecProgress{}, err
 		}
 		if !act.Hold {
 			if err := e.postMouse(kCGEventLeftMouseUp, act.EndPoint, kCGMouseButtonLeft, 1); err != nil {
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionScroll:
 		// Move pointer onto verified target point before scrolling so wheel events cannot spill onto background windows (Pi P1-2).
 		if act.TargetPoint.X != 0 || act.TargetPoint.Y != 0 {
 			if err := e.moveTo(ctx, act.TargetPoint, act.Speed, false); err != nil {
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
 		}
 		// Strictly NON-VARIADIC scroll event construction (ABI-safe on both darwin/arm64 & darwin/amd64).
 		ev := globalDarwinExec.cgEventCreate(0)
 		if ev == 0 {
-			return domain.OutcomeFailed, formatDarwinInputBlockedErr(globalDarwinExec.permissions(), false)
+			return domain.OutcomeFailed, broker.ExecProgress{}, formatDarwinInputBlockedErr(globalDarwinExec.permissions(), false)
 		}
 		defer globalDarwinExec.cfRelease(ev)
 		globalDarwinExec.cgEventSetType(ev, kCGEventScrollWheel)
-		globalDarwinExec.cgEventSetIntegerValueField(ev, kCGScrollWheelEventIsCont, 1)
-		dy := int64(math.Round(act.DeltaY))
-		dx := int64(math.Round(act.DeltaX))
-		globalDarwinExec.cgEventSetIntegerValueField(ev, kCGScrollWheelEventDeltaAxis1, dy)
-		globalDarwinExec.cgEventSetIntegerValueField(ev, kCGScrollWheelEventDeltaAxis2, dx)
-		globalDarwinExec.cgEventSetIntegerValueField(ev, kCGScrollWheelEventPointDelta1, dy)
-		globalDarwinExec.cgEventSetIntegerValueField(ev, kCGScrollWheelEventPointDelta2, dx)
-		if err := e.postEvent(ev, false); err != nil {
-			return domain.OutcomeFailed, err
+		if act.TargetPoint.Valid() && (act.TargetPoint.X != 0 || act.TargetPoint.Y != 0) && globalDarwinExec.cgEventSetLocation != nil {
+			globalDarwinExec.cgEventSetLocation(ev, cgPoint{X: act.TargetPoint.X, Y: act.TargetPoint.Y})
 		}
-		return domain.OutcomeSubmitted, nil
+		lineDY, ptDY := normalizeDarwinScrollAxis(act.DeltaY)
+		lineDX, ptDX := normalizeDarwinScrollAxis(act.DeltaX)
+		// Set line-axis deltas BEFORE IsContinuous + PointDelta so CoreGraphics does not clobber PointDelta.
+		globalDarwinExec.cgEventSetIntegerValueField(ev, kCGScrollWheelEventDeltaAxis1, lineDY)
+		globalDarwinExec.cgEventSetIntegerValueField(ev, kCGScrollWheelEventDeltaAxis2, lineDX)
+		globalDarwinExec.cgEventSetIntegerValueField(ev, kCGScrollWheelEventIsCont, 1)
+		globalDarwinExec.cgEventSetIntegerValueField(ev, kCGScrollWheelEventPointDelta1, ptDY)
+		globalDarwinExec.cgEventSetIntegerValueField(ev, kCGScrollWheelEventPointDelta2, ptDX)
+		if err := e.postEvent(ev, false); err != nil {
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
+		}
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionPress:
 		if len(act.Keys) != 1 {
-			return domain.OutcomeRejected, broker.ErrUnsupportedAction
+			return domain.OutcomeRejected, broker.ExecProgress{}, broker.ErrUnsupportedAction
 		}
 		kc, ok := darwinKeycodeForCurrentLayout(act.Keys[0])
 		if !ok {
-			return domain.OutcomeRejected, fmt.Errorf("%w: unknown darwin key %q", broker.ErrUnsupportedAction, act.Keys[0])
+			return domain.OutcomeRejected, broker.ExecProgress{}, fmt.Errorf("%w: unknown darwin key %q", broker.ErrUnsupportedAction, act.Keys[0])
 		}
 		if err := e.postKey(kc, true, 0); err != nil {
-			return domain.OutcomeFailed, err
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
 		if !act.Hold {
 			if err := e.postKey(kc, false, 0); err != nil {
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionHotkey:
 		if len(act.Keys) == 0 {
-			return domain.OutcomeRejected, broker.ErrUnsupportedAction
+			return domain.OutcomeRejected, broker.ExecProgress{}, broker.ErrUnsupportedAction
 		}
 		var flags uint64
 		codes := make([]uint16, 0, len(act.Keys))
 		for _, k := range act.Keys {
 			kc, ok := darwinKeycodeForCurrentLayout(k)
 			if !ok {
-				return domain.OutcomeRejected, fmt.Errorf("%w: unknown darwin key %q", broker.ErrUnsupportedAction, k)
+				return domain.OutcomeRejected, broker.ExecProgress{}, fmt.Errorf("%w: unknown darwin key %q", broker.ErrUnsupportedAction, k)
 			}
 			flags |= darwinModifierFlag(k)
 			codes = append(codes, kc)
@@ -1128,11 +1253,11 @@ func (e *darwinExecutor) Execute(ctx context.Context, act domain.Action) (domain
 		for _, kc := range codes {
 			if err := ctx.Err(); err != nil {
 				releasePressedReverse()
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
 			if err := e.postKey(kc, true, flags); err != nil {
 				releasePressedReverse()
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
 			pressedKeys = append(pressedKeys, kc)
 		}
@@ -1142,46 +1267,47 @@ func (e *darwinExecutor) Execute(ctx context.Context, act domain.Action) (domain
 					for j := i - 1; j >= 0; j-- {
 						_ = e.postKey(pressedKeys[j], false, flags)
 					}
-					return domain.OutcomeUnknown, err
+					return domain.OutcomeUnknown, broker.ExecProgress{}, err
 				}
 			}
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionText:
-		if shouldUseClipboardFastPaste(act.Text) {
+		if shouldUseClipboardFastPasteForChunkedTyping(act.Text) {
+			if err := ctx.Err(); err != nil {
+				return domain.OutcomeNotStarted, broker.ExecProgress{}, err
+			}
 			handled, pErr := e.tryPasteText(ctx, act.Text)
 			if handled {
 				if pErr != nil {
-					return domain.OutcomeUnknown, pErr
+					return domain.OutcomeUnknown, broker.ExecProgress{ProgressUnconfirmed: true}, pErr
 				}
-				return domain.OutcomeSubmitted, nil
+				return domain.OutcomeSubmitted, broker.ExecProgress{DispatchedRunes: utf8.RuneCountInString(act.Text)}, nil
 			}
 		}
 		// PeriodSubstitutionGuard: break consecutive spaces with non-coalesced pause so macOS
 		// double-space auto-period substitution never corrupts injected text or mutates global prefs.
-		segs := PeriodSubstitutionSegments(act.Text)
-		for idx, seg := range segs {
-			if err := ctx.Err(); err != nil {
-				return domain.OutcomeUnknown, err
-			}
-			// Chunk at 16 UTF-16 code units per CGEvent without ever splitting a surrogate pair.
-			for _, chunk := range chunkUTF16PreserveSurrogates(seg, 16) {
-				if err := e.postUnicodeChunk(chunk); err != nil {
-					return domain.OutcomeUnknown, err
+		// Check ctx.Err() before every 16-UTF-16-unit chunk for responsive physical-key takeover.
+		dispatched, unconfirmed, err := typeUTF16Chunks(
+			ctx,
+			act.Text,
+			true,
+			func(chunk []uint16) (int, error) {
+				if sErr := e.postUnicodeChunk(chunk); sErr != nil {
+					return 0, sErr
 				}
-			}
-			if idx < len(segs)-1 {
-				// Break macOS's double-space auto-period window between consecutive spaces.
-				if err := sleepContext(ctx, 120*time.Millisecond); err != nil {
-					return domain.OutcomeUnknown, err
-				}
-			}
+				return len(chunk), nil
+			},
+			sleepContext,
+		)
+		if err != nil {
+			return domain.OutcomeUnknown, broker.ExecProgress{DispatchedRunes: dispatched, ProgressUnconfirmed: unconfirmed}, err
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{DispatchedRunes: dispatched}, nil
 
 	default:
-		return domain.OutcomeRejected, broker.ErrUnsupportedAction
+		return domain.OutcomeRejected, broker.ExecProgress{}, broker.ErrUnsupportedAction
 	}
 }
 

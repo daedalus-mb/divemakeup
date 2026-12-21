@@ -21,6 +21,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/engine/tutor"
 	"github.com/web-casa/divemakeup/internal/skills"
+	"github.com/web-casa/divemakeup/internal/telemetry"
 )
 
 // SettingsTab selects the active section inside Dive Makeup's Unified Control Center.
@@ -185,7 +186,18 @@ type SettingsState struct {
 	V041                 *V041ControlSection
 	KeyVault             *V042KeyVault
 	LocalLLM             *LocalLLMUISection
+	LocalSTT             *LocalSTTUISection
 	Skills               *SkillsPanelState
+	SelfCheckReport      *ui.Signal[*SelfCheckReport]
+	SelfCheckRunning     *ui.Signal[bool]
+	SessionCostText      *ui.Signal[string]
+	MCPHostSelected      *ui.Signal[string]
+	MCPCopyStatus        *ui.Signal[string]
+	MCPCopyError         *ui.Signal[bool]
+	MCPLauncherPath      string
+	MCPLauncherPathSig   *ui.Signal[string]
+	OnRunSelfCheck       func()
+	OnCopyMCPConfig      func(snippet string) error
 	Displays             *ui.Signal[*[]DisplayChoice]
 	ShareConfig          *ui.Signal[*config.ShareConfig]
 	MicEnabled           *ui.Signal[bool]
@@ -423,7 +435,15 @@ func NewSettingsState(langSig *ui.Signal[Language], initialCfg config.Config, ke
 		V041:                          NewV041ControlSection(cfg),
 		KeyVault:                      kv,
 		LocalLLM:                      NewLocalLLMUISection(cfg),
+		LocalSTT:                      NewLocalSTTUISection(),
 		Skills:                        NewSkillsPanelState(langSig, builtinSkillsReg),
+		SelfCheckReport:               ui.NewSignal[*SelfCheckReport](nil),
+		SelfCheckRunning:              ui.NewSignal(false),
+		SessionCostText:               ui.NewSignal(""),
+		MCPHostSelected:               ui.NewSignal("antigravity"),
+		MCPCopyStatus:                 ui.NewSignal(""),
+		MCPCopyError:                  ui.NewSignal(false),
+		MCPLauncherPathSig:            ui.NewSignal(""),
 		Displays:                      ui.NewSignal(&dispCopy),
 		ShareConfig:                   ui.NewSignal(&shareCopy),
 		MicEnabled:                    ui.NewSignal(cfg.Audio.MicEnabled),
@@ -619,6 +639,10 @@ func signalStr(sig *ui.Signal[string]) string {
 }
 
 func (st *SettingsState) providerProbeSignature() string {
+	serviceTier := ""
+	if st.V030 != nil {
+		serviceTier = signalStr(st.V030.OpenAIServiceTier)
+	}
 	return strings.Join([]string{
 		signalStr(st.Provider),
 		signalStr(st.QwenRegion),
@@ -626,6 +650,7 @@ func (st *SettingsState) providerProbeSignature() string {
 		signalStr(st.WorkspaceID),
 		signalStr(st.GeminiModel),
 		signalStr(st.OpenAIModel),
+		serviceTier,
 		signalStr(st.DoubaoModel),
 		signalStr(st.DoubaoVoice),
 		signalStr(st.CustomProtocol),
@@ -1466,6 +1491,7 @@ func (st *SettingsState) BuildConfig() (config.Config, error) {
 	}
 	if st.V030 != nil {
 		st.V030.ApplyToConfig(&cfg)
+		st.V030.NormalizeFallbackCooldownSignal()
 	}
 	if st.V041 != nil {
 		st.V041.ApplyToConfig(&cfg)
@@ -2232,7 +2258,7 @@ func RenderSettings(state *SettingsState) {
 								tab := activeTabFn()
 								switch tab {
 								case TabGeneral:
-									renderGeneralTab(state, c)
+									renderGeneralTab(ctx, state, c)
 								case TabModels:
 									renderModelsTab(ctx, state, c, openURL)
 								case TabScreenPerms:
@@ -2462,7 +2488,7 @@ func RenderSettings(state *SettingsState) {
 	})
 }
 
-func renderGeneralTab(state *SettingsState, c Copy) {
+func renderGeneralTab(ctx *ui.Context, state *SettingsState, c Copy) {
 	ui.Text(c.NavGeneral).Style(stylePageTitle)
 
 	ui.Column().Style(styleCard).Children(func() {
@@ -2609,6 +2635,9 @@ func renderGeneralTab(state *SettingsState, c Copy) {
 	ui.Column().Style(styleCard).Children(func() {
 		renderInteractiveShortcutsCard(state, c)
 	})
+
+	// MCP Host Quick-Copy Card (Direct builds only; zero-secret snippets)
+	renderMCPHostQuickCopyCard(ctx, state, state.Lang.Get())
 }
 
 func renderShortcutRow(label string, keys []string) {
@@ -2944,6 +2973,9 @@ func renderScreenPermsTab(state *SettingsState, lang Language, c Copy) {
 			}
 		}
 	})
+
+	// 5-Row Read-Only Computer Self-Check ("Check my computer")
+	renderSelfCheckCard(lang, state.SelfCheckReport, state.SelfCheckRunning, ActiveRadiusSpec(), false, state.OnRunSelfCheck)
 
 	// Visual Display Picker Section (v0.5.2 sculpted 16:10 monitor cards + honest authorization mode)
 	ui.Text(c.SettingsDisplaysSec).Style(styleSectionTitle)
@@ -3482,6 +3514,20 @@ func renderPrivacyBudgetTab(state *SettingsState, c Copy, openURL func(string)) 
 				ui.TextInput(state.HardCostUSD).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsBudgetHard)
 			})
 		})
+		if state.SessionCostText != nil {
+			renderGlacierDivider()
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text(v0710Label(lang, "cost_session_label")).Style(styleBodySub)
+				ui.Spacer()
+				ui.Dynamic(func() {
+					costTxt := strings.TrimSpace(state.SessionCostText.Get())
+					if costTxt == "" {
+						costTxt = telemetry.DefaultSessionCostTracker().FormatCompact(v0710Label(state.Lang.Get(), "cost_unknown"))
+					}
+					ui.Text(costTxt).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary))
+				})
+			})
+		}
 	})
 
 	// Privacy Protection Card

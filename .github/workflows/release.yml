@@ -9,7 +9,7 @@ on:
       version:
         description: "Release version (strict semver X.Y.Z or X.Y.Z-rc.1)"
         required: true
-        default: "0.7.9"
+        default: "0.7.10"
       require_macos_signing:
         description: "Fail closed if Apple Developer ID signing or notarization is unavailable"
         required: false
@@ -70,9 +70,11 @@ jobs:
             echo "FAIL: invalid bundle_mode '$MODE'" >&2
             exit 1
           fi
-          echo "version=${RAW}" >> "$GITHUB_OUTPUT"
-          echo "tag=v${RAW}" >> "$GITHUB_OUTPUT"
-          echo "bundle_mode=${MODE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=${RAW}"
+            echo "tag=v${RAW}"
+            echo "bundle_mode=${MODE}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Run full Dive Makeup security & build gates
         run: |
@@ -413,7 +415,17 @@ jobs:
           cat >> ../release-notes.md <<'EOF'
           Open-source, clean-room, 100% Go + MyGo Native GPU real-time AI Computer Use Companion & Agent Harness (MITNC-1.0 / LicenseRef-MITNC-1.0).
 
-          ## Highlights in v0.7.9
+          ## Highlights in v0.7.10
+
+          - **Full-Duplex Voice 4-Piece Guard**: Speculative audio/transcript gating while actions are in-flight (`MaxSpeculativeAudioFrames=125` / `MaxSpeculativeTranscriptChunks=512`), backchannel ducking (`AudioDuckGain=0.15`), honest action-failure notices, and onset-guard protection for natural hands-free barge-in.
+          - **9-Line Directional Scroll Verification & 120ms Settle**: Parallel 9-scanline pixel correlation (`verified` / `reversed` / `no_directional_shift` / `inconclusive_low_contrast`) paired with post-scroll 120ms settle verification to catch silent no-op or inverted scrolls immediately.
+          - **`One window only` Scope Lock & 5-Row `Check my computer` Self-Diagnostics**: `RoleLauncher`-only `ipc.MsgSetWindowLock` pins execution strictly to the active target window (blocking `open_app`, cross-window focus, and `Alt+Tab`/`Cmd+Tab` even in `full_auto`, exposing sanitized `locked_app_label` only), plus 5-row self-diagnostics for rapid troubleshooting.
+          - **Chunked Typing Physical-Key Yield & `GetWindowBand` UAC Yield**: Chunked text dispatch with live physical-key interruption tracking (`DispatchedRunes` + `ProgressUnconfirmed` + semantic anti-replay) and Windows `GetWindowBand` elevated/UAC prompt detection & safe yield.
+          - **MCP Observe-First (`divemakeup_observe`), `--mcp-host antigravity`, Cooldown Fallback & Cost HUD**: New 9th MCP tool `divemakeup_observe` minting single-use 30s `obs-...` tokens (privacy-redacted even in `full_auto`) + inline `observe: true` post-action snapshots, `--print-mcp-config --mcp-host antigravity|agy|claude|cursor|codex|opencode|all`, transient-error planner cooldown fallback (HTTP 429/502/503/504/529 & timeouts), nanodollar session Cost HUD, and OpenAI `Priority` tier support.
+          - **`SenseVoice-Small int8` Offline Speech (~166 MB)**: Pinned SHA-256 `sherpa-onnx` (`v2.0.4`, `Apache-2.0`) + `SenseVoiceSmall` (`FunASR Model License`) zero-port local multilingual STT model with 256-bit Bearer-authenticated loopback `/v1/audio/transcriptions` for fast offline voice recognition (Direct builds only; disabled in MAS/MSStore builds).
+          - **Linux X11 / Wayland / Deepin (DDE) Surface Integrity & D-Bus Screen-Lock Hardening (`#19`)**: `/proc/<pid>/status` effective/saved-UID window integrity classification (`IntegrityMedium` for unprivileged user windows and unlocked desktop roots, `IntegrityHigh` fail-closed for `root`/setuid GUI targets), X11 `WM_CLIENT_LEADER` & reparented ancestor property inheritance (`dde-kwin` / KWin / XFWM4 / Mutter), D-Bus `ScreenSaver` / `systemd --user` `login1.User.Display` false-lock prevention, and sanitized surface triage diagnostics in `Check my computer`.
+
+          ### Included Foundation (from v0.7.9)
 
           - **4-Mode Operation Safety (`Full Auto` for VMs + Friction-Free `AI Auto` + Inline Floating & Approval Switchers)**:
             - New **`Full Auto` (`full_auto`)** tier for VMs & sandboxes with 100% zero approval popups across terminals, installs, deletes, cross-app actions, and unmasked VM password/admin prompts — guarded by an anti-keystroke physical-pointer confirmation while preserving `<15ms` `Esc` / `[■ Stop]` / voice `"Stop"` emergency stop and OS lockscreen fail-closed protection.

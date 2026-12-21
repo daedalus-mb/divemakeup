@@ -14,13 +14,14 @@ import (
 
 const (
 	ServerName    = "divemakeup-mcp"
-	ServerVersion = "0.7.9"
+	ServerVersion = "0.7.10"
 )
 
 // Backend abstracts the authenticated local IPC channel to the single login-session SafetyBroker.
 // By design, internal/mcpserver NEVER imports internal/broker, internal/executor, internal/store, or mygo.
 type Backend interface {
 	Status(ctx context.Context) (ipc.BrokerStatusResponse, error)
+	Observe(ctx context.Context, req ipc.BrokerObserveRequest) (ipc.BrokerObserveResponse, error)
 	AcquireLease(ctx context.Context, sessionID string) (ipc.LeaseResponse, error)
 	ReleaseLease(ctx context.Context) (ipc.LeaseResponse, error)
 	ProposeAction(ctx context.Context, proposal domain.ActionProposal) (domain.ActionResult, error)
@@ -28,6 +29,12 @@ type Backend interface {
 	CreateTask(ctx context.Context, req ipc.TaskCreateRequest) (ipc.TaskSummary, error)
 	ReadVFS(ctx context.Context, path string) (ipc.VFSFileResponse, error)
 	PatchVFS(ctx context.Context, req ipc.VFSPatchRequest) (ipc.VFSFileResponse, error)
+}
+
+// ObserveInput requests a privacy-filtered desktop observation and single-use 30s token.
+type ObserveInput struct {
+	IncludeImage bool `json:"include_image,omitempty" jsonschema:"Include a privacy-filtered base64 JPEG snapshot when permitted"`
+	MaxEdge      int  `json:"max_edge,omitempty" jsonschema:"Optional maximum image edge in pixels (64-2560) when include_image is true"`
 }
 
 // StatusInput is an empty request object for divemakeup_status.
@@ -58,16 +65,21 @@ type ProposeActionInput struct {
 	TargetWindowID string   `json:"target_window_id,omitempty" jsonschema:"Expected active window ID for TOCTOU verification"`
 	DisplayID      string   `json:"display_id,omitempty" jsonschema:"Optional authorized display ID"`
 	Summary        string   `json:"summary,omitempty" jsonschema:"Short human-readable summary shown in isolated approval dialog"`
+	Observe        bool     `json:"observe,omitempty" jsonschema:"When true and action succeeds without approval pause, attach a fresh post-action observation"`
+	IncludeImage   bool     `json:"include_image,omitempty" jsonschema:"When observe is true, request a privacy-filtered base64 JPEG in next_observation"`
 }
 
 // ProposeActionOutput returns the sanitized broker outcome (NEVER includes ChallengeNonce).
 type ProposeActionOutput struct {
-	ActionID         string `json:"action_id"`
-	Epoch            uint64 `json:"epoch"`
-	Outcome          string `json:"outcome"`
-	ApprovalRequired bool   `json:"approval_required"`
-	ChallengeID      string `json:"challenge_id,omitempty"`
-	Reason           string `json:"reason,omitempty"`
+	ActionID            string                     `json:"action_id"`
+	Epoch               uint64                     `json:"epoch"`
+	Outcome             string                     `json:"outcome"`
+	ApprovalRequired    bool                       `json:"approval_required"`
+	ChallengeID         string                     `json:"challenge_id,omitempty"`
+	Reason              string                     `json:"reason,omitempty"`
+	DispatchedRunes     int                        `json:"dispatched_runes,omitempty"`
+	ProgressUnconfirmed bool                       `json:"progress_unconfirmed,omitempty"`
+	NextObservation     *ipc.BrokerObserveResponse `json:"next_observation,omitempty"`
 }
 
 // TaskListInput lists tasks owned by this authenticated MCP principal.
@@ -116,6 +128,18 @@ func NewServer(backend Backend) (*mcp.Server, error) {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: boolPtr(false)},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ StatusInput) (*mcp.CallToolResult, ipc.BrokerStatusResponse, error) {
 		res, err := backend.Status(ctx)
+		return nil, res, err
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "divemakeup_observe",
+		Description: "Capture a sanitized, privacy-redacted observation of the active desktop and mint a single-use 30s observation_id required before divemakeup_propose_action.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: boolPtr(false)},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ObserveInput) (*mcp.CallToolResult, ipc.BrokerObserveResponse, error) {
+		res, err := backend.Observe(ctx, ipc.BrokerObserveRequest{
+			IncludeImage: in.IncludeImage,
+			MaxEdge:      in.MaxEdge,
+		})
 		return nil, res, err
 	})
 
@@ -171,14 +195,23 @@ func NewServer(backend Backend) (*mcp.Server, error) {
 		if err != nil {
 			return nil, ProposeActionOutput{}, err
 		}
-		return nil, ProposeActionOutput{
-			ActionID:         res.ActionID,
-			Epoch:            res.Epoch,
-			Outcome:          outcomeName(res.Outcome),
-			ApprovalRequired: res.ApprovalRequired,
-			ChallengeID:      res.ChallengeID,
-			Reason:           res.Reason,
-		}, nil
+		out := ProposeActionOutput{
+			ActionID:            res.ActionID,
+			Epoch:               res.Epoch,
+			Outcome:             outcomeName(res.Outcome),
+			ApprovalRequired:    res.ApprovalRequired,
+			ChallengeID:         res.ChallengeID,
+			Reason:              res.Reason,
+			DispatchedRunes:     res.DispatchedRunes,
+			ProgressUnconfirmed: res.ProgressUnconfirmed,
+		}
+		if in.Observe && !res.ApprovalRequired && (res.Outcome == domain.OutcomeVerified || res.Outcome == domain.OutcomeSubmitted) {
+			nextObs, obsErr := backend.Observe(ctx, ipc.BrokerObserveRequest{IncludeImage: in.IncludeImage})
+			if obsErr == nil {
+				out.NextObservation = &nextObs
+			}
+		}
+		return nil, out, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{

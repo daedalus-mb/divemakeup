@@ -315,16 +315,52 @@ type ActionVisualFeedback struct {
 
 // BrokerStatusResponse reports sanitized broker liveness without secrets.
 type BrokerStatusResponse struct {
-	SessionID       string                `json:"session_id"`
-	Epoch           uint64                `json:"epoch"`
-	MonitorHealthy  bool                  `json:"monitor_healthy"`
-	ApprovalReady   bool                  `json:"approval_ready"`
-	SupervisorReady bool                  `json:"supervisor_ready"`
-	Draining        bool                  `json:"draining,omitempty"`
-	WriteOwnerID    string                `json:"write_owner_id,omitempty"`
-	LedgerHasOwned  bool                  `json:"ledger_has_owned"`
-	ApprovalTier    string                `json:"approval_tier,omitempty"`
-	ActionVisual    *ActionVisualFeedback `json:"action_visual,omitempty"`
+	SessionID         string                `json:"session_id"`
+	Epoch             uint64                `json:"epoch"`
+	MonitorHealthy    bool                  `json:"monitor_healthy"`
+	ApprovalReady     bool                  `json:"approval_ready"`
+	SupervisorReady   bool                  `json:"supervisor_ready"`
+	Draining          bool                  `json:"draining,omitempty"`
+	WriteOwnerID      string                `json:"write_owner_id,omitempty"`
+	LedgerHasOwned    bool                  `json:"ledger_has_owned"`
+	ApprovalTier      string                `json:"approval_tier,omitempty"`
+	WindowLockEnabled bool                  `json:"window_lock_enabled,omitempty"`
+	LockedWindowID    string                `json:"locked_window_id,omitempty"`
+	LockedAppLabel    string                `json:"locked_app_label,omitempty"`
+	ActionVisual      *ActionVisualFeedback `json:"action_visual,omitempty"`
+}
+
+// SetWindowLockRequest updates SafetyBroker's single-window execution lock (RoleLauncher-only).
+type SetWindowLockRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
+// SetWindowLockResponse confirms SafetyBroker's effective window lock state after an update.
+type SetWindowLockResponse struct {
+	WindowLockEnabled bool   `json:"window_lock_enabled"`
+	LockedWindowID    string `json:"locked_window_id,omitempty"`
+	LockedAppLabel    string `json:"locked_app_label,omitempty"`
+}
+
+// BrokerObserveRequest requests a read-only observation snapshot from SafetyBroker (RoleMCP/RoleRuntime-only).
+type BrokerObserveRequest struct {
+	IncludeImage bool `json:"include_image,omitempty"`
+	MaxEdge      int  `json:"max_edge,omitempty"`
+}
+
+// BrokerObserveResponse returns sanitized window metadata and an optional privacy-filtered JPEG snapshot.
+type BrokerObserveResponse struct {
+	ObservationID     string `json:"observation_id"`
+	SessionID         string `json:"session_id"`
+	Epoch             uint64 `json:"epoch"`
+	DisplayRevision   uint64 `json:"display_revision"`
+	TargetRevision    uint64 `json:"target_revision"`
+	ActiveWindowID    string `json:"active_window_id,omitempty"`
+	ActiveWindowApp   string `json:"active_window_app,omitempty"`
+	ActiveWindowTitle string `json:"active_window_title,omitempty"`
+	Redacted          bool   `json:"redacted,omitempty"`
+	RedactionReason   string `json:"redaction_reason,omitempty"`
+	JPEGBase64        string `json:"jpeg_base64,omitempty"`
 }
 
 // SetApprovalTierRequest updates SafetyBroker's active approval tier (RoleLauncher-only).
@@ -411,26 +447,50 @@ type LocalLLMStatusPayload struct {
 	ErrorText        string   `json:"error_text,omitempty"`
 }
 
+// LocalSTTStatusPayload carries runtime and download status for Dive Makeup's
+// managed loopback-only local STT engine owned by cmd/dive-launcher.
+// Callers must NEVER log BearerToken.
+type LocalSTTStatusPayload struct {
+	Supported        bool   `json:"supported"`
+	RuntimeInstalled bool   `json:"runtime_installed"`
+	ModelInstalled   bool   `json:"model_installed"`
+	Running          bool   `json:"running"`
+	LoopbackBaseURL  string `json:"loopback_base_url,omitempty"`
+	BearerToken      string `json:"bearer_token,omitempty"`
+	ActiveModelID    string `json:"active_model_id,omitempty"`
+	LicenseSummary   string `json:"license_summary,omitempty"`
+	DownloadingID    string `json:"downloading_id,omitempty"`
+	DownloadPercent  int    `json:"download_percent,omitempty"`
+	DownloadStatus   string `json:"download_status,omitempty"`
+	ErrorText        string `json:"error_text,omitempty"`
+}
+
 // ExecTaskStatusPayload reports sanitized progress for a controlled-execution task
 // launched by cmd/dive-launcher on behalf of RoleUI.
 // State is one of "idle", "running", "awaiting_approval", "completed", "paused", "cancelled", or "failed".
 type ExecTaskStatusPayload struct {
-	TaskID          string `json:"task_id,omitempty"`
-	JobID           string `json:"job_id,omitempty"`
-	State           string `json:"state"`
-	StepCount       int    `json:"step_count,omitempty"`
-	MaxSteps        int    `json:"max_steps,omitempty"`
-	Summary         string `json:"summary,omitempty"`
-	ClarifyQuestion string `json:"clarify_question,omitempty"`
-	Detail          string `json:"detail,omitempty"`
-	UpdatedAtUnixMs int64  `json:"updated_at_unix_ms,omitempty"`
+	TaskID           string `json:"task_id,omitempty"`
+	JobID            string `json:"job_id,omitempty"`
+	State            string `json:"state"`
+	StepCount        int    `json:"step_count,omitempty"`
+	MaxSteps         int    `json:"max_steps,omitempty"`
+	Summary          string `json:"summary,omitempty"`
+	ClarifyQuestion  string `json:"clarify_question,omitempty"`
+	Detail           string `json:"detail,omitempty"`
+	CostNanoUSD      int64  `json:"cost_nano_usd,omitempty"`
+	CostTokens       int64  `json:"cost_tokens,omitempty"`
+	CostPricedReqs   int64  `json:"cost_priced_reqs,omitempty"`
+	CostUnpricedReqs int64  `json:"cost_unpriced_reqs,omitempty"`
+	UpdatedAtUnixMs  int64  `json:"updated_at_unix_ms,omitempty"`
 }
 
 // UserIntentRequest is accepted ONLY by cmd/dive-launcher's local control server from RoleUI.
 type UserIntentRequest struct {
-	Action              string   `json:"action"` // "status" | "enable_execution" | "disable_execution" | "emergency_stop" | "set_approval_tier" | "open_os_execution_settings" | "local_llm_status" | "local_llm_download" | "local_llm_cancel" | "local_llm_start" | "local_llm_stop" | "reveal_app_in_finder" | "run_exec_task" | "exec_task_status" | "cancel_exec_task"
+	Action              string   `json:"action"` // "status" | "enable_execution" | "disable_execution" | "emergency_stop" | "set_approval_tier" | "set_window_lock" | "open_os_execution_settings" | "local_llm_status" | "local_llm_download" | "local_llm_cancel" | "local_llm_start" | "local_llm_stop" | "local_stt_download" | "local_stt_cancel_download" | "local_stt_start" | "local_stt_stop" | "reveal_app_in_finder" | "run_exec_task" | "exec_task_status" | "cancel_exec_task"
 	ConsentAcknowledged bool     `json:"consent_acknowledged,omitempty"`
 	ApprovalTier        string   `json:"approval_tier,omitempty"`
+	WindowLockEnabled   bool     `json:"window_lock_enabled,omitempty"`
+	STTModelID          string   `json:"stt_model_id,omitempty"`
 	Target              string   `json:"target,omitempty"`
 	WantBrokerTicket    bool     `json:"want_broker_ticket,omitempty"`
 	ModelID             string   `json:"model_id,omitempty"`
@@ -448,17 +508,22 @@ type UserIntentRequest struct {
 }
 
 // UserIntentResponse reports launcher mode, optional freshly provisioned RoleUI broker ticket,
-// optional managed local LLM engine status, and optional controlled-execution task status.
+// optional managed local LLM/STT engine status, window lock state, and optional controlled-execution task status.
 type UserIntentResponse struct {
-	Mode             string                 `json:"mode"` // "tutor" | "controlled_exec"
-	BrokerTicketPath string                 `json:"broker_ticket_path,omitempty"`
-	ApprovalPID      int                    `json:"approval_pid,omitempty"`
-	BrokerReady      bool                   `json:"broker_ready"`
-	ApprovalTier     string                 `json:"approval_tier,omitempty"`
-	LastErrorCode    string                 `json:"last_error_code,omitempty"`
-	Detail           string                 `json:"detail,omitempty"`
-	LocalLLM         *LocalLLMStatusPayload `json:"local_llm,omitempty"`
-	ExecTask         *ExecTaskStatusPayload `json:"exec_task,omitempty"`
+	Mode              string                 `json:"mode"` // "tutor" | "controlled_exec"
+	LauncherExePath   string                 `json:"launcher_exe_path,omitempty"`
+	BrokerTicketPath  string                 `json:"broker_ticket_path,omitempty"`
+	ApprovalPID       int                    `json:"approval_pid,omitempty"`
+	BrokerReady       bool                   `json:"broker_ready"`
+	ApprovalTier      string                 `json:"approval_tier,omitempty"`
+	WindowLockEnabled bool                   `json:"window_lock_enabled,omitempty"`
+	LockedWindowID    string                 `json:"locked_window_id,omitempty"`
+	LockedAppLabel    string                 `json:"locked_app_label,omitempty"`
+	LastErrorCode     string                 `json:"last_error_code,omitempty"`
+	Detail            string                 `json:"detail,omitempty"`
+	LocalLLM          *LocalLLMStatusPayload `json:"local_llm,omitempty"`
+	LocalSTT          *LocalSTTStatusPayload `json:"local_stt,omitempty"`
+	ExecTask          *ExecTaskStatusPayload `json:"exec_task,omitempty"`
 }
 
 // CLIBridgeRequest carries one bounded read-only CLI subscription bridge command (v0.7.0).

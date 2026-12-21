@@ -38,6 +38,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/ports"
 	"github.com/web-casa/divemakeup/internal/privacy"
 	"github.com/web-casa/divemakeup/internal/skills"
+	"github.com/web-casa/divemakeup/internal/telemetry"
 )
 
 var (
@@ -141,6 +142,8 @@ type SessionCoreCallbacks struct {
 	OnSandboxVerified              func(res tutor.SandboxResult)
 	OnAIConsentRequired            func(missing []ThirdPartyAIProviderInfo)
 	OnPrepareLiveCaptureProtection func(active bool) bool
+	OnAudioDuck                    func(ducked bool, gain float32)
+	OnHonestActionNotice           func(notice string)
 }
 
 // SessionCoreOptions configures the pure-Go, zero-MyGo M1 Tutor session orchestrator.
@@ -250,6 +253,20 @@ type SessionCore struct {
 	privacyPaused    atomic.Bool
 	lastActivityNano atomic.Int64
 	hfLoopWg         sync.WaitGroup
+
+	// Ephemeral, in-memory-only runtime endpoint/token for managed local SenseVoice-Small STT.
+	// NEVER persisted to config files or emitted in logs.
+	localSTTMu      sync.RWMutex
+	localSTTBaseURL string
+	localSTTModelID string
+	localSTTToken   []byte
+	// Track cumulative TutorEngine usage deltas recorded into DefaultSessionCostTracker.
+	costDeltaMu sync.Mutex
+	costLastIn  int64
+	costLastOut int64
+	costLastAud int64
+	costLastImg int64
+	costSessID  string
 }
 
 func resolveLoopbackToken(localCfg config.LocalLLMConfig, rawURL string, secrets config.SecretReader) ([]byte, error) {
@@ -274,6 +291,17 @@ func (c *SessionCore) ReadLocalToken(slot config.SecretKey) ([]byte, error) {
 
 // DefaultProviderBuilder constructs the verified read-only provider (mock, qwen, gemini, openai, or custom).
 func DefaultProviderBuilder(policy config.SessionPolicy, secrets config.SecretReader, budget *control.SessionBudget) (realtime.Provider, error) {
+	return defaultProviderBuilderWithSTTOverride(policy, secrets, budget, "", "", nil)
+}
+
+func defaultProviderBuilderWithSTTOverride(
+	policy config.SessionPolicy,
+	secrets config.SecretReader,
+	budget *control.SessionBudget,
+	localSTTBaseURL string,
+	localSTTModelID string,
+	localSTTTokenFn func() ([]byte, error),
+) (realtime.Provider, error) {
 	langDirective := TutorLanguageDirective(policy.ResponseLanguage())
 	switch policy.Provider() {
 	case config.ProviderMock:
@@ -329,28 +357,46 @@ func DefaultProviderBuilder(policy config.SessionPolicy, secrets config.SecretRe
 		customHost := normalizedHostFromURL(policy.Endpoint())
 		var sttClient speech.Transcriber
 		if spCfg.CanTranscribeAudio() {
-			sttHost := normalizedHostFromURL(spCfg.STTBaseURL)
-			if c, err := speech.NewSTTClient(speech.STTConfig{
-				BaseURL:               spCfg.STTBaseURL,
-				AllowLANPlaintextHTTP: policy.AllowLANPlaintextHTTP(),
-				Model:                 spCfg.STTModel,
-				APIKeyFunc: func() ([]byte, error) {
-					if config.IsLoopbackEndpoint(spCfg.STTBaseURL) {
-						return resolveLoopbackToken(localCfg, spCfg.STTBaseURL, secrets)
-					}
-					var fallbacks []config.SecretKey
-					if vf := config.VendorFallbackSecretKeyForURL(spCfg.STTBaseURL); vf != "" {
-						fallbacks = append(fallbacks, vf)
-					}
-					// Pi P1-2: ONLY reuse Custom primary key if host strictly matches (never leak cross-vendor keys!).
-					if customHost != "" && sttHost == customHost {
-						fallbacks = append(fallbacks, config.SecretKeyCustomAPIKey)
-					}
-					k, _, err := config.ResolveSecretWithFallback(secrets, config.SecretKeySTTAPIKey, fallbacks...)
-					return k, err
-				},
-			}); err == nil {
-				sttClient = c
+			if spCfg.EffectiveSTTProvider() == config.SpeechSTTLocalSenseVoice && strings.TrimSpace(localSTTBaseURL) != "" {
+				model := strings.TrimSpace(localSTTModelID)
+				if model == "" {
+					model = spCfg.STTModel
+				}
+				if model == "" {
+					model = config.DefaultLocalSTTModelID
+				}
+				if c, err := speech.NewSTTClient(speech.STTConfig{
+					BaseURL:               strings.TrimSpace(localSTTBaseURL),
+					AllowLANPlaintextHTTP: false,
+					Model:                 model,
+					APIKeyFunc:            localSTTTokenFn,
+				}); err == nil {
+					sttClient = c
+				}
+			} else if strings.TrimSpace(spCfg.STTBaseURL) != "" {
+				sttHost := normalizedHostFromURL(spCfg.STTBaseURL)
+				if c, err := speech.NewSTTClient(speech.STTConfig{
+					BaseURL:               spCfg.STTBaseURL,
+					AllowLANPlaintextHTTP: policy.AllowLANPlaintextHTTP(),
+					Model:                 spCfg.STTModel,
+					APIKeyFunc: func() ([]byte, error) {
+						if config.IsLoopbackEndpoint(spCfg.STTBaseURL) {
+							return resolveLoopbackToken(localCfg, spCfg.STTBaseURL, secrets)
+						}
+						var fallbacks []config.SecretKey
+						if vf := config.VendorFallbackSecretKeyForURL(spCfg.STTBaseURL); vf != "" {
+							fallbacks = append(fallbacks, vf)
+						}
+						// Pi P1-2: ONLY reuse Custom primary key if host strictly matches (never leak cross-vendor keys!).
+						if customHost != "" && sttHost == customHost {
+							fallbacks = append(fallbacks, config.SecretKeyCustomAPIKey)
+						}
+						k, _, err := config.ResolveSecretWithFallback(secrets, config.SecretKeySTTAPIKey, fallbacks...)
+						return k, err
+					},
+				}); err == nil {
+					sttClient = c
+				}
 			}
 		}
 		var ttsClient *speech.TTSClient
@@ -2507,6 +2553,7 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 	}
 	c.overlays.ClearAll(ep)
 	sid := fmt.Sprintf("live-%s-%d", cfg.Provider.Active, seq)
+	c.resetSessionCostTracking(sid)
 	pol, err := config.BuildSessionPolicy(config.SessionPolicyInput{
 		Config:           cfg,
 		SessionID:        sid,
@@ -2522,7 +2569,7 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 	}
 
 	budget := buildSessionBudget(pol)
-	prov, err := c.buildProv(pol, secretReader, budget)
+	prov, err := c.buildProviderForPolicy(pol, secretReader, budget)
 	if err != nil {
 		c.emitIssue(control.ClassifyError(err))
 		return err
@@ -4403,6 +4450,12 @@ func (c *SessionCore) Close() {
 	}
 	c.applySharingOverlayIfLatest(closeGen, false, nil)
 
+	c.localSTTMu.Lock()
+	clear(c.localSTTToken)
+	c.localSTTToken = nil
+	c.localSTTBaseURL = ""
+	c.localSTTModelID = ""
+	c.localSTTMu.Unlock()
 	if eng != nil {
 		_ = eng.Close()
 	}
@@ -4439,6 +4492,7 @@ func (c *SessionCore) buildEngineCallbacks(sandboxID, sessionID string) tutor.Ca
 				return
 			}
 			c.lastActivityNano.Store(c.nowFn().UnixNano())
+			c.recordSessionCostDelta(sessionID)
 			if c.cb.OnTranscriptDone != nil {
 				c.cb.OnTranscriptDone(ep, turnID, full)
 			}
@@ -4496,6 +4550,7 @@ func (c *SessionCore) buildEngineCallbacks(sandboxID, sessionID string) tutor.Ca
 				return
 			}
 			c.lastActivityNano.Store(c.nowFn().UnixNano())
+			c.recordSessionCostDelta(sessionID)
 			c.opMu.Lock()
 			pol := c.activePolicy
 			c.opMu.Unlock()
@@ -4594,7 +4649,514 @@ func (c *SessionCore) buildEngineCallbacks(sandboxID, sessionID string) tutor.Ca
 			}
 			c.notifyPhase(rep.ResultPhase, rep.NewEpoch)
 		},
+		OnAudioDuck: func(ducked bool, gain float32) {
+			if !isCurrentSession() {
+				return
+			}
+			if c.cb.OnAudioDuck != nil {
+				c.cb.OnAudioDuck(ducked, gain)
+			}
+		},
+		OnHonestActionNotice: func(notice string) {
+			if !isCurrentSession() {
+				return
+			}
+			if c.cb.OnHonestActionNotice != nil {
+				c.cb.OnHonestActionNotice(notice)
+			}
+		},
 	}
+}
+
+// SetLocalSTTRuntime updates the ephemeral in-memory loopback URL and BearerToken for
+// dive-launcher's managed SenseVoice-Small STT server. Token bytes are cloned defensively,
+// prior bytes are zeroed, and nothing is ever written to config files or logs.
+func (c *SessionCore) SetLocalSTTRuntime(baseURL, modelID string, bearerToken []byte) {
+	if c == nil {
+		return
+	}
+	trimmedURL := strings.TrimSpace(baseURL)
+	if trimmedURL != "" && !config.IsLoopbackEndpoint(trimmedURL) {
+		trimmedURL = ""
+	}
+	c.localSTTMu.Lock()
+	clear(c.localSTTToken)
+	if trimmedURL == "" {
+		c.localSTTBaseURL = ""
+		c.localSTTModelID = ""
+		c.localSTTToken = nil
+	} else {
+		c.localSTTBaseURL = trimmedURL
+		c.localSTTModelID = strings.TrimSpace(modelID)
+		if len(bearerToken) > 0 {
+			c.localSTTToken = bytes.Clone(bearerToken)
+		} else {
+			c.localSTTToken = nil
+		}
+	}
+	c.localSTTMu.Unlock()
+}
+
+// LocalSTTRuntimeURL returns the currently configured in-memory loopback local STT URL, if any.
+func (c *SessionCore) LocalSTTRuntimeURL() string {
+	if c == nil {
+		return ""
+	}
+	c.localSTTMu.RLock()
+	defer c.localSTTMu.RUnlock()
+	return c.localSTTBaseURL
+}
+
+type localSTTProviderWrapper struct {
+	inner        realtime.Provider
+	stt          speech.Transcriber
+	confirmShort bool
+	zeroTok      func()
+	events       chan realtime.Event
+	synthCh      chan realtime.Event
+	ctx          context.Context
+	cancel       context.CancelFunc
+	wg           sync.WaitGroup
+	closeOnce    sync.Once
+}
+
+func newLocalSTTProviderWrapper(inner realtime.Provider, stt speech.Transcriber, confirmShort bool, zeroTok func()) *localSTTProviderWrapper {
+	ctx, cancel := context.WithCancel(context.Background())
+	w := &localSTTProviderWrapper{
+		inner:        inner,
+		stt:          stt,
+		confirmShort: confirmShort,
+		zeroTok:      zeroTok,
+		events:       make(chan realtime.Event, 64),
+		synthCh:      make(chan realtime.Event, 8),
+		ctx:          ctx,
+		cancel:       cancel,
+	}
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		defer close(w.events)
+		inCh := inner.Events()
+		for {
+			// Prioritize locally emitted STT transcript / warning events before inner responses.
+			select {
+			case ev := <-w.synthCh:
+				select {
+				case w.events <- ev:
+				case <-ctx.Done():
+					return
+				}
+				continue
+			default:
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case ev := <-w.synthCh:
+				select {
+				case w.events <- ev:
+				case <-ctx.Done():
+					return
+				}
+			case ev, ok := <-inCh:
+				if !ok {
+					return
+				}
+				select {
+				case w.events <- ev:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return w
+}
+
+func (w *localSTTProviderWrapper) emit(ev realtime.Event) {
+	select {
+	case w.synthCh <- ev:
+	case <-w.ctx.Done():
+	}
+}
+
+func (w *localSTTProviderWrapper) Name() string { return w.inner.Name() }
+
+func (w *localSTTProviderWrapper) Capabilities() realtime.ProviderCapabilities {
+	caps := w.inner.Capabilities()
+	caps.SupportsAudioInput = true
+	caps.UserTranscriptCap = realtime.UserTranscriptBatchFinal
+	return caps
+}
+
+func (w *localSTTProviderWrapper) Connect(ctx context.Context, policy config.SessionPolicy) error {
+	return w.inner.Connect(ctx, policy)
+}
+
+func (w *localSTTProviderWrapper) SubmitTurn(ctx context.Context, in realtime.TurnInput) error {
+	if strings.TrimSpace(in.Text) == "" && len(in.AudioPCM16) > 0 && w.stt != nil {
+		var flat bytes.Buffer
+		for _, ch := range in.AudioPCM16 {
+			_, _ = flat.Write(ch)
+		}
+		var transcribed string
+		if flat.Len() > 0 {
+			var err error
+			transcribed, err = w.stt.Transcribe(ctx, flat.Bytes(), 16000)
+			if err != nil {
+				w.emit(realtime.Event{
+					Kind:       realtime.EventError,
+					SessionID:  in.SessionID,
+					Epoch:      in.Epoch,
+					TurnID:     in.TurnID,
+					ObservedAt: time.Now(),
+					ReasonCode: "stt_failed",
+					Err:        err,
+				})
+				return err
+			}
+		}
+		rawText := strings.TrimSpace(transcribed)
+		if tutor.IsEmptyOrNoiseTranscript(rawText) {
+			w.emit(realtime.Event{
+				Kind:       realtime.EventWarning,
+				SessionID:  in.SessionID,
+				Epoch:      in.Epoch,
+				TurnID:     in.TurnID,
+				ObservedAt: time.Now(),
+				ReasonCode: "stt_empty_or_noise",
+				Text:       rawText,
+			})
+			w.emit(realtime.Event{
+				Kind:       realtime.EventTurnComplete,
+				SessionID:  in.SessionID,
+				Epoch:      in.Epoch,
+				TurnID:     in.TurnID,
+				ObservedAt: time.Now(),
+			})
+			return nil
+		}
+		if w.confirmShort && tutor.IsShortAccidentalUtterance(rawText) {
+			w.emit(realtime.Event{
+				Kind:       realtime.EventWarning,
+				SessionID:  in.SessionID,
+				Epoch:      in.Epoch,
+				TurnID:     in.TurnID,
+				ObservedAt: time.Now(),
+				ReasonCode: "stt_short_confirm",
+				Text:       rawText,
+			})
+			w.emit(realtime.Event{
+				Kind:       realtime.EventTurnComplete,
+				SessionID:  in.SessionID,
+				Epoch:      in.Epoch,
+				TurnID:     in.TurnID,
+				ObservedAt: time.Now(),
+			})
+			return nil
+		}
+		w.emit(realtime.Event{
+			Kind:       realtime.EventUserTranscript,
+			SessionID:  in.SessionID,
+			Epoch:      in.Epoch,
+			TurnID:     in.TurnID,
+			ObservedAt: time.Now(),
+			Text:       rawText,
+		})
+		in.Text = rawText
+		in.AudioPCM16 = nil
+	}
+	return w.inner.SubmitTurn(ctx, in)
+}
+
+func (w *localSTTProviderWrapper) CancelTurn(ctx context.Context, prevEpoch, newEpoch uint64) error {
+	return w.inner.CancelTurn(ctx, prevEpoch, newEpoch)
+}
+
+func (w *localSTTProviderWrapper) SendMuteHint(ctx context.Context, muted bool) error {
+	if mp, ok := w.inner.(realtime.MuteHintProvider); ok {
+		return mp.SendMuteHint(ctx, muted)
+	}
+	return nil
+}
+
+func (w *localSTTProviderWrapper) Events() <-chan realtime.Event { return w.events }
+
+func (w *localSTTProviderWrapper) Close() error {
+	var err error
+	w.closeOnce.Do(func() {
+		w.cancel()
+		if w.inner != nil {
+			err = w.inner.Close()
+		}
+		w.wg.Wait()
+		if w.zeroTok != nil {
+			w.zeroTok()
+		}
+	})
+	return err
+}
+
+func (c *SessionCore) buildProviderForPolicy(pol config.SessionPolicy, secrets config.SecretReader, budget *control.SessionBudget) (realtime.Provider, error) {
+	if pol.Speech().EffectiveSTTProvider() != config.SpeechSTTLocalSenseVoice {
+		if c.buildProv == nil {
+			return nil, errors.New("session: provider builder is nil")
+		}
+		return c.buildProv(pol, secrets, budget)
+	}
+	c.localSTTMu.RLock()
+	baseURL := c.localSTTBaseURL
+	modelID := c.localSTTModelID
+	var tokCopy []byte
+	if len(c.localSTTToken) > 0 {
+		tokCopy = bytes.Clone(c.localSTTToken)
+	}
+	c.localSTTMu.RUnlock()
+	if baseURL == "" || !pol.Speech().CanTranscribeAudio() {
+		if c.buildProv == nil {
+			return nil, errors.New("session: provider builder is nil")
+		}
+		return c.buildProv(pol, secrets, budget)
+	}
+	var tokFn func() ([]byte, error)
+	var zeroTok func()
+	if len(tokCopy) > 0 {
+		var tokMu sync.Mutex
+		tokFn = func() ([]byte, error) {
+			tokMu.Lock()
+			defer tokMu.Unlock()
+			if len(tokCopy) == 0 {
+				return nil, errors.New("session: local STT token cleared")
+			}
+			c.localSTTMu.RLock()
+			stillSame := c.localSTTBaseURL == baseURL && bytes.Equal(c.localSTTToken, tokCopy)
+			c.localSTTMu.RUnlock()
+			if !stillSame {
+				return nil, errors.New("session: local STT runtime endpoint or token changed")
+			}
+			return bytes.Clone(tokCopy), nil
+		}
+		zeroTok = func() {
+			tokMu.Lock()
+			clear(tokCopy)
+			tokCopy = nil
+			tokMu.Unlock()
+		}
+	}
+	if pol.Provider() == config.ProviderCustom {
+		return defaultProviderBuilderWithSTTOverride(pol, secrets, budget, baseURL, modelID, tokFn)
+	}
+	if c.buildProv == nil {
+		if zeroTok != nil {
+			zeroTok()
+		}
+		return nil, errors.New("session: provider builder is nil")
+	}
+	inner, err := c.buildProv(pol, secrets, budget)
+	if err != nil {
+		if zeroTok != nil {
+			zeroTok()
+		}
+		return nil, err
+	}
+	model := strings.TrimSpace(modelID)
+	if model == "" {
+		model = pol.Speech().STTModel
+	}
+	if model == "" {
+		model = config.DefaultLocalSTTModelID
+	}
+	sttClient, sttErr := speech.NewSTTClient(speech.STTConfig{
+		BaseURL:               strings.TrimSpace(baseURL),
+		AllowLANPlaintextHTTP: false,
+		Model:                 model,
+		APIKeyFunc:            tokFn,
+	})
+	if sttErr != nil {
+		if zeroTok != nil {
+			zeroTok()
+		}
+		c.logger.Warn("managed local STT wrapper skipped due to client init error", "err", sttErr)
+		return inner, nil
+	}
+	return newLocalSTTProviderWrapper(inner, sttClient, pol.Speech().ConfirmShortUtterance, zeroTok), nil
+}
+
+const estimatedTokensPerImageFrame int64 = 765
+
+func (c *SessionCore) resetSessionCostTracking(sessionID string) {
+	if c == nil || sessionID == "" {
+		return
+	}
+	c.costDeltaMu.Lock()
+	if c.costSessID != sessionID {
+		c.costSessID = sessionID
+		c.costLastIn = 0
+		c.costLastOut = 0
+		c.costLastAud = 0
+		c.costLastImg = 0
+		c.costDeltaMu.Unlock()
+		telemetry.DefaultSessionCostTracker().Reset()
+		return
+	}
+	c.costDeltaMu.Unlock()
+}
+
+func (c *SessionCore) recordSessionCostDelta(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	c.opMu.Lock()
+	eng := c.activeEngine
+	pol := c.activePolicy
+	c.opMu.Unlock()
+	if eng == nil || pol == nil || pol.SessionID() != sessionID {
+		return
+	}
+	usage := eng.BudgetSnapshot()
+	audioTok := int64(math.Round(usage.AudioHistorySecs * 25.0))
+	if audioTok < 0 {
+		audioTok = 0
+	}
+	c.costDeltaMu.Lock()
+	var resetTracker bool
+	if c.costSessID != sessionID {
+		c.costSessID = sessionID
+		c.costLastIn = 0
+		c.costLastOut = 0
+		c.costLastAud = 0
+		c.costLastImg = 0
+		resetTracker = true
+	}
+	dIn := usage.InputTokens - c.costLastIn
+	dOut := usage.OutputTokens - c.costLastOut
+	dAud := audioTok - c.costLastAud
+	dImg := usage.ImageFrames - c.costLastImg
+	if dIn > 0 {
+		c.costLastIn = usage.InputTokens
+	} else {
+		dIn = 0
+	}
+	if dOut > 0 {
+		c.costLastOut = usage.OutputTokens
+	} else {
+		dOut = 0
+	}
+	if dAud > 0 {
+		c.costLastAud = audioTok
+	} else {
+		dAud = 0
+	}
+	if dImg > 0 {
+		c.costLastImg = usage.ImageFrames
+	} else {
+		dImg = 0
+	}
+	c.costDeltaMu.Unlock()
+	if resetTracker {
+		telemetry.DefaultSessionCostTracker().Reset()
+	}
+	if dIn == 0 && dOut == 0 && dAud == 0 && dImg == 0 {
+		return
+	}
+	telemetry.DefaultSessionCostTracker().Record(telemetry.UsageRecord{
+		Provider:         string(pol.Provider()),
+		Model:            pol.Model(),
+		InputTokens:      dIn,
+		OutputTokens:     dOut,
+		AudioInputTokens: dAud,
+		ImageTokens:      dImg * estimatedTokensPerImageFrame,
+		Estimated:        true,
+	})
+}
+
+// BeginPendingAction gates speculative completion audio/transcripts on TutorEngine while an
+// external execution action is in flight.
+func (c *SessionCore) BeginPendingAction(actionID string) {
+	if c == nil || strings.TrimSpace(actionID) == "" {
+		return
+	}
+	c.opMu.Lock()
+	eng := c.activeEngine
+	pol := c.activePolicy
+	c.opMu.Unlock()
+	if eng == nil || pol == nil {
+		return
+	}
+	eng.BeginPendingAction(pol.SessionID(), eng.CurrentEpoch(), actionID)
+}
+
+// ResolvePendingAction resolves a previously begun pending action on TutorEngine, flushing
+// buffered output on success or discarding it and emitting localizedFailureNotice on failure.
+func (c *SessionCore) ResolvePendingAction(res domain.ActionResult, localizedFailureNotice string) {
+	if c == nil || strings.TrimSpace(res.ActionID) == "" {
+		return
+	}
+	c.opMu.Lock()
+	eng := c.activeEngine
+	pol := c.activePolicy
+	c.opMu.Unlock()
+	if eng == nil || pol == nil {
+		return
+	}
+	eng.ResolvePendingAction(pol.SessionID(), eng.CurrentEpoch(), res, localizedFailureNotice)
+}
+
+// IsOnsetLocked reports whether TutorEngine's acoustic onset pre-lock is currently active and unexpired.
+func (c *SessionCore) IsOnsetLocked() bool {
+	if c == nil {
+		return false
+	}
+	c.opMu.Lock()
+	eng := c.activeEngine
+	c.opMu.Unlock()
+	if eng == nil {
+		return false
+	}
+	return eng.IsOnsetLocked()
+}
+
+// HandleSpeechOnset engages TutorEngine's acoustic OnsetGuard and playback ducking while speaking or acting.
+func (c *SessionCore) HandleSpeechOnset() uint64 {
+	if c == nil {
+		return 0
+	}
+	c.opMu.Lock()
+	eng := c.activeEngine
+	c.opMu.Unlock()
+	if eng == nil {
+		return 0
+	}
+	return eng.HandleSpeechOnset()
+}
+
+// DiscardEchoOnset discards a spurious TTS echo / click-pop onset token.
+func (c *SessionCore) DiscardEchoOnset(token uint64) bool {
+	if c == nil {
+		return false
+	}
+	c.opMu.Lock()
+	eng := c.activeEngine
+	c.opMu.Unlock()
+	if eng == nil {
+		return false
+	}
+	return eng.DiscardEchoOnset(token)
+}
+
+// EvaluateUserUtterance routes user speech/text through TutorEngine's 3-path non-destructive guard
+// (wait-free standalone stop, backchannel duck-resume, and mid-flight revision steering).
+func (c *SessionCore) EvaluateUserUtterance(text string, isFinal bool, moment tutor.TurnMoment) (tutor.TurnDecision, bool) {
+	if c == nil {
+		return tutor.TurnDecision{}, false
+	}
+	c.opMu.Lock()
+	eng := c.activeEngine
+	c.opMu.Unlock()
+	if eng == nil {
+		return tutor.TurnDecision{}, false
+	}
+	return eng.EvaluateUserUtterance(text, isFinal, moment), true
 }
 
 func (c *SessionCore) queryPermissions() control.PermissionSnapshot {
@@ -4697,7 +5259,13 @@ func (c *SessionCore) IsStandaloneSTTSession() bool {
 	c.opMu.Lock()
 	pol := c.activePolicy
 	c.opMu.Unlock()
-	return pol != nil && pol.Provider() == config.ProviderCustom && pol.Speech().CanTranscribeAudio()
+	if pol == nil || !pol.Speech().CanTranscribeAudio() {
+		return false
+	}
+	if pol.Provider() == config.ProviderCustom {
+		return true
+	}
+	return pol.Speech().EffectiveSTTProvider() == config.SpeechSTTLocalSenseVoice && c.LocalSTTRuntimeURL() != ""
 }
 
 // IsBatchFinalUserTranscriptSession reports whether the active session's provider emits complete

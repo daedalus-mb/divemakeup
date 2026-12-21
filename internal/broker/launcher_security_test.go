@@ -458,11 +458,15 @@ func TestWriterDisconnectLinearizesTakeoverBeforeNextLease(t *testing.T) {
 	if postEpoch < 2 {
 		t.Fatalf("expected post-takeover epoch >= 2, got %d", postEpoch)
 	}
+	obsResp, err := sb.Observe(context.Background(), mcp, ipc.BrokerObserveRequest{})
+	if err != nil || obsResp.ObservationID == "" {
+		t.Fatalf("observe by new writer failed: resp=%+v err=%v", obsResp, err)
+	}
 	if _, err := sb.ProposeVerified(context.Background(), mcp, domain.ActionProposal{
 		SessionID:     "sess-lin",
 		Epoch:         postEpoch,
 		ActionID:      "act-after-handoff",
-		ObservationID: "obs-2",
+		ObservationID: obsResp.ObservationID,
 		Action:        domain.Action{Kind: domain.ActionMove, TargetPoint: domain.Point{X: 200, Y: 200}, BaseRisk: domain.RiskL1LowImpact},
 	}); err != nil {
 		t.Fatalf("proposal by new writer at post-takeover epoch failed: %v", err)

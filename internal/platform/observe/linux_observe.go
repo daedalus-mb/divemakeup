@@ -186,3 +186,55 @@ func readLinuxProcessStartUnixNano(pid int) int64 {
 	bootSec := readLinuxBootTimeSec()
 	return bootSec*1_000_000_000 + startTicks*(1_000_000_000/userHz)
 }
+
+// parseLinuxProcStatusUIDs extracts real, effective, and saved UIDs from Linux /proc/<pid>/status.
+func parseLinuxProcStatusUIDs(statusContent string) (ruid, euid, suid int, ok bool) {
+	for _, line := range strings.Split(statusContent, "\n") {
+		if !strings.HasPrefix(line, "Uid:") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			return 0, 0, 0, false
+		}
+		r, errR := strconv.Atoi(fields[1])
+		e, errE := strconv.Atoi(fields[2])
+		s, errS := strconv.Atoi(fields[3])
+		if errR != nil || errE != nil || errS != nil || r < 0 || e < 0 || s < 0 {
+			return 0, 0, 0, false
+		}
+		return r, e, s, true
+	}
+	return 0, 0, 0, false
+}
+
+func classifyLinuxWindowIntegrity(pid int, statusContent string, statusErr error, selfEUID int) domain.IntegrityLevel {
+	// Legacy X11/DDE viewable windows may omit optional _NET_WM_PID even after WM_CLIENT_LEADER
+	// and ancestor traversal. CaptureDisplays and privacy.Policy still enforce masking independently.
+	if pid <= 0 {
+		return domain.IntegrityMedium
+	}
+	if statusErr != nil {
+		// Fail closed if the target process vanished or is hidden (e.g. hidepid=2).
+		return domain.IntegrityUnknown
+	}
+	_, euid, suid, ok := parseLinuxProcStatusUIDs(statusContent)
+	if !ok {
+		return domain.IntegrityUnknown
+	}
+	// Block elevated root / pkexec / sudo GUI targets inside an unprivileged user desktop session.
+	if (euid == 0 || suid == 0) && selfEUID != 0 {
+		return domain.IntegrityHigh
+	}
+	return domain.IntegrityMedium
+}
+
+// readLinuxWindowIntegrity classifies the OS privilege level of a Linux window owner process
+// by inspecting /proc/<pid>/status without spawning subprocesses or using FFI.
+func readLinuxWindowIntegrity(pid int) domain.IntegrityLevel {
+	if pid <= 0 {
+		return domain.IntegrityMedium
+	}
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	return classifyLinuxWindowIntegrity(pid, string(data), err, os.Geteuid())
+}

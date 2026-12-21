@@ -84,6 +84,9 @@ func TestLinuxX11DisplaysActiveWindowAndCapture(t *testing.T) {
 	if win.WindowID != "desktop" {
 		t.Fatalf("expected synthetic desktop when own window excluded, got %+v", win)
 	}
+	if win.Integrity != domain.IntegrityMedium {
+		t.Fatalf("expected unlocked desktop IntegrityMedium, got %v", win.Integrity)
+	}
 
 	// Without excluding our PID, ActiveWindow must discover our real test X11 window.
 	winSelf, _, err := b.ActiveWindow(ctx, nil)
@@ -92,6 +95,9 @@ func TestLinuxX11DisplaysActiveWindowAndCapture(t *testing.T) {
 	}
 	if winSelf.PID != os.Getpid() || winSelf.AppID != "DiveOverlayTest" {
 		t.Fatalf("expected test X11 window identity, got %+v", winSelf)
+	}
+	if winSelf.Integrity != domain.IntegrityMedium {
+		t.Fatalf("expected normal user X11 window IntegrityMedium, got %v", winSelf.Integrity)
 	}
 
 	// Capture WITH self PID excluded -> BOTH EWMH AND override-redirect own windows must be discovered via XQueryTree!

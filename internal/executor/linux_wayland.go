@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	"golang.org/x/sys/unix"
 
@@ -573,28 +574,31 @@ func (b *waylandVirtualBackend) keyPress(ctx context.Context, token string, pres
 }
 
 func (b *waylandVirtualBackend) typeText(ctx context.Context, text string) error {
-	runes := []rune(text)
-	if len(runes) == 0 {
-		return nil
+	_, err := b.typeTextWithProgress(ctx, text)
+	return err
+}
+
+func (b *waylandVirtualBackend) typeTextWithProgress(ctx context.Context, text string) (int, error) {
+	u16Chunks := chunkUTF16PreserveSurrogates(strings.ReplaceAll(text, "\r\n", "\n"), 16)
+	if len(u16Chunks) == 0 {
+		return 0, nil
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	if err := b.sendModifiersLocked(0); err != nil {
-		return err
+		return 0, err
 	}
-	for off := 0; off < len(runes); {
+	dispatched := 0
+	for _, u16Chunk := range u16Chunks {
 		if err := ctx.Err(); err != nil {
-			return err
+			return dispatched, err
 		}
-		// Collect up to 48 distinct non-control runes for this transient Unicode XKB keymap batch.
-		distinct := make([]rune, 0, xkbUnicodeSlotCount)
-		seen := make(map[rune]struct{}, xkbUnicodeSlotCount)
-		end := off
-		for end < len(runes) {
-			r := runes[end]
+		chunk := utf16.Decode(u16Chunk)
+		distinct := make([]rune, 0, min(len(chunk), xkbUnicodeSlotCount))
+		seen := make(map[rune]struct{}, min(len(chunk), xkbUnicodeSlotCount))
+		for _, r := range chunk {
 			if r == '\n' || r == '\r' || r == '\t' || r == ' ' {
-				end++
 				continue
 			}
 			if _, ok := seen[r]; !ok {
@@ -604,29 +608,27 @@ func (b *waylandVirtualBackend) typeText(ctx context.Context, text string) error
 				seen[r] = struct{}{}
 				distinct = append(distinct, r)
 			}
-			end++
 		}
-		chunk := runes[off:end]
-		off = end
 
 		keymapBytes, evdevByRune := buildUnicodeXKBKeymap(distinct)
 		if err := b.sendKeymapLocked(keymapBytes); err != nil {
-			return err
+			return dispatched, err
 		}
 		b.mode = keymapUnicodeBatch
 		if err := b.roundtripLocked(ctx); err != nil {
-			return err
+			return dispatched, err
 		}
 
 		for i := 0; i < len(chunk); i++ {
 			if err := ctx.Err(); err != nil {
-				return err
+				return dispatched, err
 			}
 			r := chunk[i]
 			var evdev uint32
 			switch r {
 			case '\r':
 				if i+1 < len(chunk) && chunk[i+1] == '\n' {
+					dispatched++
 					continue
 				}
 				evdev = 28 // KEY_ENTER
@@ -644,18 +646,22 @@ func (b *waylandVirtualBackend) typeText(ctx context.Context, text string) error
 				}
 			}
 			if err := b.sendKeyLocked(evdev, true); err != nil {
-				return err
+				return dispatched, err
 			}
 			if err := b.sendKeyLocked(evdev, false); err != nil {
-				return err
+				return dispatched, err
 			}
+			dispatched++
 		}
 		if err := b.roundtripLocked(ctx); err != nil {
-			return err
+			return dispatched, err
 		}
 	}
 
-	return b.ensureStandardKeymapLocked(ctx)
+	if err := b.ensureStandardKeymapLocked(ctx); err != nil {
+		return dispatched, err
+	}
+	return dispatched, nil
 }
 
 func (b *waylandVirtualBackend) roundtrip(ctx context.Context) error {

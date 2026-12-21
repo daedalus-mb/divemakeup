@@ -17,6 +17,7 @@ import (
 const (
 	liveBarCompactWidth     = 260
 	liveBarCompactExecWidth = 328
+	liveBarSingleWinExtraW  = 86
 	liveBarCompactHeight    = 44
 	liveBarMiniSize         = 44
 	liveBarWindowWidth      = 520
@@ -225,6 +226,7 @@ type LiveBarState struct {
 	Hovered                  *ui.Signal[bool]
 	Listening                *ui.Signal[bool]
 	SingleWin                *ui.Signal[bool]
+	LockedAppLabel           *ui.Signal[string]
 	MenuOpen                 *ui.Signal[bool]
 	StatusText               *ui.Signal[string]
 	Phase                    *ui.Signal[control.SessionPhase]
@@ -334,6 +336,7 @@ func NewLiveBarStateWithLang(langSig *ui.Signal[Language], initialEpoch uint64) 
 		Hovered:           ui.NewSignal(false),
 		Listening:         ui.NewSignal(false),
 		SingleWin:         ui.NewSignal(false),
+		LockedAppLabel:    ui.NewSignal(""),
 		MenuOpen:          ui.NewSignal(false),
 		StatusText:        ui.NewSignal(c.ModeTutor),
 		Phase:             ui.NewSignal(control.SessionPhaseActive),
@@ -534,6 +537,49 @@ func execModeBadgeVisual(lang Language, execMode bool, tier string) execModeBadg
 	}
 }
 
+func renderWindowLockPillBadge(langSig *ui.Signal[Language], labelSig *ui.Signal[string], onClick func()) {
+	textFn := func() string {
+		lang := LangZH
+		if langSig != nil {
+			lang = langSig.Get()
+		}
+		appLabel := ""
+		if labelSig != nil {
+			appLabel = strings.TrimSpace(labelSig.Get())
+		}
+		if appLabel != "" {
+			runes := []rune(appLabel)
+			if len(runes) > 8 {
+				appLabel = string(runes[:7]) + "…"
+			}
+			return fmt.Sprintf(v0710Label(lang, "win_lock_active_badge_fmt"), appLabel)
+		}
+		return v0710Label(lang, "win_lock_active_badge")
+	}
+	ui.Box().Style(
+		s.Padding(s.Pad(3, 7)),
+		s.Radius(999),
+		s.NoShrink(true),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(tokAccentSoft),
+		s.BorderWidth(1),
+		s.BorderColor(tokAccent),
+		s.Cursor(s.CursorPointer),
+	).Label(textFn).OnClick(func() {
+		if onClick != nil {
+			onClick()
+		}
+	}).Children(func() {
+		ui.Text(textFn).Style(
+			s.FontSize(11),
+			s.FontWeight(s.Semibold),
+			s.TextColor(tokAccentInk),
+			s.NoWrap(true),
+		)
+	})
+}
+
 func renderExecModePillBadge(langSig *ui.Signal[Language], execModeSig *ui.Signal[bool], tierSig *ui.Signal[string], onClick func()) {
 	specFn := func() execModeBadgeVisualSpec {
 		lang := LangZH
@@ -690,10 +736,14 @@ func (st *LiveBarState) DesiredSize() (int, int) {
 		if st.CollapsedMini != nil && st.CollapsedMini.Get() {
 			return liveBarMiniSize, liveBarMiniSize
 		}
+		w := liveBarCompactWidth
 		if st.showExecModeBadge() {
-			return liveBarCompactExecWidth, liveBarCompactHeight
+			w = liveBarCompactExecWidth
 		}
-		return liveBarCompactWidth, liveBarCompactHeight
+		if st.SingleWin != nil && st.SingleWin.Get() {
+			w += liveBarSingleWinExtraW
+		}
+		return w, liveBarCompactHeight
 	}
 	return liveBarWindowWidth, liveBarCompactH + extra
 }
@@ -1100,9 +1150,13 @@ func RenderLiveBar(state *LiveBarState) {
 					return v071Label(state.Lang.Get(), "drag_floating_bar")
 				}
 				showBadge := state.showExecModeBadge()
+				singleWinOn := state.SingleWin != nil && state.SingleWin.Get()
 				compactW := liveBarCompactWidth
 				if showBadge {
 					compactW = liveBarCompactExecWidth
+				}
+				if singleWinOn {
+					compactW += liveBarSingleWinExtraW
 				}
 				ui.Row().DragWindow().Style(
 					s.Width(compactW),
@@ -1164,6 +1218,11 @@ func RenderLiveBar(state *LiveBarState) {
 
 					if showBadge {
 						renderExecModePillBadge(state.Lang, state.ExecMode, state.ApprovalTier, state.OnQuickToggleExec)
+					}
+					if singleWinOn {
+						renderWindowLockPillBadge(state.Lang, state.LockedAppLabel, func() {
+							openSheet(IslandModeSettings)
+						})
 					}
 
 					// Center prompt trigger (thresholded manual drag >= 4 DIP; short tap opens IslandSheet).
@@ -1316,6 +1375,11 @@ func RenderLiveBar(state *LiveBarState) {
 						RenderVoiceWaveWithRMS(func() bool { return state.Listening.Get() }, micRMSFn, reduceFn)
 					})
 					ui.Text(state.StatusText).Style(liveBarStatusLabel)
+					if state.SingleWin != nil && state.SingleWin.Get() {
+						renderWindowLockPillBadge(state.Lang, state.LockedAppLabel, func() {
+							openSheet(IslandModeSettings)
+						})
+					}
 					ui.Spacer()
 				})
 

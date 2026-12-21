@@ -51,6 +51,14 @@ func (b *IPCBackend) Status(ctx context.Context) (ipc.BrokerStatusResponse, erro
 	return out, nil
 }
 
+func (b *IPCBackend) Observe(ctx context.Context, req ipc.BrokerObserveRequest) (ipc.BrokerObserveResponse, error) {
+	var out ipc.BrokerObserveResponse
+	if err := b.client.Call(ctx, ipc.MsgBrokerObserve, req, &out); err != nil {
+		return ipc.BrokerObserveResponse{}, err
+	}
+	return out, nil
+}
+
 func (b *IPCBackend) AcquireLease(ctx context.Context, sessionID string) (ipc.LeaseResponse, error) {
 	var out ipc.LeaseResponse
 	if err := b.client.Call(ctx, ipc.MsgLeaseAcquire, ipc.LeaseRequest{SessionID: sessionID}, &out); err != nil {

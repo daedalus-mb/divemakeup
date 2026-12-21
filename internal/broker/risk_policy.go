@@ -2,10 +2,13 @@ package broker
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -640,16 +643,40 @@ func (w *WebTaintTracker) IsTainted() bool {
 	return w.tainted
 }
 
+const maxTextInterruptEntries = 256
+
+type textInterruptKey struct {
+	targetWindowID string
+	textHashPrefix string
+	epoch          uint64
+}
+
+type textInterruptEntry struct {
+	targetRev     uint64
+	observationID string
+	recordedAt    time.Time
+}
+
 // DispatchedNoRetryGuard records action IDs that entered indeterminate dispatched/unknown state
-// and strictly forbids automatic retry (preventing double-click payment/submit disasters).
+// and strictly forbids automatic retry (preventing double-click payment/submit disasters), plus
+// semantic (TargetWindowID, sha256Prefix(Text), Epoch) anti-replay for interrupted typing.
 type DispatchedNoRetryGuard struct {
-	mu         sync.Mutex
-	dispatched map[string]domain.Outcome
+	mu             sync.Mutex
+	dispatched     map[string]domain.Outcome
+	textInterrupts map[textInterruptKey]textInterruptEntry
 }
 
 // NewDispatchedNoRetryGuard constructs a fresh action retry guard.
 func NewDispatchedNoRetryGuard() *DispatchedNoRetryGuard {
-	return &DispatchedNoRetryGuard{dispatched: make(map[string]domain.Outcome)}
+	return &DispatchedNoRetryGuard{
+		dispatched:     make(map[string]domain.Outcome),
+		textInterrupts: make(map[textInterruptKey]textInterruptEntry),
+	}
+}
+
+func textHashPrefix16(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:8])
 }
 
 // MarkDispatched records that actionID was sent to the OS executor or returned an indeterminate outcome.
@@ -674,6 +701,81 @@ func (g *DispatchedNoRetryGuard) CheckRetryAllowed(actionID string) error {
 		return ErrDispatchedNoAutoRetry
 	}
 	return nil
+}
+
+// MarkTextInterrupted records a semantic anti-replay entry for an ActionText that ended in
+// OutcomeUnknown / ProgressUnconfirmed so a blind full-string retry with a fresh ActionID is
+// rejected until TargetRevision strictly advances (or active WindowID / Epoch changes).
+// Raw text is NEVER stored — only a 64-bit SHA-256 hex prefix.
+func (g *DispatchedNoRetryGuard) MarkTextInterrupted(targetWindowID, text string, epoch, targetRev uint64, obsID string, recordedAt time.Time) {
+	if text == "" {
+		return
+	}
+	if recordedAt.IsZero() {
+		recordedAt = time.Now()
+	}
+	key := textInterruptKey{
+		targetWindowID: strings.TrimSpace(targetWindowID),
+		textHashPrefix: textHashPrefix16(text),
+		epoch:          epoch,
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.textInterrupts == nil {
+		g.textInterrupts = make(map[textInterruptKey]textInterruptEntry)
+	}
+	if len(g.textInterrupts) >= maxTextInterruptEntries {
+		var oldestKey textInterruptKey
+		var oldestAt time.Time
+		first := true
+		for k, v := range g.textInterrupts {
+			if first || v.recordedAt.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = v.recordedAt
+				first = false
+			}
+		}
+		if !first {
+			delete(g.textInterrupts, oldestKey)
+		}
+	}
+	g.textInterrupts[key] = textInterruptEntry{
+		targetRev:     targetRev,
+		observationID: strings.TrimSpace(obsID),
+		recordedAt:    recordedAt,
+	}
+}
+
+// CheckTextRetryAllowed rejects blind full-string retries matching an interrupted
+// (TargetWindowID, sha256Prefix(Text), Epoch) entry until targetRev strictly advances
+// (or active WindowID / Epoch changes). Fresh timestamps alone do NOT lift the lock.
+func (g *DispatchedNoRetryGuard) CheckTextRetryAllowed(targetWindowID, text string, epoch, targetRev uint64, _ string, _ time.Time) error {
+	if text == "" {
+		return nil
+	}
+	key := textInterruptKey{
+		targetWindowID: strings.TrimSpace(targetWindowID),
+		textHashPrefix: textHashPrefix16(text),
+		epoch:          epoch,
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	entry, exists := g.textInterrupts[key]
+	if !exists {
+		return nil
+	}
+	if targetRev > entry.targetRev {
+		delete(g.textInterrupts, key)
+		return nil
+	}
+	return ErrDispatchedNoAutoRetry
+}
+
+// ResetTextInterrupts clears semantic interrupted-typing guards on explicit session reset.
+func (g *DispatchedNoRetryGuard) ResetTextInterrupts() {
+	g.mu.Lock()
+	clear(g.textInterrupts)
+	g.mu.Unlock()
 }
 
 // EvaluateDualBrainBlindReview submits ONLY the sanitized action summary and target app ID

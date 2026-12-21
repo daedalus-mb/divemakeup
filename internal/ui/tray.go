@@ -20,6 +20,7 @@ type TrayState struct {
 	Busy                  bool
 	ExecTaskRunning       bool
 	ExecTaskPhaseLabel    string
+	SessionCostSummary    string
 	LiveBarVisible        *bool // Optional: nil preserves legacy dual Show/Hide items; non-nil shows only the active toggle.
 	ShortcutLabel         string
 	OnOpenSetup           func()
@@ -282,6 +283,13 @@ func BuildTrayMenuWithState(st TrayState, cb TrayCallbacks) *mygo.Menu {
 		items = append(items, &mygo.MenuItem{
 			ID:       "status_summary",
 			Label:    lbl,
+			Disabled: true,
+		})
+	}
+	if costSum := strings.TrimSpace(st.SessionCostSummary); costSum != "" {
+		items = append(items, &mygo.MenuItem{
+			ID:       "session_cost",
+			Label:    v0710Label(st.Lang, "cost_tray_prefix") + ": " + costSum,
 			Disabled: true,
 		})
 	}
@@ -738,19 +746,23 @@ func trayTitleForState(st TrayState) string {
 func trayToolTipForState(st TrayState) string {
 	c := copyFor(st.Lang)
 	v := v070For(st.Lang)
+	base := c.TrayTooltip
 	if lbl := strings.TrimSpace(st.ExecTaskPhaseLabel); lbl != "" && st.ExecTaskRunning {
-		return lbl
+		base = lbl
+	} else {
+		switch {
+		case !st.AIConfigured:
+			base = v.TrayTooltipAINotSetUp
+		case st.Busy:
+			base = v.TrayTooltipWorking
+		case st.NeedsPermissionAction:
+			base = v.TrayTooltipPermsNeeded
+		}
 	}
-	switch {
-	case !st.AIConfigured:
-		return v.TrayTooltipAINotSetUp
-	case st.Busy:
-		return v.TrayTooltipWorking
-	case st.NeedsPermissionAction:
-		return v.TrayTooltipPermsNeeded
-	default:
-		return c.TrayTooltip
+	if costSum := strings.TrimSpace(st.SessionCostSummary); costSum != "" {
+		return base + " · " + costSum
 	}
+	return base
 }
 
 func buildTrayOptionsWithState(st TrayState, iconPNG []byte, cb TrayCallbacks) mygo.TrayOptions {

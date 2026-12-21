@@ -1030,6 +1030,9 @@ func RenderQuickInput(state *QuickInputState) {
 					quickInputDrawerShell,
 					s.Radius(rad.Card),
 					s.Padding(s.Pad(6, 4)),
+					s.Grow(1),
+					s.MinHeight(0),
+					s.Overflow(s.Clip),
 				).Material(glacierGlassMaterial(false)).Children(func() {
 					RenderQuickSettings(state.QuickSettings)
 				})

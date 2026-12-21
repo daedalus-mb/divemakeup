@@ -3,6 +3,7 @@ package ui
 import (
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -17,6 +18,7 @@ import (
 // outside the monolithic SettingsState file (Pi P2-3 / ZCode P2-6).
 type V030ModelSection struct {
 	Profile            *ui.Signal[string]
+	OpenAIServiceTier  *ui.Signal[string]
 	DisableThinking    *ui.Signal[bool]
 	ReasoningEffort    *ui.Signal[string]
 	OpenRouterRealtime *ui.Signal[bool]
@@ -53,6 +55,8 @@ type V030ModelSection struct {
 	OnDiscoverCLIBridge        func(allowTier2 bool)
 	OnSelectCLIBridge          func(agentID string, allowTier2 bool, modelID string)
 	FallbackEnabled            *ui.Signal[bool]
+	FallbackModel              *ui.Signal[string]
+	FallbackCooldownSecs       *ui.Signal[string]
 
 	// Unverified pending CLI selection kept separate from PlannerCLIBridge so Save Changes
 	// never persists an unverified CLI before async read-only verification succeeds (Pi P1-4).
@@ -76,6 +80,7 @@ func NewV030ModelSection(cfg config.Config) *V030ModelSection {
 	}
 	sec := &V030ModelSection{
 		Profile:                    ui.NewSignal(string(cfg.Profile)),
+		OpenAIServiceTier:          ui.NewSignal(cfg.Provider.EffectiveOpenAIServiceTier()),
 		DisableThinking:            ui.NewSignal(cfg.Provider.DisableThinking),
 		ReasoningEffort:            ui.NewSignal(cfg.Provider.ReasoningEffort),
 		OpenRouterRealtime:         ui.NewSignal(false),
@@ -106,6 +111,8 @@ func NewV030ModelSection(cfg config.Config) *V030ModelSection {
 		pendingCLIBridgeID:         ui.NewSignal(""),
 		pendingCLIBridgeModel:      ui.NewSignal(""),
 		FallbackEnabled:            ui.NewSignal(cfg.Fallback.Enabled),
+		FallbackModel:              ui.NewSignal(strings.TrimSpace(cfg.Fallback.FallbackModel)),
+		FallbackCooldownSecs:       ui.NewSignal(strconv.Itoa(max(cfg.Fallback.CooldownSeconds, 0))),
 		lastHostBySlot:             hostOriginsForConfig(cfg),
 	}
 	return sec
@@ -176,6 +183,9 @@ func (m *V030ModelSection) SyncFromConfig(cfg config.Config) {
 		return
 	}
 	m.Profile.Set(string(cfg.Profile))
+	if m.OpenAIServiceTier != nil {
+		m.OpenAIServiceTier.Set(cfg.Provider.EffectiveOpenAIServiceTier())
+	}
 	m.DisableThinking.Set(cfg.Provider.DisableThinking)
 	m.ReasoningEffort.Set(cfg.Provider.ReasoningEffort)
 	m.OpenRouterRealtime.Set(false)
@@ -223,6 +233,12 @@ func (m *V030ModelSection) SyncFromConfig(cfg config.Config) {
 		}
 	}
 	m.FallbackEnabled.Set(cfg.Fallback.Enabled)
+	if m.FallbackModel != nil {
+		m.FallbackModel.Set(strings.TrimSpace(cfg.Fallback.FallbackModel))
+	}
+	if m.FallbackCooldownSecs != nil {
+		m.FallbackCooldownSecs.Set(strconv.Itoa(max(cfg.Fallback.CooldownSeconds, 0)))
+	}
 	m.lastHostBySlot = hostOriginsForConfig(cfg)
 }
 
@@ -232,6 +248,9 @@ func (m *V030ModelSection) ApplyToConfig(cfg *config.Config) {
 		return
 	}
 	cfg.Profile = config.ProfileID(strings.TrimSpace(m.Profile.Get()))
+	if m.OpenAIServiceTier != nil {
+		cfg.Provider.OpenAIServiceTier = strings.ToLower(strings.TrimSpace(m.OpenAIServiceTier.Get()))
+	}
 	cfg.Provider.DisableThinking = m.DisableThinking.Get()
 	cfg.Provider.ReasoningEffort = strings.TrimSpace(m.ReasoningEffort.Get())
 	// OpenRouterRealtime transport is not yet implemented in config.Validate(); force false so legacy
@@ -283,6 +302,39 @@ func (m *V030ModelSection) ApplyToConfig(cfg *config.Config) {
 		}
 	}
 	cfg.Fallback.Enabled = m.FallbackEnabled.Get()
+	if m.FallbackModel != nil {
+		cfg.Fallback.FallbackModel = strings.TrimSpace(m.FallbackModel.Get())
+	}
+	if (cfg.Fallback.Enabled || cfg.Fallback.FallbackModel != "") && cfg.Fallback.FallbackProvider == config.ProviderMock {
+		cfg.Fallback.FallbackProvider = ""
+	}
+	if m.FallbackCooldownSecs != nil {
+		cfg.Fallback.CooldownSeconds = parseFallbackCooldownSecs(m.FallbackCooldownSecs.Get())
+	}
+}
+
+func parseFallbackCooldownSecs(raw string) int {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0
+	}
+	cd, err := strconv.Atoi(trimmed)
+	if err != nil || cd < 0 {
+		return 0
+	}
+	return cd
+}
+
+// NormalizeFallbackCooldownSignal writes the validated non-negative cooldown string back to the
+// UI signal when invalid or negative input is entered, keeping UI and persisted config aligned.
+func (m *V030ModelSection) NormalizeFallbackCooldownSignal() {
+	if m == nil || m.FallbackCooldownSecs == nil {
+		return
+	}
+	norm := strconv.Itoa(parseFallbackCooldownSecs(m.FallbackCooldownSecs.Peek()))
+	if m.FallbackCooldownSecs.Peek() != norm {
+		m.FallbackCooldownSecs.Set(norm)
+	}
 }
 
 // ApplyProfilePreset applies a 1-click multi-tier profile onto SettingsState UI signals WITHOUT

@@ -30,7 +30,7 @@ import (
 )
 
 // Version is stamped at release build time via -ldflags "-X github.com/web-casa/divemakeup/internal/launcher.Version=...".
-var Version = "0.7.9"
+var Version = "0.7.10"
 
 const (
 	defaultControlHeartbeat = 5 * time.Second
@@ -290,6 +290,7 @@ type Orchestrator struct {
 	controlAuth   *ipc.Authenticator
 	controlSrv    *ipc.Server
 	localLLM      *LocalLLMManager
+	localSTT      *LocalSTTManager
 	cliBridgeHostState
 	ticketSeq      atomic.Uint64
 	uiPrincipalSeq atomic.Uint64
@@ -348,29 +349,37 @@ func (j *activeExecJob) markDone() {
 }
 
 type execTaskSnapshot struct {
-	taskID          string
-	jobID           string
-	ownerID         string
-	state           string
-	stepCount       int
-	maxSteps        int
-	summary         string
-	clarifyQuestion string
-	detail          string
-	updatedAtUnixMs int64
+	taskID           string
+	jobID            string
+	ownerID          string
+	state            string
+	stepCount        int
+	maxSteps         int
+	summary          string
+	clarifyQuestion  string
+	detail           string
+	costNanoUSD      int64
+	costTokens       int64
+	costPricedReqs   int64
+	costUnpricedReqs int64
+	updatedAtUnixMs  int64
 }
 
 func (s execTaskSnapshot) toPayload() *ipc.ExecTaskStatusPayload {
 	return &ipc.ExecTaskStatusPayload{
-		TaskID:          s.taskID,
-		JobID:           s.jobID,
-		State:           s.state,
-		StepCount:       s.stepCount,
-		MaxSteps:        s.maxSteps,
-		Summary:         s.summary,
-		ClarifyQuestion: s.clarifyQuestion,
-		Detail:          s.detail,
-		UpdatedAtUnixMs: s.updatedAtUnixMs,
+		TaskID:           s.taskID,
+		JobID:            s.jobID,
+		State:            s.state,
+		StepCount:        s.stepCount,
+		MaxSteps:         s.maxSteps,
+		Summary:          s.summary,
+		ClarifyQuestion:  s.clarifyQuestion,
+		Detail:           s.detail,
+		CostNanoUSD:      s.costNanoUSD,
+		CostTokens:       s.costTokens,
+		CostPricedReqs:   s.costPricedReqs,
+		CostUnpricedReqs: s.costUnpricedReqs,
+		UpdatedAtUnixMs:  s.updatedAtUnixMs,
 	}
 }
 
@@ -506,6 +515,7 @@ func New(cfg Config) (*Orchestrator, error) {
 		guard:         guard,
 		controlAuth:   ipc.NewAuthenticator(30 * time.Second),
 		localLLM:      NewLocalLLMManager(bins.Dir, filepath.Join(stateDir, "local-llm"), guard, logger),
+		localSTT:      NewLocalSTTManager(filepath.Join(stateDir, "local-stt"), guard, logger),
 		mode:          "tutor",
 		approvalTier:  string(config.ApprovalPolicyStandard),
 		mcpProcs:      make(map[*managedProc]struct{}),
@@ -537,6 +547,19 @@ func (o *Orchestrator) Binaries() SiblingBinaries { return o.bins }
 
 // ControlSocketPath returns dive-launcher's local RoleUI control socket path.
 func (o *Orchestrator) ControlSocketPath() string { return o.controlSocket }
+
+func (o *Orchestrator) launcherExePath() string {
+	if p := strings.TrimSpace(o.launcherBin); p != "" {
+		return p
+	}
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil && resolved != "" {
+			return filepath.Clean(resolved)
+		}
+		return filepath.Clean(exe)
+	}
+	return ""
+}
 
 // BrokerSocketPath returns the short socket path used when dive-broker is active.
 func (o *Orchestrator) BrokerSocketPath() string { return o.brokerSocket }
@@ -1625,6 +1648,14 @@ func (o *Orchestrator) handleControlIPC(ctx context.Context, vp ipc.VerifiedPrin
 			detail := o.lastErr
 			o.mu.Unlock()
 			var brokerTicketPath string
+			var (
+				winLockEnabled bool
+				lockedWinID    string
+				lockedAppLabel string
+			)
+			if mode == "controlled_exec" && ready {
+				winLockEnabled, lockedWinID, lockedAppLabel = o.brokerWindowLockStatus(ctx)
+			}
 			if req.WantBrokerTicket && mode == "controlled_exec" && ready {
 				uiProv, err := o.provisionBrokerPeer(ctx, domain.RoleUI, vp.Peer.PID, vp.Peer.BinaryPath)
 				if err != nil {
@@ -1632,14 +1663,24 @@ func (o *Orchestrator) handleControlIPC(ctx context.Context, vp ipc.VerifiedPrin
 				}
 				brokerTicketPath = uiProv.TicketPath
 			}
+			var sttStatus *ipc.LocalSTTStatusPayload
+			if o.localSTT != nil {
+				st := o.localSTT.StatusPayload()
+				sttStatus = &st
+			}
 			return ipc.UserIntentResponse{
-				Mode:             mode,
-				BrokerTicketPath: brokerTicketPath,
-				ApprovalPID:      appPID,
-				BrokerReady:      ready,
-				ApprovalTier:     tier,
-				LastErrorCode:    lastErrCode,
-				Detail:           detail,
+				Mode:              mode,
+				LauncherExePath:   o.launcherExePath(),
+				BrokerTicketPath:  brokerTicketPath,
+				ApprovalPID:       appPID,
+				BrokerReady:       ready,
+				ApprovalTier:      tier,
+				WindowLockEnabled: winLockEnabled,
+				LockedWindowID:    lockedWinID,
+				LockedAppLabel:    lockedAppLabel,
+				LastErrorCode:     lastErrCode,
+				Detail:            detail,
+				LocalSTT:          sttStatus,
 			}, nil
 
 		case "enable_execution":
@@ -1724,6 +1765,40 @@ func (o *Orchestrator) handleControlIPC(ctx context.Context, vp ipc.VerifiedPrin
 				ApprovalPID:  appPID,
 				BrokerReady:  false,
 				ApprovalTier: tier,
+			}, nil
+
+		case "set_window_lock":
+			if buildflags.DisableControlledExecution {
+				return nil, errors.New("launcher: controlled execution is disabled on this build")
+			}
+			o.mu.Lock()
+			mode := o.mode
+			appPID := o.approvalProc.pid()
+			bc := o.brokerClient
+			tier := o.approvalTier
+			ready := bc != nil && mode == "controlled_exec"
+			o.mu.Unlock()
+			if !ready {
+				return nil, errors.New("launcher: controlled execution broker is not active")
+			}
+			if tier == "" {
+				tier = string(config.ApprovalPolicyStandard)
+			}
+			callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			var lockResp ipc.SetWindowLockResponse
+			callErr := bc.Call(callCtx, ipc.MsgSetWindowLock, ipc.SetWindowLockRequest{Enabled: req.WindowLockEnabled}, &lockResp)
+			cancel()
+			if callErr != nil {
+				return nil, fmt.Errorf("launcher: update broker window lock: %w", callErr)
+			}
+			return ipc.UserIntentResponse{
+				Mode:              mode,
+				ApprovalPID:       appPID,
+				BrokerReady:       true,
+				ApprovalTier:      tier,
+				WindowLockEnabled: lockResp.WindowLockEnabled,
+				LockedWindowID:    lockResp.LockedWindowID,
+				LockedAppLabel:    lockResp.LockedAppLabel,
 			}, nil
 
 		case "open_os_execution_settings":
@@ -1843,6 +1918,43 @@ func (o *Orchestrator) handleControlIPC(ctx context.Context, vp ipc.VerifiedPrin
 			st := o.localLLM.Status()
 			return ipc.UserIntentResponse{Mode: o.currentMode(), LocalLLM: &st}, nil
 
+		case "local_stt_download":
+			if o.localSTT == nil {
+				return nil, errors.New("launcher: local STT manager unavailable")
+			}
+			st, err := o.localSTT.StartDownload(req.STTModelID)
+			if err != nil {
+				return nil, err
+			}
+			return ipc.UserIntentResponse{Mode: o.currentMode(), LocalSTT: &st}, nil
+
+		case "local_stt_cancel_download":
+			if o.localSTT == nil {
+				return nil, errors.New("launcher: local STT manager unavailable")
+			}
+			st := o.localSTT.CancelDownload()
+			return ipc.UserIntentResponse{Mode: o.currentMode(), LocalSTT: &st}, nil
+
+		case "local_stt_start":
+			if o.localSTT == nil {
+				return nil, errors.New("launcher: local STT manager unavailable")
+			}
+			st, err := o.localSTT.Start(ctx, req.STTModelID)
+			if err != nil {
+				return nil, err
+			}
+			return ipc.UserIntentResponse{Mode: o.currentMode(), LocalSTT: &st}, nil
+
+		case "local_stt_stop":
+			if o.localSTT == nil {
+				return nil, errors.New("launcher: local STT manager unavailable")
+			}
+			if err := o.localSTT.Stop(ctx); err != nil {
+				return nil, err
+			}
+			st := o.localSTT.StatusPayload()
+			return ipc.UserIntentResponse{Mode: o.currentMode(), LocalSTT: &st}, nil
+
 		case "reveal_app_in_finder":
 			return o.handleRevealAppInFinder(ctx)
 
@@ -1892,6 +2004,10 @@ func (o *Orchestrator) Close(ctx context.Context) error {
 	if o.localLLM != nil {
 		errLocal = o.localLLM.Close(ctx)
 	}
+	var errSTT error
+	if o.localSTT != nil {
+		errSTT = o.localSTT.Close(ctx)
+	}
 	if uiMP != nil {
 		uiMP.stopBounded(2 * time.Second)
 	}
@@ -1906,7 +2022,23 @@ func (o *Orchestrator) Close(ctx context.Context) error {
 	if o.ownRuntimeDir {
 		_ = os.RemoveAll(o.runtimeDir)
 	}
-	return errors.Join(errExec, errLocal, errSrv, errGuard)
+	return errors.Join(errExec, errLocal, errSTT, errSrv, errGuard)
+}
+
+func (o *Orchestrator) brokerWindowLockStatus(ctx context.Context) (bool, string, string) {
+	o.mu.Lock()
+	bc := o.brokerClient
+	o.mu.Unlock()
+	if bc == nil {
+		return false, "", ""
+	}
+	stCtx, cancel := context.WithTimeout(ctx, 1*time.Second)
+	defer cancel()
+	var st ipc.BrokerStatusResponse
+	if err := bc.Call(stCtx, ipc.MsgBrokerStatus, nil, &st); err != nil {
+		return false, "", ""
+	}
+	return st.WindowLockEnabled, st.LockedWindowID, st.LockedAppLabel
 }
 
 func (o *Orchestrator) currentMode() string {
@@ -2364,9 +2496,13 @@ func (o *Orchestrator) runExecTaskAsync(
 			line := scanner.Text()
 			if strings.HasPrefix(line, prefix) {
 				var p struct {
-					Stage  string `json:"stage"`
-					Step   int    `json:"step"`
-					Detail string `json:"detail"`
+					Stage            string `json:"stage"`
+					Step             int    `json:"step"`
+					Detail           string `json:"detail"`
+					CostNanoUSD      int64  `json:"cost_nano_usd"`
+					CostTokens       int64  `json:"cost_tokens"`
+					CostPricedReqs   int64  `json:"cost_priced_reqs"`
+					CostUnpricedReqs int64  `json:"cost_unpriced_reqs"`
 				}
 				if err := json.Unmarshal([]byte(strings.TrimPrefix(line, prefix)), &p); err == nil {
 					nextState := ""
@@ -2376,16 +2512,31 @@ func (o *Orchestrator) runExecTaskAsync(
 					case "planning", "executing":
 						nextState = "running"
 					}
-					if nextState != "" {
+					hasCost := p.CostNanoUSD > 0 || p.CostTokens > 0 || p.CostPricedReqs > 0 || p.CostUnpricedReqs > 0
+					if nextState != "" || hasCost {
 						o.mu.Lock()
 						if !job.cancelFlag.Load() && o.lastExecTask.jobID == job.jobID &&
 							(o.lastExecTask.state == "running" || o.lastExecTask.state == "awaiting_approval") {
-							o.lastExecTask.state = nextState
+							if nextState != "" {
+								o.lastExecTask.state = nextState
+							}
 							if p.Step > o.lastExecTask.stepCount {
 								o.lastExecTask.stepCount = p.Step
 							}
 							if d := sanitizeLauncherText(p.Detail, 240); d != "" {
 								o.lastExecTask.detail = d
+							}
+							if p.CostNanoUSD > o.lastExecTask.costNanoUSD {
+								o.lastExecTask.costNanoUSD = p.CostNanoUSD
+							}
+							if p.CostTokens > o.lastExecTask.costTokens {
+								o.lastExecTask.costTokens = p.CostTokens
+							}
+							if p.CostPricedReqs > o.lastExecTask.costPricedReqs {
+								o.lastExecTask.costPricedReqs = p.CostPricedReqs
+							}
+							if p.CostUnpricedReqs > o.lastExecTask.costUnpricedReqs {
+								o.lastExecTask.costUnpricedReqs = p.CostUnpricedReqs
 							}
 							o.lastExecTask.updatedAtUnixMs = time.Now().UTC().UnixMilli()
 						}
@@ -2444,12 +2595,16 @@ func (o *Orchestrator) runExecTaskAsync(
 	}
 
 	var rtResult struct {
-		TaskID          string `json:"TaskID"`
-		Status          string `json:"Status"`
-		StepsRun        int    `json:"StepsRun"`
-		Summary         string `json:"Summary"`
-		ClarifyQuestion string `json:"ClarifyQuestion"`
-		Detail          string `json:"Detail"`
+		TaskID           string `json:"TaskID"`
+		Status           string `json:"Status"`
+		StepsRun         int    `json:"StepsRun"`
+		Summary          string `json:"Summary"`
+		ClarifyQuestion  string `json:"ClarifyQuestion"`
+		Detail           string `json:"Detail"`
+		CostNanoUSD      int64  `json:"cost_nano_usd"`
+		CostTokens       int64  `json:"cost_tokens"`
+		CostPricedReqs   int64  `json:"cost_priced_reqs"`
+		CostUnpricedReqs int64  `json:"cost_unpriced_reqs"`
 	}
 	if len(finalStdout) > 0 && json.Unmarshal(finalStdout, &rtResult) == nil && rtResult.Status != "" {
 		o.mu.Lock()
@@ -2459,6 +2614,18 @@ func (o *Orchestrator) runExecTaskAsync(
 			}
 			if rtResult.ClarifyQuestion != "" {
 				o.lastExecTask.clarifyQuestion = sanitizeLauncherText(rtResult.ClarifyQuestion, 240)
+			}
+			if rtResult.CostNanoUSD > o.lastExecTask.costNanoUSD {
+				o.lastExecTask.costNanoUSD = rtResult.CostNanoUSD
+			}
+			if rtResult.CostTokens > o.lastExecTask.costTokens {
+				o.lastExecTask.costTokens = rtResult.CostTokens
+			}
+			if rtResult.CostPricedReqs > o.lastExecTask.costPricedReqs {
+				o.lastExecTask.costPricedReqs = rtResult.CostPricedReqs
+			}
+			if rtResult.CostUnpricedReqs > o.lastExecTask.costUnpricedReqs {
+				o.lastExecTask.costUnpricedReqs = rtResult.CostUnpricedReqs
 			}
 		}
 		o.mu.Unlock()
@@ -2548,10 +2715,17 @@ func (o *Orchestrator) handleRevealAppInFinder(ctx context.Context) (ipc.UserInt
 	}, nil
 }
 
-// MCPConfigJSON returns a ready-to-paste Claude Desktop / Cursor / Codex MCP client config snippet
+// MCPConfigJSON returns a ready-to-paste Claude Desktop / Cursor MCP client config snippet
 // WITHOUT silently attaching --accept-execution-consent (Codex P0-01: user must explicitly opt in
 // after reviewing controlled execution permissions!).
 func MCPConfigJSON(launcherExe string) (string, error) {
+	return MCPConfigForHost(launcherExe, "default")
+}
+
+// MCPConfigForHost returns a zero-secret, ready-to-copy MCP configuration snippet for the requested
+// host ("default"/"claude"/"cursor", "antigravity"/"agy", "codex", "opencode", or "all").
+// None of the emitted snippets silently inject --accept-execution-consent.
+func MCPConfigForHost(launcherExe, host string) (string, error) {
 	if strings.TrimSpace(launcherExe) == "" {
 		exe, err := os.Executable()
 		if err != nil {
@@ -2560,18 +2734,64 @@ func MCPConfigJSON(launcherExe string) (string, error) {
 			launcherExe = exe
 		}
 	}
-	cfg := map[string]any{
-		"mcpServers": map[string]any{
-			"divemakeup": map[string]any{
-				"command": launcherExe,
-				"args":    []string{"--mcp-stdio"},
-				"_note":   "Add \"--accept-execution-consent\" to args ONLY after reviewing controlled execution & OS approval requirements.",
+	const consentNote = "Add \"--accept-execution-consent\" to args ONLY after reviewing controlled execution & OS approval requirements."
+	mcpServersCfg := func() map[string]any {
+		return map[string]any{
+			"mcpServers": map[string]any{
+				"divemakeup": map[string]any{
+					"command": launcherExe,
+					"args":    []string{"--mcp-stdio"},
+				},
 			},
-		},
+		}
 	}
-	raw, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return "", err
+	opencodeCfg := func() map[string]any {
+		return map[string]any{
+			"mcp": map[string]any{
+				"divemakeup": map[string]any{
+					"type":    "local",
+					"command": []string{launcherExe, "--mcp-stdio"},
+				},
+			},
+		}
 	}
-	return string(raw) + "\n", nil
+	codexTOML := func() string {
+		return fmt.Sprintf(
+			"# %s\n[mcp_servers.divemakeup]\ncommand = %s\nargs = [\"--mcp-stdio\"]\n",
+			consentNote,
+			strconv.Quote(launcherExe),
+		)
+	}
+
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "", "default", "claude", "claude_desktop", "claude-desktop", "cursor", "antigravity", "agy":
+		raw, err := json.MarshalIndent(mcpServersCfg(), "", "  ")
+		if err != nil {
+			return "", err
+		}
+		return string(raw) + "\n", nil
+	case "codex":
+		return codexTOML(), nil
+	case "opencode":
+		raw, err := json.MarshalIndent(opencodeCfg(), "", "  ")
+		if err != nil {
+			return "", err
+		}
+		return string(raw) + "\n", nil
+	case "all":
+		bundle := map[string]any{
+			"antigravity":    mcpServersCfg(),
+			"claude_desktop": mcpServersCfg(),
+			"cursor":         mcpServersCfg(),
+			"codex_toml":     codexTOML(),
+			"opencode":       opencodeCfg(),
+		}
+		raw, err := json.MarshalIndent(bundle, "", "  ")
+		if err != nil {
+			return "", err
+		}
+		return string(raw) + "\n", nil
+	default:
+		return "", fmt.Errorf("launcher: unsupported --mcp-host %q (allowed: default, antigravity, agy, claude, cursor, codex, opencode, all)", host)
+	}
 }

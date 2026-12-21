@@ -218,10 +218,18 @@ func TestM15SecurityAndFaultMatrixS01ToS16(t *testing.T) {
 		}
 		curEpoch := leaseResp.Epoch
 
+		mcpObserve := func() string {
+			var o ipc.BrokerObserveResponse
+			if err := mcpClient.Call(ctx, ipc.MsgBrokerObserve, ipc.BrokerObserveRequest{}, &o); err != nil || o.ObservationID == "" {
+				t.Fatalf("MsgBrokerObserve failed: resp=%+v err=%v", o, err)
+			}
+			return o.ObservationID
+		}
+
 		// Pi P0-1: Clicking OUTSIDE verified ActiveWindow bounds MUST fail target verification!
 		if err := mcpClient.Call(ctx, ipc.MsgActionProposal, ipc.ProposalRequest{
 			Proposal: domain.ActionProposal{
-				SessionID: "sess-sec", Epoch: curEpoch, ActionID: "act-oob", ObservationID: "obs-1",
+				SessionID: "sess-sec", Epoch: curEpoch, ActionID: "act-oob", ObservationID: mcpObserve(),
 				Action: domain.Action{Kind: domain.ActionClick, TargetPoint: domain.Point{X: 10, Y: 10}, BaseRisk: domain.RiskL1LowImpact},
 			},
 		}, nil); err == nil || !strings.Contains(err.Error(), ErrTargetVerification.Error()) {
@@ -239,7 +247,7 @@ func TestM15SecurityAndFaultMatrixS01ToS16(t *testing.T) {
 		var propResp ipc.ProposalResponse
 		if err := mcpClient.Call(ctx, ipc.MsgActionProposal, ipc.ProposalRequest{
 			Proposal: domain.ActionProposal{
-				SessionID: "sess-sec", Epoch: curEpoch, ActionID: "act-s03", ObservationID: "obs-1",
+				SessionID: "sess-sec", Epoch: curEpoch, ActionID: "act-s03", ObservationID: mcpObserve(),
 				Action: domain.Action{Kind: domain.ActionClick, TargetPoint: domain.Point{X: 300, Y: 300}, BaseRisk: domain.RiskL2Interactive, Summary: "Click Save"},
 			},
 		}, &propResp); err != nil {
@@ -272,7 +280,7 @@ func TestM15SecurityAndFaultMatrixS01ToS16(t *testing.T) {
 		var propResp2 ipc.ProposalResponse
 		if err := mcpClient.Call(ctx, ipc.MsgActionProposal, ipc.ProposalRequest{
 			Proposal: domain.ActionProposal{
-				SessionID: "sess-sec", Epoch: curEpoch, ActionID: "act-s05", ObservationID: "obs-1",
+				SessionID: "sess-sec", Epoch: curEpoch, ActionID: "act-s05", ObservationID: mcpObserve(),
 				Action: domain.Action{Kind: domain.ActionClick, TargetPoint: domain.Point{X: 300, Y: 300}, BaseRisk: domain.RiskL2Interactive, Summary: "Click Save 2"},
 			},
 		}, &propResp2); err != nil {
@@ -290,7 +298,7 @@ func TestM15SecurityAndFaultMatrixS01ToS16(t *testing.T) {
 		var propResp3 ipc.ProposalResponse
 		if err := mcpClient.Call(ctx, ipc.MsgActionProposal, ipc.ProposalRequest{
 			Proposal: domain.ActionProposal{
-				SessionID: "sess-sec", Epoch: curEpoch, ActionID: "act-ok", ObservationID: "obs-1",
+				SessionID: "sess-sec", Epoch: curEpoch, ActionID: "act-ok", ObservationID: mcpObserve(),
 				Action: domain.Action{Kind: domain.ActionClick, TargetPoint: domain.Point{X: 300, Y: 300}, BaseRisk: domain.RiskL2Interactive, Summary: "Click Save 3"},
 			},
 		}, &propResp3); err != nil {

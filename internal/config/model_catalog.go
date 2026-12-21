@@ -324,6 +324,7 @@ type SpeechSTTPreset struct {
 
 func SpeechSTTPresets() []SpeechSTTPreset {
 	return []SpeechSTTPreset{
+		{ID: "local_sensevoice", Provider: SpeechSTTLocalSenseVoice, BaseURL: "", Model: DefaultLocalSTTModelID},
 		{ID: "local_whisper", Provider: SpeechSTTLocalWhisper, BaseURL: DefaultSTTBaseURL, Model: DefaultSTTModel},
 		{ID: "local_lemonade_stt", Provider: SpeechSTTLocalWhisper, BaseURL: DefaultLemonadeBaseURL, Model: DefaultLemonadeSTTModel},
 		{ID: "groq_whisper", Provider: SpeechSTTOpenAICompat, BaseURL: "https://api.groq.com/openai/v1", Model: "whisper-large-v3", FreeTier: true},

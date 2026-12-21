@@ -114,37 +114,46 @@ func (e *linuxExecutor) moveTo(ctx context.Context, be linuxInputBackend, to dom
 	return nil
 }
 
+type linuxProgressTyper interface {
+	typeTextWithProgress(ctx context.Context, text string) (int, error)
+}
+
 func (e *linuxExecutor) Execute(ctx context.Context, act domain.Action) (domain.Outcome, error) {
+	out, _, err := e.ExecuteWithProgress(ctx, act)
+	return out, err
+}
+
+func (e *linuxExecutor) ExecuteWithProgress(ctx context.Context, act domain.Action) (domain.Outcome, broker.ExecProgress, error) {
 	if err := ctx.Err(); err != nil {
-		return domain.OutcomeNotStarted, err
+		return domain.OutcomeNotStarted, broker.ExecProgress{}, err
 	}
 
 	switch act.Kind {
 	case domain.ActionOpenURL:
 		cleanURL, err := domain.ValidateOpenURLTarget(act.Text)
 		if err != nil {
-			return domain.OutcomeRejected, err
+			return domain.OutcomeRejected, broker.ExecProgress{}, err
 		}
 		lower := strings.ToLower(cleanURL)
 		if strings.HasPrefix(cleanURL, "-") || (!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) {
-			return domain.OutcomeRejected, fmt.Errorf("%w: only http/https URLs permitted", domain.ErrInvalidOpenURL)
+			return domain.OutcomeRejected, broker.ExecProgress{}, fmt.Errorf("%w: only http/https URLs permitted", domain.ErrInvalidOpenURL)
 		}
 		e.setAutomation(true)
 		defer e.setAutomation(false)
 		if err := ctx.Err(); err != nil {
-			return domain.OutcomeNotStarted, err
+			return domain.OutcomeNotStarted, broker.ExecProgress{}, err
 		}
 		cmd := exec.Command("xdg-open", cleanURL)
 		if err := cmd.Start(); err != nil {
-			return domain.OutcomeFailed, fmt.Errorf("linux open_url failed: %w", err)
+			return domain.OutcomeFailed, broker.ExecProgress{}, fmt.Errorf("linux open_url failed: %w", err)
 		}
 		go func() { _ = cmd.Wait() }()
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionOpenApp:
 		cleanApp, _, err := domain.ValidateOpenAppTarget(act.Text)
 		if err != nil {
-			return domain.OutcomeRejected, err
+			return domain.OutcomeRejected, broker.ExecProgress{}, err
 		}
 		e.setAutomation(true)
 		defer e.setAutomation(false)
@@ -161,25 +170,25 @@ func (e *linuxExecutor) Execute(ctx context.Context, act domain.Action) (domain.
 		var lastErr error
 		for _, id := range candidates {
 			if err := exec.CommandContext(ctx, "gtk-launch", id).Run(); err == nil {
-				return domain.OutcomeSubmitted, nil
+				return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 			} else {
 				lastErr = err
 			}
 		}
-		return domain.OutcomeFailed, fmt.Errorf("linux open_app failed for %q: %w", cleanApp, lastErr)
+		return domain.OutcomeFailed, broker.ExecProgress{}, fmt.Errorf("linux open_app failed for %q: %w", cleanApp, lastErr)
 	}
 
 	be, err := e.ensureBackend(ctx)
 	if err != nil {
-		return domain.OutcomeFailed, err
+		return domain.OutcomeFailed, broker.ExecProgress{}, err
 	}
 
 	if actionMovesPointer(act) {
 		if err := waitForUserMouseRelease(ctx, e.opts.IsUserMouseButtonHeld); err != nil {
 			if errors.Is(err, ErrUserMouseHeld) {
-				return domain.OutcomeFailed, err
+				return domain.OutcomeFailed, broker.ExecProgress{}, err
 			}
-			return domain.OutcomeNotStarted, err
+			return domain.OutcomeNotStarted, broker.ExecProgress{}, err
 		}
 	}
 
@@ -189,13 +198,13 @@ func (e *linuxExecutor) Execute(ctx context.Context, act domain.Action) (domain.
 	switch act.Kind {
 	case domain.ActionMove:
 		if err := e.moveTo(ctx, be, act.TargetPoint, act.Speed); err != nil {
-			return domain.OutcomeUnknown, err
+			return domain.OutcomeUnknown, broker.ExecProgress{}, err
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick:
 		if err := e.moveTo(ctx, be, act.TargetPoint, act.Speed); err != nil {
-			return domain.OutcomeUnknown, err
+			return domain.OutcomeUnknown, broker.ExecProgress{}, err
 		}
 		btn := act.MouseButton
 		if act.Kind == domain.ActionRightClick {
@@ -210,52 +219,52 @@ func (e *linuxExecutor) Execute(ctx context.Context, act domain.Action) (domain.
 		}
 		for i := 0; i < clicks; i++ {
 			if err := ctx.Err(); err != nil {
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
 			if err := be.mouseButton(btn, true); err != nil {
-				return domain.OutcomeFailed, err
+				return domain.OutcomeFailed, broker.ExecProgress{}, err
 			}
 			if act.Hold && i == clicks-1 {
-				return domain.OutcomeSubmitted, nil
+				return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 			}
 			if err := be.mouseButton(btn, false); err != nil {
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionDrag:
 		if err := e.moveTo(ctx, be, act.TargetPoint, act.Speed); err != nil {
-			return domain.OutcomeUnknown, err
+			return domain.OutcomeUnknown, broker.ExecProgress{}, err
 		}
 		if err := be.mouseButton("left", true); err != nil {
-			return domain.OutcomeFailed, err
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
 		if err := e.moveTo(ctx, be, act.EndPoint, act.Speed); err != nil {
 			_ = be.mouseButton("left", false)
-			return domain.OutcomeUnknown, err
+			return domain.OutcomeUnknown, broker.ExecProgress{}, err
 		}
 		if !act.Hold {
 			if err := be.mouseButton("left", false); err != nil {
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionScroll:
 		if act.TargetPoint.X != 0 || act.TargetPoint.Y != 0 {
 			if err := e.moveTo(ctx, be, act.TargetPoint, act.Speed); err != nil {
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
 		}
 		if err := be.scroll(act.DeltaX, act.DeltaY); err != nil {
-			return domain.OutcomeFailed, err
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionPress:
 		if len(act.Keys) != 1 {
-			return domain.OutcomeRejected, broker.ErrUnsupportedAction
+			return domain.OutcomeRejected, broker.ExecProgress{}, broker.ErrUnsupportedAction
 		}
 		key := act.Keys[0]
 		mod := linuxModifierBit(key)
@@ -263,29 +272,29 @@ func (e *linuxExecutor) Execute(ctx context.Context, act domain.Action) (domain.
 			e.tracker.MarkPressed(key)
 		}
 		if err := be.keyPress(ctx, key, true, mod); err != nil {
-			return domain.OutcomeFailed, err
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
 		if !act.Hold {
 			if err := be.keyPress(ctx, key, false, 0); err != nil {
 				e.tracker.MarkPressed(key)
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
 			if err := be.roundtrip(ctx); err != nil {
 				e.tracker.MarkPressed(key)
-				return domain.OutcomeUnknown, fmt.Errorf("%w: %v", ErrRoundtripUnconfirmed, err)
+				return domain.OutcomeUnknown, broker.ExecProgress{}, fmt.Errorf("%w: %v", ErrRoundtripUnconfirmed, err)
 			}
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionHotkey:
 		if len(act.Keys) == 0 {
-			return domain.OutcomeRejected, broker.ErrUnsupportedAction
+			return domain.OutcomeRejected, broker.ExecProgress{}, broker.ErrUnsupportedAction
 		}
 		// Validate every key before sending any key-down event.
 		for _, k := range act.Keys {
 			if _, ok := linuxEvdevCode(k); !ok {
 				if _, ksOK := linuxTokenToKeysym(k); !ksOK {
-					return domain.OutcomeRejected, fmt.Errorf("%w: unknown linux key %q", broker.ErrUnsupportedAction, k)
+					return domain.OutcomeRejected, broker.ExecProgress{}, fmt.Errorf("%w: unknown linux key %q", broker.ErrUnsupportedAction, k)
 				}
 			}
 		}
@@ -303,7 +312,7 @@ func (e *linuxExecutor) Execute(ctx context.Context, act domain.Action) (domain.
 		for _, k := range act.Keys {
 			if err := ctx.Err(); err != nil {
 				releasePressedReverse()
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
 			modMask |= linuxModifierBit(k)
 			if act.Hold {
@@ -312,7 +321,7 @@ func (e *linuxExecutor) Execute(ctx context.Context, act domain.Action) (domain.
 			if err := be.keyPress(ctx, k, true, modMask); err != nil {
 				modMask &^= linuxModifierBit(k)
 				releasePressedReverse()
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
 			pressedKeys = append(pressedKeys, k)
 		}
@@ -329,26 +338,33 @@ func (e *linuxExecutor) Execute(ctx context.Context, act domain.Action) (domain.
 							e.tracker.MarkPressed(pk)
 						}
 					}
-					return domain.OutcomeUnknown, err
+					return domain.OutcomeUnknown, broker.ExecProgress{}, err
 				}
 			}
 			if err := be.roundtrip(ctx); err != nil {
 				for _, k := range pressedKeys {
 					e.tracker.MarkPressed(k)
 				}
-				return domain.OutcomeUnknown, fmt.Errorf("%w: %v", ErrRoundtripUnconfirmed, err)
+				return domain.OutcomeUnknown, broker.ExecProgress{}, fmt.Errorf("%w: %v", ErrRoundtripUnconfirmed, err)
 			}
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionText:
-		if err := be.typeText(ctx, act.Text); err != nil {
-			return domain.OutcomeUnknown, err
+		if pt, ok := be.(linuxProgressTyper); ok {
+			dispatched, err := pt.typeTextWithProgress(ctx, act.Text)
+			if err != nil {
+				return domain.OutcomeUnknown, broker.ExecProgress{DispatchedRunes: dispatched, ProgressUnconfirmed: true}, err
+			}
+			return domain.OutcomeSubmitted, broker.ExecProgress{DispatchedRunes: dispatched}, nil
 		}
-		return domain.OutcomeSubmitted, nil
+		if err := be.typeText(ctx, act.Text); err != nil {
+			return domain.OutcomeUnknown, broker.ExecProgress{ProgressUnconfirmed: true}, err
+		}
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	default:
-		return domain.OutcomeRejected, broker.ErrUnsupportedAction
+		return domain.OutcomeRejected, broker.ExecProgress{}, broker.ErrUnsupportedAction
 	}
 }
 

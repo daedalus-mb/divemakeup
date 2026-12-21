@@ -52,6 +52,23 @@ type LocalLLMStatus struct {
 	ErrorText        string
 }
 
+// LocalSTTStatus reports runtime and download status of dive-launcher's managed local STT engine.
+// Callers must NEVER log BearerToken.
+type LocalSTTStatus struct {
+	Supported        bool
+	RuntimeInstalled bool
+	ModelInstalled   bool
+	Running          bool
+	LoopbackBaseURL  string
+	BearerToken      string
+	ActiveModelID    string
+	LicenseSummary   string
+	DownloadingID    string
+	DownloadPercent  int
+	DownloadStatus   string
+	ErrorText        string
+}
+
 // CLIBridgeAgentInfo describes one discovered or probed official CLI subscription bridge.
 type CLIBridgeAgentInfo struct {
 	ID               string
@@ -97,28 +114,37 @@ type CLIBridgeTurnResponse struct {
 
 // ExecTaskStatus reports sanitized progress for a controlled-execution task managed by dive-launcher.
 type ExecTaskStatus struct {
-	TaskID          string
-	JobID           string
-	State           string
-	StepCount       int
-	MaxSteps        int
-	Summary         string
-	ClarifyQuestion string
-	Detail          string
-	UpdatedAtUnixMs int64
+	TaskID           string
+	JobID            string
+	State            string
+	StepCount        int
+	MaxSteps         int
+	Summary          string
+	ClarifyQuestion  string
+	Detail           string
+	CostNanoUSD      int64
+	CostTokens       int64
+	CostPricedReqs   int64
+	CostUnpricedReqs int64
+	UpdatedAtUnixMs  int64
 }
 
 // LauncherState is the sanitized mode status returned by dive-launcher's local control socket.
 type LauncherState struct {
-	Mode             string
-	BrokerTicketPath string
-	ApprovalPID      int
-	BrokerReady      bool
-	ApprovalTier     string
-	LastErrorCode    string
-	Detail           string
-	LocalLLM         *LocalLLMStatus
-	ExecTask         *ExecTaskStatus
+	Mode              string
+	LauncherExePath   string
+	BrokerTicketPath  string
+	ApprovalPID       int
+	BrokerReady       bool
+	ApprovalTier      string
+	WindowLockEnabled bool
+	LockedWindowID    string
+	LockedAppLabel    string
+	LastErrorCode     string
+	Detail            string
+	LocalLLM          *LocalLLMStatus
+	LocalSTT          *LocalSTTStatus
+	ExecTask          *ExecTaskStatus
 }
 
 // ActionVisualFeedback is the sanitized, zero-secret action visual state mirrored from
@@ -140,15 +166,18 @@ type ActionVisualFeedback struct {
 
 // BrokerStatus is the sanitized broker readiness snapshot visible to RoleUI.
 type BrokerStatus struct {
-	SessionID       string
-	Epoch           uint64
-	MonitorHealthy  bool
-	ApprovalReady   bool
-	SupervisorReady bool
-	Draining        bool
-	LedgerHasOwned  bool
-	ApprovalTier    string
-	ActionVisual    *ActionVisualFeedback
+	SessionID         string
+	Epoch             uint64
+	MonitorHealthy    bool
+	ApprovalReady     bool
+	SupervisorReady   bool
+	Draining          bool
+	LedgerHasOwned    bool
+	ApprovalTier      string
+	WindowLockEnabled bool
+	LockedWindowID    string
+	LockedAppLabel    string
+	ActionVisual      *ActionVisualFeedback
 }
 
 // TaskItem is a read-only durable task summary for the Native GPU Replay picker.
@@ -285,6 +314,44 @@ func (lc *LauncherClient) SetApprovalTier(ctx context.Context, tier string) (Lau
 	return lc.sendIntent(ctx, ipc.UserIntentRequest{
 		Action:       "set_approval_tier",
 		ApprovalTier: trimmed,
+	})
+}
+
+// SetWindowLock requests dive-launcher to toggle SafetyBroker's single-window execution lock via MsgUserIntent.
+func (lc *LauncherClient) SetWindowLock(ctx context.Context, enabled bool) (LauncherState, error) {
+	return lc.sendIntent(ctx, ipc.UserIntentRequest{
+		Action:            "set_window_lock",
+		WindowLockEnabled: enabled,
+	})
+}
+
+// LocalSTTDownload requests dive-launcher to download a managed local STT model via MsgUserIntent.
+func (lc *LauncherClient) LocalSTTDownload(ctx context.Context, modelID string) (LauncherState, error) {
+	return lc.sendIntent(ctx, ipc.UserIntentRequest{
+		Action:     "local_stt_download",
+		STTModelID: strings.TrimSpace(modelID),
+	})
+}
+
+// LocalSTTCancelDownload cancels an in-progress managed local STT model download via MsgUserIntent.
+func (lc *LauncherClient) LocalSTTCancelDownload(ctx context.Context) (LauncherState, error) {
+	return lc.sendIntent(ctx, ipc.UserIntentRequest{
+		Action: "local_stt_cancel_download",
+	})
+}
+
+// LocalSTTStart requests dive-launcher to start the managed loopback-only local STT server via MsgUserIntent.
+func (lc *LauncherClient) LocalSTTStart(ctx context.Context, modelID string) (LauncherState, error) {
+	return lc.sendIntent(ctx, ipc.UserIntentRequest{
+		Action:     "local_stt_start",
+		STTModelID: strings.TrimSpace(modelID),
+	})
+}
+
+// LocalSTTStop requests dive-launcher to stop the managed loopback-only local STT server via MsgUserIntent.
+func (lc *LauncherClient) LocalSTTStop(ctx context.Context) (LauncherState, error) {
+	return lc.sendIntent(ctx, ipc.UserIntentRequest{
+		Action: "local_stt_stop",
 	})
 }
 
@@ -605,13 +672,17 @@ func (lc *LauncherClient) sendIntent(ctx context.Context, req ipc.UserIntentRequ
 		return LauncherState{}, err
 	}
 	out := LauncherState{
-		Mode:             resp.Mode,
-		BrokerTicketPath: resp.BrokerTicketPath,
-		ApprovalPID:      resp.ApprovalPID,
-		BrokerReady:      resp.BrokerReady,
-		ApprovalTier:     resp.ApprovalTier,
-		LastErrorCode:    resp.LastErrorCode,
-		Detail:           resp.Detail,
+		Mode:              resp.Mode,
+		LauncherExePath:   resp.LauncherExePath,
+		BrokerTicketPath:  resp.BrokerTicketPath,
+		ApprovalPID:       resp.ApprovalPID,
+		BrokerReady:       resp.BrokerReady,
+		ApprovalTier:      resp.ApprovalTier,
+		WindowLockEnabled: resp.WindowLockEnabled,
+		LockedWindowID:    resp.LockedWindowID,
+		LockedAppLabel:    sanitizeVisualText(resp.LockedAppLabel, 128),
+		LastErrorCode:     resp.LastErrorCode,
+		Detail:            resp.Detail,
 	}
 	if resp.LocalLLM != nil {
 		out.LocalLLM = &LocalLLMStatus{
@@ -629,17 +700,37 @@ func (lc *LauncherClient) sendIntent(ctx context.Context, req ipc.UserIntentRequ
 			ErrorText:        resp.LocalLLM.ErrorText,
 		}
 	}
+	if resp.LocalSTT != nil {
+		out.LocalSTT = &LocalSTTStatus{
+			Supported:        resp.LocalSTT.Supported,
+			RuntimeInstalled: resp.LocalSTT.RuntimeInstalled,
+			ModelInstalled:   resp.LocalSTT.ModelInstalled,
+			Running:          resp.LocalSTT.Running,
+			LoopbackBaseURL:  resp.LocalSTT.LoopbackBaseURL,
+			BearerToken:      resp.LocalSTT.BearerToken,
+			ActiveModelID:    resp.LocalSTT.ActiveModelID,
+			LicenseSummary:   resp.LocalSTT.LicenseSummary,
+			DownloadingID:    resp.LocalSTT.DownloadingID,
+			DownloadPercent:  resp.LocalSTT.DownloadPercent,
+			DownloadStatus:   resp.LocalSTT.DownloadStatus,
+			ErrorText:        resp.LocalSTT.ErrorText,
+		}
+	}
 	if resp.ExecTask != nil {
 		out.ExecTask = &ExecTaskStatus{
-			TaskID:          resp.ExecTask.TaskID,
-			JobID:           resp.ExecTask.JobID,
-			State:           resp.ExecTask.State,
-			StepCount:       resp.ExecTask.StepCount,
-			MaxSteps:        resp.ExecTask.MaxSteps,
-			Summary:         sanitizeVisualText(resp.ExecTask.Summary, 256),
-			ClarifyQuestion: sanitizeVisualText(resp.ExecTask.ClarifyQuestion, 256),
-			Detail:          sanitizeVisualText(resp.ExecTask.Detail, 512),
-			UpdatedAtUnixMs: resp.ExecTask.UpdatedAtUnixMs,
+			TaskID:           resp.ExecTask.TaskID,
+			JobID:            resp.ExecTask.JobID,
+			State:            resp.ExecTask.State,
+			StepCount:        resp.ExecTask.StepCount,
+			MaxSteps:         resp.ExecTask.MaxSteps,
+			Summary:          sanitizeVisualText(resp.ExecTask.Summary, 256),
+			ClarifyQuestion:  sanitizeVisualText(resp.ExecTask.ClarifyQuestion, 256),
+			Detail:           sanitizeVisualText(resp.ExecTask.Detail, 512),
+			CostNanoUSD:      resp.ExecTask.CostNanoUSD,
+			CostTokens:       resp.ExecTask.CostTokens,
+			CostPricedReqs:   resp.ExecTask.CostPricedReqs,
+			CostUnpricedReqs: resp.ExecTask.CostUnpricedReqs,
+			UpdatedAtUnixMs:  resp.ExecTask.UpdatedAtUnixMs,
 		}
 	}
 	return out, nil
@@ -735,15 +826,18 @@ func (bc *BrokerReadClient) Status(ctx context.Context) (BrokerStatus, error) {
 		return BrokerStatus{}, err
 	}
 	return BrokerStatus{
-		SessionID:       resp.SessionID,
-		Epoch:           resp.Epoch,
-		MonitorHealthy:  resp.MonitorHealthy,
-		ApprovalReady:   resp.ApprovalReady,
-		SupervisorReady: resp.SupervisorReady,
-		Draining:        resp.Draining,
-		LedgerHasOwned:  resp.LedgerHasOwned,
-		ApprovalTier:    resp.ApprovalTier,
-		ActionVisual:    sanitizeActionVisualFeedback(resp.ActionVisual),
+		SessionID:         resp.SessionID,
+		Epoch:             resp.Epoch,
+		MonitorHealthy:    resp.MonitorHealthy,
+		ApprovalReady:     resp.ApprovalReady,
+		SupervisorReady:   resp.SupervisorReady,
+		Draining:          resp.Draining,
+		LedgerHasOwned:    resp.LedgerHasOwned,
+		ApprovalTier:      resp.ApprovalTier,
+		WindowLockEnabled: resp.WindowLockEnabled,
+		LockedWindowID:    resp.LockedWindowID,
+		LockedAppLabel:    sanitizeVisualText(resp.LockedAppLabel, 128),
+		ActionVisual:      sanitizeActionVisualFeedback(resp.ActionVisual),
 	}, nil
 }
 

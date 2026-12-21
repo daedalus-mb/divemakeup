@@ -91,7 +91,7 @@ func (c Config) validateV030Extensions() error {
 
 	// Standalone Speech (STT / TTS) + Realtime voice/VAD validation.
 	switch c.Speech.STTProvider {
-	case "", SpeechSTTNone, SpeechSTTOpenAICompat, SpeechSTTLocalWhisper:
+	case "", SpeechSTTNone, SpeechSTTOpenAICompat, SpeechSTTLocalWhisper, SpeechSTTLocalSenseVoice:
 	default:
 		return fmt.Errorf("%w: unsupported speech.stt_provider %q", ErrInvalidConfig, c.Speech.STTProvider)
 	}
@@ -99,15 +99,22 @@ func (c Config) validateV030Extensions() error {
 		if c.Speech.EffectiveSTTProvider() == SpeechSTTNone {
 			return fmt.Errorf("%w: speech.stt_provider must be selected when stt_enabled is true", ErrInvalidConfig)
 		}
-		if _, err := VerifyCustomHTTPEndpointWithPolicy(c.Speech.STTBaseURL, c.Privacy.AllowLANPlaintextHTTP); err != nil {
+		sttURL := c.Speech.STTBaseURL
+		if c.Speech.EffectiveSTTProvider() == SpeechSTTLocalSenseVoice && strings.TrimSpace(sttURL) == "" {
+			sttURL = DefaultSTTBaseURL
+		}
+		if _, err := VerifyCustomHTTPEndpointWithPolicy(sttURL, c.Privacy.AllowLANPlaintextHTTP); err != nil {
 			return fmt.Errorf("%w: speech.stt_base_url: %v", ErrDisallowedEndpoint, err)
 		}
-		if c.Speech.EffectiveSTTProvider() == SpeechSTTLocalWhisper && !IsLoopbackEndpoint(c.Speech.STTBaseURL) {
-			return fmt.Errorf("%w: speech.stt_base_url for local_whisper must target loopback (127.0.0.1/localhost)", ErrDisallowedEndpoint)
+		if (c.Speech.EffectiveSTTProvider() == SpeechSTTLocalWhisper || c.Speech.EffectiveSTTProvider() == SpeechSTTLocalSenseVoice) && !IsLoopbackEndpoint(sttURL) {
+			return fmt.Errorf("%w: speech.stt_base_url for %s must target loopback (127.0.0.1/localhost)", ErrDisallowedEndpoint, c.Speech.EffectiveSTTProvider())
 		}
 	} else if strings.TrimSpace(c.Speech.STTBaseURL) != "" {
 		if _, err := VerifyCustomHTTPEndpointWithPolicy(c.Speech.STTBaseURL, c.Privacy.AllowLANPlaintextHTTP); err != nil {
 			return fmt.Errorf("%w: speech.stt_base_url: %v", ErrDisallowedEndpoint, err)
+		}
+		if c.Speech.EffectiveSTTProvider() == SpeechSTTLocalSenseVoice && !IsLoopbackEndpoint(c.Speech.STTBaseURL) {
+			return fmt.Errorf("%w: speech.stt_base_url for %s must target loopback (127.0.0.1/localhost)", ErrDisallowedEndpoint, c.Speech.EffectiveSTTProvider())
 		}
 	}
 	if err := validateShortIdentifier("speech.stt_model", c.Speech.STTModel, maxModelNameLen, c.Speech.STTEnabled); err != nil {
@@ -159,8 +166,14 @@ func (c Config) validateV030Extensions() error {
 	default:
 		return fmt.Errorf("%w: unsupported fallback.fallback_provider %q", ErrInvalidConfig, c.Fallback.FallbackProvider)
 	}
+	if err := validateShortIdentifier("fallback.fallback_model", c.Fallback.FallbackModel, maxModelNameLen, false); err != nil {
+		return err
+	}
 	if c.Fallback.MaxRetries < 0 || c.Fallback.MaxRetries > 5 {
 		return fmt.Errorf("%w: fallback.max_retries must be in [0, 5]", ErrInvalidConfig)
+	}
+	if c.Fallback.CooldownSeconds < 0 {
+		return fmt.Errorf("%w: fallback.cooldown_seconds must be >= 0", ErrInvalidConfig)
 	}
 	return nil
 }
@@ -198,7 +211,7 @@ func (g GroundingConfig) KeyOptionalWithPolicy(allowLAN bool) bool {
 // EffectiveSTTProvider returns the normalized standalone STT backend.
 func (s SpeechConfig) EffectiveSTTProvider() SpeechSTTProvider {
 	switch s.STTProvider {
-	case SpeechSTTOpenAICompat, SpeechSTTLocalWhisper:
+	case SpeechSTTOpenAICompat, SpeechSTTLocalWhisper, SpeechSTTLocalSenseVoice:
 		return s.STTProvider
 	default:
 		return SpeechSTTNone
@@ -218,7 +231,8 @@ func (s SpeechConfig) EffectiveTTSProvider() SpeechTTSProvider {
 // CanTranscribeAudio reports whether standalone STT is enabled and configured to unlock voice input
 // for non-Realtime custom HTTP models (DeepSeek / Claude / OpenRouter / Ollama).
 func (s SpeechConfig) CanTranscribeAudio() bool {
-	return s.STTEnabled && s.EffectiveSTTProvider() != SpeechSTTNone && strings.TrimSpace(s.STTBaseURL) != ""
+	return s.STTEnabled && s.EffectiveSTTProvider() != SpeechSTTNone &&
+		(strings.TrimSpace(s.STTBaseURL) != "" || s.EffectiveSTTProvider() == SpeechSTTLocalSenseVoice)
 }
 
 // ApplyProfile mutates a copy of Config to match one of the 4 one-click multi-tier profiles

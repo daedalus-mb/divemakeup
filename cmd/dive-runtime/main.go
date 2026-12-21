@@ -253,14 +253,23 @@ func emitProgressLine(w io.Writer, mu *sync.Mutex, stage string, step int, detai
 	default:
 		return
 	}
+	snap := telemetry.DefaultSessionCostTracker().Snapshot()
 	msg := struct {
-		Stage  string `json:"stage"`
-		Step   int    `json:"step"`
-		Detail string `json:"detail"`
+		Stage            string `json:"stage"`
+		Step             int    `json:"step"`
+		Detail           string `json:"detail"`
+		CostNanoUSD      int64  `json:"cost_nano_usd"`
+		CostTokens       int64  `json:"cost_tokens"`
+		CostPricedReqs   int64  `json:"cost_priced_reqs"`
+		CostUnpricedReqs int64  `json:"cost_unpriced_reqs"`
 	}{
-		Stage:  stage,
-		Step:   step,
-		Detail: sanitizeProgressDetail(detail),
+		Stage:            stage,
+		Step:             step,
+		Detail:           sanitizeProgressDetail(detail),
+		CostNanoUSD:      snap.TotalNanoUSD,
+		CostTokens:       snap.TotalTokens(),
+		CostPricedReqs:   snap.PricedRequests,
+		CostUnpricedReqs: snap.UnpricedRequests,
 	}
 	raw, err := json.Marshal(msg)
 	if err != nil {
@@ -466,49 +475,87 @@ func runClassicTask(
 			plannerMaxImages = persistedCfg.Planner.EffectiveMaxImagesPerTask()
 			plannerMaxImageBytes = persistedCfg.Planner.EffectiveMaxImageBytesPerTask()
 		}
-		switch resolved.Protocol {
-		case config.CustomProtocolAnthropic:
-			ap, pErr := classic.NewAnthropicCompatPlanner(classic.AnthropicCompatConfig{
-				Endpoint:              resolved.Endpoint,
-				AllowLANPlaintextHTTP: persistedCfg.Privacy.AllowLANPlaintextHTTP,
-				Model:                 resolved.Model,
-				APIKeyBytes:           resolved.APIKey,
-				SendImage:             plannerSendImage,
-			})
-			if pErr != nil {
-				logger.Error("init Anthropic classic planner failed", "err", pErr)
-				return 1
+		buildHTTPPlanner := func(target resolvedClassicPlanner, sendImg bool) (classic.Planner, func(), error) {
+			switch target.Protocol {
+			case config.CustomProtocolAnthropic:
+				ap, pErr := classic.NewAnthropicCompatPlanner(classic.AnthropicCompatConfig{
+					Endpoint:              target.Endpoint,
+					AllowLANPlaintextHTTP: persistedCfg.Privacy.AllowLANPlaintextHTTP,
+					Model:                 target.Model,
+					APIKeyBytes:           target.APIKey,
+					SendImage:             sendImg,
+				})
+				if pErr != nil {
+					return nil, nil, pErr
+				}
+				return ap, ap.Close, nil
+			case config.CustomProtocolOpenAIResponses:
+				rp, pErr := classic.NewOpenAIResponsesPlanner(classic.OpenAICompatConfig{
+					Endpoint:              target.Endpoint,
+					AllowLANPlaintextHTTP: persistedCfg.Privacy.AllowLANPlaintextHTTP,
+					Model:                 target.Model,
+					APIKeyBytes:           target.APIKey,
+					SendImage:             sendImg,
+					ServiceTier:           target.ServiceTier,
+				})
+				if pErr != nil {
+					return nil, nil, pErr
+				}
+				return rp, rp.Close, nil
+			default:
+				op, pErr := classic.NewOpenAICompatPlanner(classic.OpenAICompatConfig{
+					Endpoint:              target.Endpoint,
+					AllowLANPlaintextHTTP: persistedCfg.Privacy.AllowLANPlaintextHTTP,
+					Model:                 target.Model,
+					APIKeyBytes:           target.APIKey,
+					SendImage:             sendImg,
+					ServiceTier:           target.ServiceTier,
+				})
+				if pErr != nil {
+					return nil, nil, pErr
+				}
+				return op, op.Close, nil
 			}
-			defer ap.Close()
-			planner = ap
-		case config.CustomProtocolOpenAIResponses:
-			rp, pErr := classic.NewOpenAIResponsesPlanner(classic.OpenAICompatConfig{
-				Endpoint:              resolved.Endpoint,
-				AllowLANPlaintextHTTP: persistedCfg.Privacy.AllowLANPlaintextHTTP,
-				Model:                 resolved.Model,
-				APIKeyBytes:           resolved.APIKey,
-				SendImage:             plannerSendImage,
-			})
-			if pErr != nil {
-				logger.Error("init OpenAI Responses classic planner failed", "err", pErr)
-				return 1
+		}
+
+		primaryPlanner, closePrimary, pErr := buildHTTPPlanner(resolved, plannerSendImage)
+		if pErr != nil {
+			logger.Error("init classic planner failed", "protocol", resolved.Protocol, "err", pErr)
+			return 1
+		}
+		defer closePrimary()
+		planner = primaryPlanner
+
+		if fbResolved, ok := resolveClassicFallbackPlanner(persistedCfg, resolved, secReader); ok {
+			defer config.ZeroBytes(fbResolved.APIKey)
+			fbSendImage := shouldSendPlannerImages(persistedCfg, fbResolved, groundingMode)
+			fbPlanner, closeFB, fbErr := buildHTTPPlanner(fbResolved, fbSendImage)
+			if fbErr != nil {
+				logger.Warn("init classic fallback planner failed; continuing with primary only", "err", fbErr)
+			} else {
+				defer closeFB()
+				cooldown := time.Duration(persistedCfg.Fallback.CooldownSeconds) * time.Second
+				router, rErr := classic.NewCooldownRouter(classic.CooldownRouterConfig{
+					Primary: classic.PlannerRoute{
+						Key:     classic.PlannerTargetKey{Endpoint: resolved.Endpoint, Model: resolved.Model},
+						Planner: primaryPlanner,
+					},
+					Fallbacks: []classic.PlannerRoute{
+						{
+							Key:     classic.PlannerTargetKey{Endpoint: fbResolved.Endpoint, Model: fbResolved.Model},
+							Planner: fbPlanner,
+						},
+					},
+					Cooldown: cooldown,
+				})
+				if rErr == nil {
+					planner = router
+					if fbSendImage {
+						plannerMaxImages = persistedCfg.Planner.EffectiveMaxImagesPerTask()
+						plannerMaxImageBytes = persistedCfg.Planner.EffectiveMaxImageBytesPerTask()
+					}
+				}
 			}
-			defer rp.Close()
-			planner = rp
-		default:
-			op, pErr := classic.NewOpenAICompatPlanner(classic.OpenAICompatConfig{
-				Endpoint:              resolved.Endpoint,
-				AllowLANPlaintextHTTP: persistedCfg.Privacy.AllowLANPlaintextHTTP,
-				Model:                 resolved.Model,
-				APIKeyBytes:           resolved.APIKey,
-				SendImage:             plannerSendImage,
-			})
-			if pErr != nil {
-				logger.Error("init OpenAI-compat classic planner failed", "err", pErr)
-				return 1
-			}
-			defer op.Close()
-			planner = op
 		}
 	}
 	decider := buildRuntimeDecisionRouterWithPolicy(persistedCfg.Decision, persistedCfg.LocalLLM, secReader, persistedCfg.Privacy.AllowLANPlaintextHTTP, logger)
@@ -725,7 +772,21 @@ func runClassicTask(
 		ResumeNote:    res.Detail,
 	}, nil)
 
-	_ = json.NewEncoder(os.Stdout).Encode(res)
+	costSnap := telemetry.DefaultSessionCostTracker().Snapshot()
+	stdoutPayload := struct {
+		classic.RunResult
+		CostNanoUSD      int64 `json:"cost_nano_usd"`
+		CostTokens       int64 `json:"cost_tokens"`
+		CostPricedReqs   int64 `json:"cost_priced_reqs"`
+		CostUnpricedReqs int64 `json:"cost_unpriced_reqs"`
+	}{
+		RunResult:        res,
+		CostNanoUSD:      costSnap.TotalNanoUSD,
+		CostTokens:       costSnap.TotalTokens(),
+		CostPricedReqs:   costSnap.PricedRequests,
+		CostUnpricedReqs: costSnap.UnpricedRequests,
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(stdoutPayload)
 	if runErr != nil {
 		logger.Error("classic run ended with error", "status", res.Status, "err", runErr)
 		return 1

@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/web-casa/divemakeup/internal/decision"
@@ -31,6 +32,11 @@ const (
 	unchangedBucketDeltaThreshold = 8
 	defaultInterStepSettleDelay   = 80 * time.Millisecond
 	defaultPostScrollSettleDelay  = 170 * time.Millisecond
+	postScrollMotionGuardWindow   = 1500 * time.Millisecond
+	postScrollMotionGuardTimeout  = 120 * time.Millisecond
+	postScrollMotionGuardInterval = 25 * time.Millisecond
+	highMotionMeanBucketDelta     = 18
+	highMotionMaxBucketDelta      = 36
 	maxPlannerAXElements          = 40
 	sameActionAdvisoryText        = "Exact previous action produced zero screen change; DO NOT repeat the same click/scroll/key — try open_url/open_app, a different control, or ask clarify_question"
 )
@@ -39,6 +45,8 @@ var (
 	// ErrCheckpointAmbiguousPending fails closed when resuming a checkpoint containing
 	// any unverified submitted, pending, or unknown action step (Codex P0-3).
 	ErrCheckpointAmbiguousPending = errors.New("classic: cannot resume checkpoint with pending, submitted-unverified, or unknown steps (fail-closed)")
+
+	errEpochRevokedDuringCapture = errors.New("classic: execution epoch revoked during post-scroll settle guard")
 )
 
 // RunStatus classifies the terminal or paused state of a Classic Engine execution run.
@@ -179,7 +187,64 @@ type RunResult struct {
 // Engine executes bounded discrete Computer Use loops strictly through SafetyBroker's
 // ports.ActionProposer interface — NEVER holding direct OS input handles or SQLite handles.
 type Engine struct {
-	cfg Config
+	cfg            Config
+	steerMu        sync.Mutex
+	activePrompt   string
+	completedSteps []StepTranscript
+}
+
+// Steer updates the active goal mid-flight while preserving the list of already verified steps.
+// Empty or whitespace-only instructions are ignored.
+func (e *Engine) Steer(revisedInstruction string) {
+	if e == nil {
+		return
+	}
+	clean := strings.TrimSpace(revisedInstruction)
+	if clean == "" {
+		return
+	}
+	e.steerMu.Lock()
+	e.activePrompt = clean
+	e.steerMu.Unlock()
+}
+
+// ActivePrompt returns the current active task goal (reflecting any mid-flight Steer update).
+func (e *Engine) ActivePrompt() string {
+	if e == nil {
+		return ""
+	}
+	e.steerMu.Lock()
+	defer e.steerMu.Unlock()
+	return e.activePrompt
+}
+
+// CompletedStepsSummary returns a snapshot of all already verified steps preserved across steering.
+func (e *Engine) CompletedStepsSummary() []StepTranscript {
+	if e == nil {
+		return nil
+	}
+	e.steerMu.Lock()
+	defer e.steerMu.Unlock()
+	return slices.Clone(e.completedSteps)
+}
+
+func (e *Engine) initSteerState(prompt string, priorTranscript []StepTranscript) {
+	var verified []StepTranscript
+	for _, st := range priorTranscript {
+		if st.Verified || st.Outcome == "verified" {
+			verified = append(verified, st)
+		}
+	}
+	e.steerMu.Lock()
+	e.activePrompt = strings.TrimSpace(prompt)
+	e.completedSteps = verified
+	e.steerMu.Unlock()
+}
+
+func (e *Engine) recordVerifiedStep(st StepTranscript) {
+	e.steerMu.Lock()
+	e.completedSteps = append(e.completedSteps, st)
+	e.steerMu.Unlock()
 }
 
 // NewEngine validates required components and creates a fail-closed Classic Engine.
@@ -289,12 +354,43 @@ func (e *Engine) captureSafeObservation(ctx context.Context, epoch uint64) (doma
 	}
 	if domain.IsOSLockscreenWindow(snap.ActiveWindow) ||
 		(!e.cfg.AllowSensitiveTargets && (snap.ActiveWindow.IsSecureInput || snap.ActiveWindow.SensitiveApp)) {
-		return domain.ObservationSnapshot{}, errors.New("classic: sensitive app or secure input blocked from model upload")
+		return domain.ObservationSnapshot{}, errors.New("classic: sensitive app or secure input blocked from model upload " + formatSanitizedSurfaceDiag(snap.ActiveWindow))
 	}
 	if snap.ActiveWindow.Integrity == domain.IntegrityUnknown || snap.ActiveWindow.Integrity >= domain.IntegrityHigh {
-		return domain.ObservationSnapshot{}, errors.New("classic: unknown or elevated UIPI target blocked from model upload")
+		return domain.ObservationSnapshot{}, errors.New("classic: unknown or elevated UIPI target blocked from model upload " + formatSanitizedSurfaceDiag(snap.ActiveWindow))
 	}
 	return snap, nil
+}
+
+func sanitizeSurfaceDiagField(raw string, maxChars int) string {
+	var b strings.Builder
+	b.Grow(min(len(raw), maxChars))
+	n := 0
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		if n >= maxChars {
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	s := strings.TrimSpace(b.String())
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+func formatSanitizedSurfaceDiag(win domain.WindowIdentity) string {
+	return fmt.Sprintf("(os=%s app=%s window=%s pid=%d integrity=%d)",
+		runtime.GOOS,
+		sanitizeSurfaceDiagField(win.AppID, 48),
+		sanitizeSurfaceDiagField(win.WindowID, 48),
+		win.PID,
+		int(win.Integrity),
+	)
 }
 
 // Run executes up to cfg.MaxSteps bounded iterations for taskID starting at startEpoch.
@@ -339,12 +435,18 @@ func (e *Engine) runInternal(
 		TaskID:     taskID,
 		Transcript: slices.Clone(priorTranscript),
 	}
+	e.initSteerState(prompt, priorTranscript)
+	lastPromptSeen := e.ActivePrompt()
 
 	nextSeq := startSeq
 	buildCheckpoint := func(ambiguous bool, safe bool) CheckpointState {
+		curPrompt := e.ActivePrompt()
+		if curPrompt == "" {
+			curPrompt = prompt
+		}
 		return CheckpointState{
 			TaskID:              taskID,
-			Prompt:              prompt,
+			Prompt:              curPrompt,
 			NextSeq:             nextSeq,
 			Transcript:          slices.Clone(res.Transcript),
 			HasAmbiguousPending: ambiguous,
@@ -417,6 +519,8 @@ func (e *Engine) runInternal(
 		frameDigest screenPerceptualDigest
 	}
 	var pendingInspect *pendingInspectState
+	var lastScrollOrHighMotionAt time.Time
+	var lastObservedDigest *screenPerceptualDigest
 
 	// Track logical action sequence independently from unsubmitted planner refusals so refusals
 	// neither create actionID gaps nor inflate StepsRun (Pi Shard 2 P2-6).
@@ -437,20 +541,32 @@ func (e *Engine) runInternal(
 			return res, nil
 		}
 
-		// 1. Privacy & ExclusionHealth gated observation.
+		// 1. Privacy & ExclusionHealth gated observation with bounded <=120ms post-scroll/high-motion settle guard.
 		tObs := time.Now()
-		before, err := e.captureSafeObservation(ctx, startEpoch)
+		before, err := e.capturePlannerObservation(ctx, startEpoch, lastScrollOrHighMotionAt)
 		if e.cfg.Clocks != nil {
 			e.cfg.Clocks.Record(telemetry.ClockObs, time.Since(tObs))
 		}
 		if err != nil {
-			res.Status = RunPausedPrivacy
+			if errors.Is(err, errEpochRevokedDuringCapture) || !e.epochValid(startEpoch) {
+				res.Status = RunStoppedEpoch
+			} else {
+				res.Status = RunPausedPrivacy
+			}
 			res.Detail = err.Error()
 			res.Checkpoint = buildCheckpoint(false, true)
 			return res, err
 		}
 		if before.ObservationID == "" {
 			before.ObservationID = fmt.Sprintf("%s-obs-%03d", taskID, seq)
+		}
+		if len(before.EncodedJPEG) > 0 {
+			curObsDigest := computeInteriorPerceptualDigest(before.EncodedJPEG)
+			if lastObservedDigest != nil && isHighMotionFrameDelta(*lastObservedDigest, curObsDigest) {
+				lastScrollOrHighMotionAt = time.Now()
+			}
+			dgCopy := curObsDigest
+			lastObservedDigest = &dgCopy
 		}
 
 		// Compare interior-masked perceptual screen change AND active window ID/title ONCE per
@@ -535,11 +651,24 @@ func (e *Engine) runInternal(
 				topAX = filterAndCapAXElements(rawAXEls, before.ActiveWindow.Bounds, maxPlannerAXElements)
 			}
 		}
+		curPrompt := e.ActivePrompt()
+		if curPrompt == "" {
+			curPrompt = prompt
+		}
+		if curPrompt != lastPromptSeen {
+			steerNote := "User revised the task goal; preserve already verified steps and continue toward the updated goal."
+			if stepAdvisory == "" {
+				stepAdvisory = steerNote
+			} else {
+				stepAdvisory = stepAdvisory + " " + steerNote
+			}
+			lastPromptSeen = curPrompt
+		}
 		e.emitProgress("planning", seq, fmt.Sprintf("step %d", seq))
 		tInf := time.Now()
 		plan, err := e.cfg.Planner.Plan(ctx, PlanRequest{
 			TaskID:           taskID,
-			Prompt:           prompt,
+			Prompt:           curPrompt,
 			StepSeq:          seq,
 			History:          res.Transcript,
 			Observation:      plannerObs,
@@ -636,14 +765,16 @@ func (e *Engine) runInternal(
 			if sum == "" {
 				sum = fmt.Sprintf("inspect 2x zoom (%.0f,%.0f %.0fx%.0f)", zt.CropRect.X, zt.CropRect.Y, zt.CropRect.Width, zt.CropRect.Height)
 			}
-			res.Transcript = append(res.Transcript, StepTranscript{
+			inspEntry := StepTranscript{
 				Seq:        seq,
 				ActionID:   actionID,
 				ActionKind: "inspect",
 				Summary:    sum,
 				Outcome:    "verified",
 				Verified:   true,
-			})
+			}
+			res.Transcript = append(res.Transcript, inspEntry)
+			e.recordVerifiedStep(inspEntry)
 			advisoryHint = ""
 			seq++
 			continue
@@ -880,15 +1011,27 @@ func (e *Engine) runInternal(
 			latencyMS := float64(dispDur.Microseconds()) / 1000.0
 			res.StepsRun++
 
-			finalize := func(outcome domain.Outcome, verified bool) error {
-				res.Transcript = append(res.Transcript, StepTranscript{
+			finalize := func(outcome domain.Outcome, verified bool, extraNote string) error {
+				stepSummary := act.Summary
+				if extraNote != "" {
+					if stepSummary == "" {
+						stepSummary = extraNote
+					} else {
+						stepSummary = stepSummary + " | " + extraNote
+					}
+				}
+				entry := StepTranscript{
 					Seq:        seq,
 					ActionID:   actionID,
 					ActionKind: string(act.Kind),
-					Summary:    act.Summary,
+					Summary:    stepSummary,
 					Outcome:    outcomeLabel(outcome),
 					Verified:   verified,
-				})
+				}
+				res.Transcript = append(res.Transcript, entry)
+				if verified {
+					e.recordVerifiedStep(entry)
+				}
 				if e.cfg.Steps != nil {
 					return e.cfg.Steps.FinalizeStep(ctx, taskID, actionID, outcome, verified, latencyMS)
 				}
@@ -897,12 +1040,16 @@ func (e *Engine) runInternal(
 
 			// 6. Strict outcome state machine — NEVER auto-retry ambiguous/submitted-unverified/unknown actions (Codex P0-2)
 			// AND NEVER swallow FinalizeStep persistence errors (Codex P2-3, ZCode P2-2).
+			textInterruptNote := interruptedTextNote(act, propRes, propErr)
+			if textInterruptNote != "" {
+				advisoryHint = textInterruptNote
+			}
 			if propErr != nil {
 				outcome := propRes.Outcome
 				if outcome == domain.OutcomeNotStarted {
 					outcome = domain.OutcomeUnknown
 				}
-				_ = finalize(outcome, false)
+				_ = finalize(outcome, false, textInterruptNote)
 				if outcome == domain.OutcomeRejected {
 					res.Status = RunPausedRejected
 					res.Checkpoint = buildCheckpoint(false, false)
@@ -910,13 +1057,17 @@ func (e *Engine) runInternal(
 					res.Status = RunPausedUnknown
 					res.Checkpoint = buildCheckpoint(true, false)
 				}
-				res.Detail = propErr.Error()
+				if textInterruptNote != "" {
+					res.Detail = propErr.Error() + "; " + textInterruptNote
+				} else {
+					res.Detail = propErr.Error()
+				}
 				return res, propErr
 			}
 
 			if propRes.ApprovalRequired {
 				if e.cfg.WaitApproval == nil {
-					if fErr := finalize(domain.OutcomeNotStarted, false); fErr != nil {
+					if fErr := finalize(domain.OutcomeNotStarted, false, textInterruptNote); fErr != nil {
 						res.Status = RunPausedUnknown
 						res.Detail = fmt.Sprintf("finalize approval pause failed: %v", fErr)
 						res.Checkpoint = buildCheckpoint(true, false)
@@ -935,7 +1086,7 @@ func (e *Engine) runInternal(
 				waited, wErr := e.cfg.WaitApproval(ctx, prop.ActionID, startEpoch)
 				latencyMS = float64(time.Since(t0).Microseconds()) / 1000.0
 				if wErr != nil {
-					_ = finalize(domain.OutcomeUnknown, false)
+					_ = finalize(domain.OutcomeUnknown, false, textInterruptNote)
 					res.Status = RunPausedUnknown
 					res.ChallengeID = propRes.ChallengeID
 					res.Detail = wErr.Error()
@@ -943,7 +1094,7 @@ func (e *Engine) runInternal(
 					return res, wErr
 				}
 				if waited.ActionID != "" && waited.ActionID != prop.ActionID {
-					_ = finalize(domain.OutcomeUnknown, false)
+					_ = finalize(domain.OutcomeUnknown, false, textInterruptNote)
 					res.Status = RunPausedUnknown
 					res.ChallengeID = propRes.ChallengeID
 					res.Detail = "approval wait returned mismatched action ID"
@@ -951,7 +1102,7 @@ func (e *Engine) runInternal(
 					return res, nil
 				}
 				if waited.Epoch != 0 && waited.Epoch != startEpoch {
-					_ = finalize(domain.OutcomeUnknown, false)
+					_ = finalize(domain.OutcomeUnknown, false, textInterruptNote)
 					res.Status = RunPausedUnknown
 					res.ChallengeID = propRes.ChallengeID
 					res.Detail = fmt.Sprintf("execution epoch changed during approval wait (%d -> %d)", startEpoch, waited.Epoch)
@@ -959,7 +1110,7 @@ func (e *Engine) runInternal(
 					return res, nil
 				}
 				if waited.Outcome == domain.OutcomeNotStarted {
-					_ = finalize(domain.OutcomeUnknown, false)
+					_ = finalize(domain.OutcomeUnknown, false, textInterruptNote)
 					res.Status = RunPausedUnknown
 					res.ChallengeID = propRes.ChallengeID
 					res.Detail = "approval wait ended without a terminal broker outcome"
@@ -969,11 +1120,17 @@ func (e *Engine) runInternal(
 				propRes.Outcome = waited.Outcome
 				propRes.Reason = waited.Reason
 				propRes.ApprovalRequired = false
+				propRes.DispatchedRunes = waited.DispatchedRunes
+				propRes.ProgressUnconfirmed = waited.ProgressUnconfirmed
+				if note := interruptedTextNote(act, propRes, nil); note != "" {
+					textInterruptNote = note
+					advisoryHint = note
+				}
 			}
 
 			switch propRes.Outcome {
 			case domain.OutcomeVerified:
-				if fErr := finalize(domain.OutcomeVerified, true); fErr != nil {
+				if fErr := finalize(domain.OutcomeVerified, true, textInterruptNote); fErr != nil {
 					res.Status = RunPausedUnknown
 					res.Detail = fmt.Sprintf("finalize verified step failed: %v", fErr)
 					res.Checkpoint = buildCheckpoint(true, false)
@@ -983,6 +1140,9 @@ func (e *Engine) runInternal(
 				nextSeq = seq
 				prevSubActionKind = act.Kind
 				lastBatchActionKey = actionBucketKey(act)
+				if act.Kind == domain.ActionScroll {
+					lastScrollOrHighMotionAt = time.Now()
+				}
 				if !e.epochValid(startEpoch) {
 					res.Status = RunStoppedEpoch
 					res.Detail = "execution epoch revoked after verified step"
@@ -1018,22 +1178,26 @@ func (e *Engine) runInternal(
 				// Codex P0-2 & ZCode P2-7: Verify epoch BEFORE post-action capture, then require substantive
 				// PostVerifier confirmation before advancing; otherwise PAUSE cleanly.
 				if !e.epochValid(startEpoch) {
-					_ = finalize(domain.OutcomeSubmitted, false)
+					_ = finalize(domain.OutcomeSubmitted, false, textInterruptNote)
 					res.Status = RunStoppedEpoch
 					res.Detail = "execution epoch revoked before post-action verification"
 					res.Checkpoint = buildCheckpoint(true, false)
 					return res, nil
 				}
 				if e.cfg.PostVerifier == nil {
-					_ = finalize(domain.OutcomeSubmitted, false)
+					_ = finalize(domain.OutcomeSubmitted, false, textInterruptNote)
 					res.Status = RunPausedUnverified
 					res.Detail = "action submitted to OS without PostVerifier; paused to prevent duplicate execution"
+					if textInterruptNote != "" {
+						res.Detail = res.Detail + "; " + textInterruptNote
+					}
 					res.Checkpoint = buildCheckpoint(true, false)
 					return res, nil
 				}
 				if act.Kind == domain.ActionScroll {
+					lastScrollOrHighMotionAt = time.Now()
 					if err := sleepCtx(ctx, e.cfg.PostScrollSettleDelay); err != nil {
-						_ = finalize(domain.OutcomeSubmitted, false)
+						_ = finalize(domain.OutcomeSubmitted, false, textInterruptNote)
 						res.Status = RunStoppedEpoch
 						res.Detail = err.Error()
 						res.Checkpoint = buildCheckpoint(true, false)
@@ -1048,14 +1212,17 @@ func (e *Engine) runInternal(
 					after, capErr = e.captureSafeObservation(ctx, startEpoch)
 				}
 				if capErr != nil {
-					_ = finalize(domain.OutcomeSubmitted, false)
+					_ = finalize(domain.OutcomeSubmitted, false, textInterruptNote)
 					res.Status = RunPausedUnverified
 					res.Detail = fmt.Sprintf("post-action observation failed: %v", capErr)
+					if textInterruptNote != "" {
+						res.Detail = res.Detail + "; " + textInterruptNote
+					}
 					res.Checkpoint = buildCheckpoint(true, false)
 					return res, nil
 				}
 				ok, detail := e.cfg.PostVerifier(ctx, stepBefore, after, act)
-				if fErr := finalize(domain.OutcomeSubmitted, ok); fErr != nil {
+				if fErr := finalize(domain.OutcomeSubmitted, ok, textInterruptNote); fErr != nil {
 					res.Status = RunPausedUnknown
 					res.Detail = fmt.Sprintf("finalize submitted step failed: %v", fErr)
 					res.Checkpoint = buildCheckpoint(true, false)
@@ -1066,6 +1233,9 @@ func (e *Engine) runInternal(
 					res.Detail = detail
 					if res.Detail == "" {
 						res.Detail = "postcondition verification did not confirm submitted action; paused"
+					}
+					if textInterruptNote != "" {
+						res.Detail = res.Detail + "; " + textInterruptNote
 					}
 					res.Checkpoint = buildCheckpoint(true, false)
 					return res, nil
@@ -1102,19 +1272,28 @@ func (e *Engine) runInternal(
 						consecutiveUnchanged = 0
 						sameActionUnchanged = 0
 						lastUnchangedActionKey = ""
-						advisoryHint = ""
+						if textInterruptNote == "" {
+							advisoryHint = ""
+						}
 					}
 				}
 
 			case domain.OutcomeUnknown:
-				_ = finalize(domain.OutcomeUnknown, false)
+				_ = finalize(domain.OutcomeUnknown, false, textInterruptNote)
 				res.Status = RunPausedUnknown
 				res.Detail = propRes.Reason
+				if textInterruptNote != "" {
+					if res.Detail == "" {
+						res.Detail = textInterruptNote
+					} else {
+						res.Detail = res.Detail + "; " + textInterruptNote
+					}
+				}
 				res.Checkpoint = buildCheckpoint(true, false)
 				return res, nil
 
 			default:
-				if fErr := finalize(propRes.Outcome, false); fErr != nil {
+				if fErr := finalize(propRes.Outcome, false, textInterruptNote); fErr != nil {
 					res.Status = RunPausedUnknown
 					res.Detail = fmt.Sprintf("finalize rejected/failed step failed: %v", fErr)
 					res.Checkpoint = buildCheckpoint(true, false)
@@ -1122,6 +1301,13 @@ func (e *Engine) runInternal(
 				}
 				res.Status = RunPausedRejected
 				res.Detail = propRes.Reason
+				if textInterruptNote != "" {
+					if res.Detail == "" {
+						res.Detail = textInterruptNote
+					} else {
+						res.Detail = res.Detail + "; " + textInterruptNote
+					}
+				}
 				res.Checkpoint = buildCheckpoint(false, false)
 				return res, nil
 			}
@@ -1760,4 +1946,135 @@ func (e *Engine) waitForNavigationSettle(ctx context.Context, startEpoch uint64,
 		return last, nil
 	}
 	return e.captureSafeObservation(ctx, startEpoch)
+}
+
+func interruptedTextNote(act domain.Action, propRes domain.ActionResult, propErr error) string {
+	if act.Kind != domain.ActionText {
+		return ""
+	}
+	interrupted := propRes.ProgressUnconfirmed || (propRes.DispatchedRunes > 0 && propRes.Outcome != domain.OutcomeVerified && (propErr != nil || propRes.Outcome != domain.OutcomeSubmitted))
+	if !interrupted {
+		return ""
+	}
+	return fmt.Sprintf("text input interrupted after ~%d runes (unconfirmed); inspect target field on screen before typing remaining characters", propRes.DispatchedRunes)
+}
+
+func isHighMotionFrameDelta(prev, cur screenPerceptualDigest) bool {
+	if !prev.isGrid || !cur.isGrid {
+		return prev.rawHash != "" && cur.rawHash != "" && prev.rawHash != cur.rawHash
+	}
+	total := 0
+	maxDiff := 0
+	for i := range prev.buckets {
+		d := int(prev.buckets[i]) - int(cur.buckets[i])
+		if d < 0 {
+			d = -d
+		}
+		total += d
+		if d > maxDiff {
+			maxDiff = d
+		}
+	}
+	meanDiff := total / len(prev.buckets)
+	return meanDiff >= highMotionMeanBucketDelta || maxDiff >= highMotionMaxBucketDelta
+}
+
+type frameSignature struct {
+	hash       [32]byte
+	capturedAt time.Time
+	hasImage   bool
+}
+
+func computeFrameSignature(snap domain.ObservationSnapshot) frameSignature {
+	if len(snap.EncodedJPEG) == 0 {
+		return frameSignature{capturedAt: snap.CapturedAt}
+	}
+	return frameSignature{
+		hash:       sha256.Sum256(snap.EncodedJPEG),
+		capturedAt: snap.CapturedAt,
+		hasImage:   true,
+	}
+}
+
+func (s frameSignature) isFreshRelativeTo(prev frameSignature) bool {
+	if !s.hasImage || !prev.hasImage {
+		return true
+	}
+	if s.hash != prev.hash {
+		return true
+	}
+	if !s.capturedAt.IsZero() && !prev.capturedAt.IsZero() && s.capturedAt.After(prev.capturedAt) {
+		return true
+	}
+	return false
+}
+
+// capturePlannerObservation applies a bounded <=120ms anti-stale settle check when within 1.5s
+// of an ActionScroll or high-motion frame delta, ensuring we only stop early once two genuinely
+// fresh captures (advancing bytes hash or CapturedAt timestamp) stabilize.
+func (e *Engine) capturePlannerObservation(ctx context.Context, startEpoch uint64, lastScrollOrHighMotionAt time.Time) (domain.ObservationSnapshot, error) {
+	first, err := e.captureSafeObservation(ctx, startEpoch)
+	if err != nil {
+		return domain.ObservationSnapshot{}, err
+	}
+	if e.cfg.PostScrollSettleDelay < 20*time.Millisecond {
+		return first, nil
+	}
+	if lastScrollOrHighMotionAt.IsZero() || time.Since(lastScrollOrHighMotionAt) > postScrollMotionGuardWindow {
+		return first, nil
+	}
+	if len(first.EncodedJPEG) == 0 {
+		return first, nil
+	}
+
+	deadline := time.Now().Add(postScrollMotionGuardTimeout)
+	latest := first
+	prevSig := computeFrameSignature(first)
+	prevFreshDigest := computeInteriorPerceptualDigest(first.EncodedJPEG)
+	stableFreshPairs := 0
+
+	for time.Now().Before(deadline) {
+		if !e.epochValid(startEpoch) {
+			return domain.ObservationSnapshot{}, errEpochRevokedDuringCapture
+		}
+		wait := time.Until(deadline)
+		if wait <= 0 {
+			break
+		}
+		if wait > postScrollMotionGuardInterval {
+			wait = postScrollMotionGuardInterval
+		}
+		if err := sleepCtx(ctx, wait); err != nil {
+			return domain.ObservationSnapshot{}, err
+		}
+		if !e.epochValid(startEpoch) {
+			return domain.ObservationSnapshot{}, errEpochRevokedDuringCapture
+		}
+		cand, cErr := e.captureSafeObservation(ctx, startEpoch)
+		if cErr != nil {
+			return domain.ObservationSnapshot{}, cErr
+		}
+		if len(cand.EncodedJPEG) == 0 {
+			continue
+		}
+		sig := computeFrameSignature(cand)
+		if !sig.isFreshRelativeTo(prevSig) {
+			// Same cached snapshot bytes & timestamp — never count as a second stable fresh frame.
+			continue
+		}
+		curDigest := computeInteriorPerceptualDigest(cand.EncodedJPEG)
+		latest = cand
+		prevSig = sig
+		if curDigest.unchangedFrom(prevFreshDigest) {
+			stableFreshPairs++
+			if stableFreshPairs >= 1 {
+				// prevFreshDigest (fresh capture #N-1) and curDigest (fresh capture #N) stabilized.
+				return latest, nil
+			}
+		} else {
+			stableFreshPairs = 0
+		}
+		prevFreshDigest = curDigest
+	}
+	return latest, nil
 }

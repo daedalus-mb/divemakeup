@@ -212,6 +212,7 @@ type x11Atoms struct {
 	netWMName          uintptr
 	wmName             uintptr
 	wmClass            uintptr
+	wmClientLeader     uintptr
 	utf8String         uintptr
 	netWMWindowType    uintptr
 	netWMWindowTypeDlg uintptr
@@ -276,6 +277,7 @@ func (b *linuxX11Backend) ensureDisplayLocked() error {
 		netWMName:          b.internAtomLocked("_NET_WM_NAME"),
 		wmName:             b.internAtomLocked("WM_NAME"),
 		wmClass:            b.internAtomLocked("WM_CLASS"),
+		wmClientLeader:     b.internAtomLocked("WM_CLIENT_LEADER"),
 		utf8String:         b.internAtomLocked("UTF8_STRING"),
 		netWMWindowType:    b.internAtomLocked("_NET_WM_WINDOW_TYPE"),
 		netWMWindowTypeDlg: b.internAtomLocked("_NET_WM_WINDOW_TYPE_DIALOG"),
@@ -304,6 +306,7 @@ func (b *linuxX11Backend) refreshMissingAtomsLocked() {
 	check(&b.atoms.netWMName, "_NET_WM_NAME")
 	check(&b.atoms.wmName, "WM_NAME")
 	check(&b.atoms.wmClass, "WM_CLASS")
+	check(&b.atoms.wmClientLeader, "WM_CLIENT_LEADER")
 	check(&b.atoms.utf8String, "UTF8_STRING")
 	check(&b.atoms.netWMWindowType, "_NET_WM_WINDOW_TYPE")
 	check(&b.atoms.netWMWindowTypeDlg, "_NET_WM_WINDOW_TYPE_DIALOG")
@@ -393,6 +396,7 @@ func (b *linuxX11Backend) ActiveWindow(ctx context.Context, excludePIDs []int) (
 			WindowID:      "desktop",
 			AppID:         "x11-desktop",
 			Bounds:        primaryBounds,
+			Integrity:     domain.IntegritySystem,
 			IsSecureInput: true,
 			SensitiveApp:  true,
 		}, nil, nil
@@ -421,9 +425,10 @@ func (b *linuxX11Backend) ActiveWindow(ctx context.Context, excludePIDs []int) (
 
 	// 3. Bare desktop / empty Xvfb root: return safe synthetic identity so capture still proceeds.
 	return domain.WindowIdentity{
-		WindowID: "desktop",
-		AppID:    "x11-desktop",
-		Bounds:   primaryBounds,
+		WindowID:  "desktop",
+		AppID:     "x11-desktop",
+		Bounds:    primaryBounds,
+		Integrity: domain.IntegrityMedium,
 	}, nil, nil
 }
 
@@ -667,6 +672,23 @@ func (b *linuxX11Backend) queryRootChildrenLocked() ([]uintptr, bool) {
 	return out, true
 }
 
+func (b *linuxX11Backend) queryParentWindowLocked(w uintptr) uintptr {
+	if b.syms.xQueryTree == nil || b.dpy == 0 || w == 0 || w == b.root {
+		return 0
+	}
+	var rootRet, parentRet uintptr
+	var childrenPtr unsafe.Pointer
+	var nChildren uint32
+	status := b.syms.xQueryTree(b.dpy, w, &rootRet, &parentRet, &childrenPtr, &nChildren)
+	if childrenPtr != nil {
+		b.syms.xFree(childrenPtr)
+	}
+	if status == 0 || parentRet == 0 || parentRet == w {
+		return 0
+	}
+	return parentRet
+}
+
 func (b *linuxX11Backend) clientListLocked() []uintptr {
 	if list := b.readWindowListPropLocked(b.root, b.atoms.netClientListStack); len(list) > 0 {
 		return list
@@ -693,6 +715,42 @@ func (b *linuxX11Backend) inspectWindowLocked(xid uintptr) (domain.WindowIdentit
 	if title == "" {
 		title = b.readStringPropLocked(xid, b.atoms.wmName, x11AnyPropertyTy)
 	}
+	if pid <= 0 || appID == "" || title == "" {
+		fillFrom := func(cand uintptr) {
+			if cand == 0 || cand == b.root {
+				return
+			}
+			if pid <= 0 {
+				pid = int(b.readCardinalPropLocked(cand, b.atoms.netWMPID))
+			}
+			if appID == "" {
+				appID = b.readWMClassLocked(cand)
+			}
+			if title == "" {
+				title = b.readStringPropLocked(cand, b.atoms.netWMName, b.atoms.utf8String)
+				if title == "" {
+					title = b.readStringPropLocked(cand, b.atoms.wmName, x11AnyPropertyTy)
+				}
+			}
+		}
+		if leader := b.readSingleWindowPropLocked(xid, b.atoms.wmClientLeader); leader != 0 && leader != b.root && leader != xid {
+			fillFrom(leader)
+		}
+		cur := xid
+		for hops := 0; hops < 8 && (pid <= 0 || appID == "" || title == ""); hops++ {
+			parent := b.queryParentWindowLocked(cur)
+			if parent == 0 || parent == b.root || parent == cur {
+				break
+			}
+			fillFrom(parent)
+			if pid <= 0 || appID == "" || title == "" {
+				if leader := b.readSingleWindowPropLocked(parent, b.atoms.wmClientLeader); leader != 0 && leader != b.root && leader != parent && leader != xid {
+					fillFrom(leader)
+				}
+			}
+			cur = parent
+		}
+	}
 	isModal := false
 	if b.atoms.netWMWindowType != 0 && b.atoms.netWMWindowTypeDlg != 0 {
 		for _, a := range b.readWindowListPropLocked(xid, b.atoms.netWMWindowType) {
@@ -714,7 +772,8 @@ func (b *linuxX11Backend) inspectWindowLocked(xid uintptr) (domain.WindowIdentit
 			Width:  float64(attr.Width),
 			Height: float64(attr.Height),
 		},
-		IsModal: isModal,
+		Integrity: readLinuxWindowIntegrity(pid),
+		IsModal:   isModal,
 	}, true
 }
 

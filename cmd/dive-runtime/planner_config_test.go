@@ -735,7 +735,7 @@ func TestV075StdinBootstrapExcludePIDsProgressAndWaitApproval(t *testing.T) {
 		t.Fatal("expected non-integer exclude PID rejected")
 	}
 
-	// 3. emitProgressLine writes bounded sanitized JSON prefixed with DIVE_PROGRESS:
+	// 3. emitProgressLine writes bounded sanitized JSON prefixed with DIVE_PROGRESS: including cost snapshot fields.
 	var buf bytes.Buffer
 	var mu sync.Mutex
 	emitProgressLine(&buf, &mu, "awaiting_approval", 2, "Bearer sk-secret1234567890\nline2")
@@ -743,6 +743,15 @@ func TestV075StdinBootstrapExcludePIDsProgressAndWaitApproval(t *testing.T) {
 	out := buf.String()
 	if !strings.HasPrefix(out, progressLinePrefix) || strings.Contains(out, "sk-secret1234567890") || strings.Contains(out, "unknown_stage") {
 		t.Fatalf("unexpected progress output: %q", out)
+	}
+	var progJSON map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(strings.TrimSpace(out), progressLinePrefix)), &progJSON); err != nil {
+		t.Fatalf("decode progress JSON: %v", err)
+	}
+	for _, k := range []string{"cost_nano_usd", "cost_tokens", "cost_priced_reqs", "cost_unpriced_reqs"} {
+		if _, ok := progJSON[k]; !ok {
+			t.Fatalf("progress JSON missing %q: %v", k, progJSON)
+		}
 	}
 
 	// 4. waitApprovalActionResult: pending -> dispatching -> finished, plus epoch bump & unknown aborts.

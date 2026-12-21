@@ -144,9 +144,10 @@ const AXGroundingSupported = true
 type SpeechSTTProvider string
 
 const (
-	SpeechSTTNone         SpeechSTTProvider = "none"
-	SpeechSTTOpenAICompat SpeechSTTProvider = "openai_compat"
-	SpeechSTTLocalWhisper SpeechSTTProvider = "local_whisper"
+	SpeechSTTNone            SpeechSTTProvider = "none"
+	SpeechSTTOpenAICompat    SpeechSTTProvider = "openai_compat"
+	SpeechSTTLocalWhisper    SpeechSTTProvider = "local_whisper"
+	SpeechSTTLocalSenseVoice SpeechSTTProvider = "local_sensevoice"
 )
 
 // SpeechTTSProvider identifies the standalone text-to-speech backend for non-Realtime providers.
@@ -616,6 +617,7 @@ type ProviderConfig struct {
 	WorkspaceID        string         `json:"workspace_id,omitempty"`
 	GeminiModel        string         `json:"gemini_model"`
 	OpenAIModel        string         `json:"openai_model,omitempty"`
+	OpenAIServiceTier  string         `yaml:"openai_service_tier,omitempty" json:"openai_service_tier,omitempty"`
 	DoubaoModel        string         `json:"doubao_model,omitempty"`
 	DoubaoVoice        string         `json:"doubao_voice,omitempty"`
 	OpenRouterRealtime bool           `json:"openrouter_realtime,omitempty"`
@@ -626,6 +628,12 @@ type ProviderConfig struct {
 	DisableThinking    bool           `json:"disable_thinking,omitempty"`
 	ReasoningEffort    string         `json:"reasoning_effort,omitempty"` // "", "none", "low", "medium", "high"
 	AllowOllamaRemote  bool           `json:"allow_ollama_remote,omitempty"`
+}
+
+// EffectiveOpenAIServiceTier returns the normalized trimmed-lowercase OpenAI service tier
+// ("", "auto", "priority", or "flex").
+func (p ProviderConfig) EffectiveOpenAIServiceTier() string {
+	return strings.ToLower(strings.TrimSpace(p.OpenAIServiceTier))
 }
 
 // DecisionConfig configures the optional L1 fast decision model layer (Gemini Decision 2,
@@ -680,7 +688,9 @@ type SpeechConfig struct {
 type FallbackConfig struct {
 	Enabled          bool       `json:"enabled,omitempty"`
 	FallbackProvider ProviderID `json:"fallback_provider,omitempty"`
+	FallbackModel    string     `yaml:"fallback_model,omitempty" json:"fallback_model,omitempty"`
 	MaxRetries       int        `json:"max_retries,omitempty"`
+	CooldownSeconds  int        `yaml:"cooldown_seconds,omitempty" json:"cooldown_seconds,omitempty"`
 }
 
 // PlannerConfig configures an independent general-purpose reasoning/planning LLM (L3 Planner,
@@ -985,6 +995,11 @@ func (c Config) Validate() error {
 	}
 	if err := validateShortIdentifier("openai_model", c.Provider.OpenAIModel, maxModelNameLen, c.Provider.Active == ProviderOpenAI); err != nil {
 		return err
+	}
+	switch c.Provider.EffectiveOpenAIServiceTier() {
+	case "", "auto", "priority", "flex":
+	default:
+		return fmt.Errorf("%w: unsupported provider.openai_service_tier %q", ErrInvalidConfig, c.Provider.OpenAIServiceTier)
 	}
 	if err := validateShortIdentifier("doubao_model", c.Provider.DoubaoModel, maxModelNameLen, false); err != nil {
 		return err

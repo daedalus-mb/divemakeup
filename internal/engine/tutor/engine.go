@@ -22,6 +22,7 @@ import (
 	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/dsl"
 	"github.com/web-casa/divemakeup/internal/engine/realtime"
+	"github.com/web-casa/divemakeup/internal/media/speech"
 )
 
 const (
@@ -172,16 +173,21 @@ type DegradedNotice struct {
 // callback dispatcher goroutine so invoking Close() inside any callback NEVER self-deadlocks.
 // Callers bridging to MyGo UI MUST marshal any ui.Signal writes onto the UI thread via ui.Context.Post.
 type Callbacks struct {
-	OnTranscriptDelta func(epoch uint64, turnID, delta string)
-	OnTranscriptDone  func(epoch uint64, turnID, fullText string)
-	OnUserTranscript  func(epoch uint64, turnID, text string)
-	OnTurnComplete    func(epoch uint64, turnID string)
-	OnDegradedNotice  func(notice DegradedNotice)
-	OnWarning         func(reasonCode, detail string)
-	OnError           func(err error)
-	OnStopReport      func(rep control.StopReport)
-	OnCutInputs       func(mode control.StopMode, newPhase control.SessionPhase)
+	OnTranscriptDelta    func(epoch uint64, turnID, delta string)
+	OnTranscriptDone     func(epoch uint64, turnID, fullText string)
+	OnUserTranscript     func(epoch uint64, turnID, text string)
+	OnTurnComplete       func(epoch uint64, turnID string)
+	OnDegradedNotice     func(notice DegradedNotice)
+	OnWarning            func(reasonCode, detail string)
+	OnError              func(err error)
+	OnStopReport         func(rep control.StopReport)
+	OnCutInputs          func(mode control.StopMode, newPhase control.SessionPhase)
+	OnAudioDuck          func(ducked bool, gain float32)
+	OnHonestActionNotice func(text string)
 }
+
+// EngineCallbacks aliases Callbacks for compatibility with callers referencing tutor.EngineCallbacks.
+type EngineCallbacks = Callbacks
 
 // Options configures a TutorEngine instance.
 type Options struct {
@@ -299,6 +305,17 @@ type TutorEngine struct {
 	unsubEpochs            func()
 	steering               *LiveSteeringQueue
 	whiteboard             *dsl.WhiteboardCanvas
+	specGate               speculativeGate
+	onsetGuard             *speech.OnsetGuard
+	onsetDuckMu            sync.Mutex
+	onsetDuckTimer         *time.Timer
+	activeOnsetToken       atomic.Uint64
+	audioDucked            atomic.Bool
+	awaitingFreshUserInput atomic.Bool
+	fastMuted              atomic.Bool
+	fastStopEpoch          atomic.Uint64
+	fastMutedNextEpoch     atomic.Uint64
+	fastCancel             atomic.Pointer[context.CancelFunc]
 
 	closing     atomic.Bool
 	stopCh      chan struct{}
@@ -392,6 +409,7 @@ func NewTutorEngine(opts Options) (*TutorEngine, error) {
 		appliedToolOverlays:   make(map[string]appliedToolOverlay),
 		steering:              NewLiveSteeringQueue(16),
 		whiteboard:            dsl.NewWhiteboardCanvas(),
+		onsetGuard:            speech.NewOnsetGuard(speech.DefaultOnsetWatchdog),
 		stopCh:                make(chan struct{}),
 		pumpDone:              make(chan struct{}),
 		cbCh:                  make(chan func(), callbackQueueSize),
@@ -421,7 +439,7 @@ func NewTutorEngine(opts Options) (*TutorEngine, error) {
 			if revoker, ok := eng.provider.(syncEpochRevoker); ok && newEpoch > 0 {
 				revoker.RevokeEpochSync(newEpoch-1, newEpoch)
 			}
-			if eng.audio != nil {
+			if eng.audio != nil && !eng.fastMutedNextEpoch.CompareAndSwap(newEpoch, 0) {
 				_ = eng.audio.Interrupt(newEpoch)
 			}
 		},
@@ -798,10 +816,22 @@ func (e *TutorEngine) SubmitTurn(ctx context.Context, req TurnRequest) (string, 
 	}
 
 	turnCtx, turnCancel := context.WithCancel(context.Background())
+	turnCancelCopy := turnCancel
 	e.activeTurnID = turnID
 	e.activeTurnEpoch = curEpoch
 	e.activeTurnAudioStarted = false
 	e.activeTurnCancel = turnCancel
+	e.fastCancel.Store(&turnCancelCopy)
+	e.fastMuted.Store(false)
+	e.fastStopEpoch.Store(0)
+	e.fastMutedNextEpoch.Store(0)
+	e.awaitingFreshUserInput.Store(false)
+	// Preserve pre-turn pending actions explicitly registered for this exact epoch with no turnID yet.
+	if e.specGate.epoch == curEpoch && e.specGate.turnID == "" && !e.specGate.failed && e.specGate.hasPendingLocked() {
+		e.specGate.bindTurnLocked(e.policy.SessionID(), curEpoch, turnID)
+	} else {
+		e.specGate.resetLocked()
+	}
 	e.trackPendingReservationLocked(turnID, res)
 	e.mu.Unlock()
 
@@ -944,18 +974,36 @@ func (e *TutorEngine) SafetyStop(source control.StopSource, detail string) contr
 
 func (e *TutorEngine) closeAdmissionGate() {
 	e.mu.Lock()
+	cancel, wasDucked := e.closeAdmissionGateLocked()
+	e.mu.Unlock()
+	if wasDucked && e.callbacks.OnAudioDuck != nil {
+		cb := e.callbacks.OnAudioDuck
+		e.enqueueCallback(func() { cb(false, AudioFullGain) })
+	}
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (e *TutorEngine) closeAdmissionGateLocked() (context.CancelFunc, bool) {
 	e.stopGen++
 	cancel := e.activeTurnCancel
 	e.activeTurnCancel = nil
 	e.activeTurnID = ""
 	e.activeTurnEpoch = 0
 	e.activeTurnAudioStarted = false
+	e.fastCancel.Store(nil)
+	if e.onsetGuard != nil {
+		e.onsetGuard.ClearAll()
+	}
+	e.activeOnsetToken.Store(0)
+	e.stopOnsetDuckTimer()
+	wasDucked := e.audioDucked.CompareAndSwap(true, false)
+	e.awaitingFreshUserInput.Store(false)
+	e.specGate.resetLocked()
 	clear(e.cancelledToolCalls)
 	clear(e.appliedToolOverlays)
-	e.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	return cancel, wasDucked
 }
 
 func (e *TutorEngine) dispatchStop(req control.StopRequest) control.StopReport {
@@ -1241,18 +1289,10 @@ func (e *TutorEngine) handleEvent(ev realtime.Event) {
 
 	switch ev.Kind {
 	case realtime.EventTranscriptDelta:
-		if e.callbacks.OnTranscriptDelta != nil {
-			cb := e.callbacks.OnTranscriptDelta
-			ep, tid, txt := ev.Epoch, ev.TurnID, ev.Text
-			e.enqueueCallback(func() { cb(ep, tid, txt) })
-		}
+		e.handleGatedTranscriptDelta(ev)
 
 	case realtime.EventTranscriptDone:
-		if e.callbacks.OnTranscriptDone != nil {
-			cb := e.callbacks.OnTranscriptDone
-			ep, tid, txt := ev.Epoch, ev.TurnID, ev.Text
-			e.enqueueCallback(func() { cb(ep, tid, txt) })
-		}
+		e.handleGatedTranscriptDone(ev)
 
 	case realtime.EventUserTranscript:
 		// Strictly read-only user speech subtitle: never routed to TTS, logs, diagnostics, or approval.
@@ -1263,41 +1303,16 @@ func (e *TutorEngine) handleEvent(ev realtime.Event) {
 		}
 
 	case realtime.EventAudioDelta:
-		if e.audio != nil && len(ev.AudioPCM16) > 0 {
-			if err := e.ensureTurnAudioBegun(ev.Epoch, ev.TurnID); err != nil {
-				e.emitWarning("audio_begin_failed", err.Error())
-				return
-			}
-			if err := e.audio.PushPCM16(ev.Epoch, ev.AudioPCM16); err != nil {
-				if e.isTurnEventFresh(ev.Epoch, ev.TurnID) {
-					e.emitWarning("audio_push_failed", err.Error())
-				}
-				return
-			}
-			e.audioChunksPushed.Add(1)
-			e.state.SetMediaForEpoch(ev.Epoch, control.MediaSpeaking)
-		}
+		e.handleGatedAudioDelta(ev)
 
 	case realtime.EventAudioDone:
-		if e.finishAudioIfStarted(ev.Epoch, ev.TurnID) && e.audio != nil {
-			e.audio.FinishTurn(ev.Epoch)
-		}
-		e.state.SetMediaForEpoch(ev.Epoch, control.MediaMuted)
+		e.handleGatedAudioDone(ev)
 
 	case realtime.EventAnnotationBatch:
 		e.handleAnnotationBatch(ev)
 
 	case realtime.EventTurnComplete:
-		if e.finishAudioIfStarted(ev.Epoch, ev.TurnID) && e.audio != nil {
-			e.audio.FinishTurn(ev.Epoch)
-		}
-		e.completeActiveTurn(ev.TurnID)
-		e.state.SetMediaForEpoch(ev.Epoch, control.MediaMuted)
-		if e.callbacks.OnTurnComplete != nil {
-			cb := e.callbacks.OnTurnComplete
-			ep, tid := ev.Epoch, ev.TurnID
-			e.enqueueCallback(func() { cb(ep, tid) })
-		}
+		e.handleGatedTurnComplete(ev)
 	}
 }
 
@@ -1427,6 +1442,7 @@ func (e *TutorEngine) completeActiveTurn(turnID string) {
 		e.activeTurnID = ""
 		e.activeTurnEpoch = 0
 		e.activeTurnAudioStarted = false
+		e.fastCancel.Store(nil)
 	}
 	if res, ok := e.popPendingReservationLocked(turnID); ok {
 		leftover = &res
@@ -1519,6 +1535,11 @@ func (e *TutorEngine) handleToolCallCancelled(ev realtime.Event) {
 	}
 	curEp := e.epochs.Current()
 	var toRevoke []appliedToolOverlay
+	var cancelledPending bool
+	var failNotice string
+	var hadTurnComplete bool
+	var failTurnID string
+	var failEpoch uint64
 
 	e.mu.Lock()
 	for _, id := range ids {
@@ -1528,6 +1549,16 @@ func (e *TutorEngine) handleToolCallCancelled(ev realtime.Event) {
 		if len(e.cancelledToolCalls) < 256 {
 			e.cancelledToolCalls[id] = curEp
 		}
+		if e.specGate.epoch == curEp {
+			if _, ok := e.specGate.pendingActions[id]; ok {
+				delete(e.specGate.pendingActions, id)
+				cancelledPending = true
+			}
+			if _, ok := e.specGate.pendingAnnotations[id]; ok {
+				delete(e.specGate.pendingAnnotations, id)
+				cancelledPending = true
+			}
+		}
 		if applied, ok := e.appliedToolOverlays[id]; ok {
 			delete(e.appliedToolOverlays, id)
 			if applied.epoch == curEp {
@@ -1535,7 +1566,16 @@ func (e *TutorEngine) handleToolCallCancelled(ev realtime.Event) {
 			}
 		}
 	}
+	if cancelledPending {
+		failNotice, hadTurnComplete, failTurnID, failEpoch = e.failSpeculativeGateLocked(
+			"Action was cancelled; waiting for your next instruction.",
+		)
+	}
 	e.mu.Unlock()
+
+	if cancelledPending {
+		e.finishFailedSpeculativeGate(failNotice, hadTurnComplete, failTurnID, failEpoch)
+	}
 
 	if e.overlay == nil || len(toRevoke) == 0 {
 		return
@@ -1591,16 +1631,19 @@ func (e *TutorEngine) handleAnnotationBatch(ev realtime.Event) {
 		ev.AnnotationEnv.TurnID != ev.TurnID {
 		e.emitDegraded(ev, "envelope_mismatch", "annotation envelope metadata disagrees with event")
 		sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: "envelope_mismatch"})
+		e.onAnnotationBatchOutcome(ev, false, "envelope_mismatch")
 		return
 	}
 	if e.isToolCallCancelled(ev.Epoch, ev.ToolCallID) {
 		e.staleEventsDropped.Add(1)
 		sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: "tool_call_cancelled"})
+		e.onAnnotationBatchOutcome(ev, false, "tool_call_cancelled")
 		return
 	}
 	if e.overlay == nil {
 		e.emitDegraded(ev, "overlay_unavailable", "no overlay sink registered")
 		sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: "overlay_unavailable"})
+		e.onAnnotationBatchOutcome(ev, false, "overlay_unavailable")
 		return
 	}
 
@@ -1608,12 +1651,14 @@ func (e *TutorEngine) handleAnnotationBatch(ev realtime.Event) {
 	if err != nil {
 		e.emitDegraded(ev, "annotation_invalid", err.Error())
 		sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: "annotation_invalid"})
+		e.onAnnotationBatchOutcome(ev, false, "annotation_invalid")
 		return
 	}
 
 	if e.revisions == nil {
 		e.emitDegraded(ev, "stale_geometry", "live revision source unavailable")
 		sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: "stale_geometry"})
+		e.onAnnotationBatchOutcome(ev, false, "stale_geometry")
 		return
 	}
 	curDispRev, curTargetRev := e.revisions.CurrentRevisions()
@@ -1623,6 +1668,7 @@ func (e *TutorEngine) handleAnnotationBatch(ev realtime.Event) {
 		code := classifyResolveError(err)
 		e.emitDegraded(ev, code, err.Error())
 		sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: code})
+		e.onAnnotationBatchOutcome(ev, false, code)
 		return
 	}
 
@@ -1633,6 +1679,7 @@ func (e *TutorEngine) handleAnnotationBatch(ev realtime.Event) {
 		if pErr != nil {
 			e.emitDegraded(ev, code, pErr.Error())
 			sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: code})
+			e.onAnnotationBatchOutcome(ev, false, code)
 			return
 		}
 		projected = append(projected, items...)
@@ -1645,6 +1692,7 @@ func (e *TutorEngine) handleAnnotationBatch(ev realtime.Event) {
 		}
 		e.staleEventsDropped.Add(1)
 		sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: reason})
+		e.onAnnotationBatchOutcome(ev, false, reason)
 		return
 	}
 
@@ -1653,10 +1701,12 @@ func (e *TutorEngine) handleAnnotationBatch(ev realtime.Event) {
 		if !e.isTurnEventFresh(ev.Epoch, ev.TurnID) {
 			e.staleEventsDropped.Add(1)
 			sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: "stale_turn"})
+			e.onAnnotationBatchOutcome(ev, false, "stale_turn")
 			return
 		}
 		e.emitDegraded(ev, "overlay_apply_failed", err.Error())
 		sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: false, ReasonCode: "overlay_apply_failed"})
+		e.onAnnotationBatchOutcome(ev, false, "overlay_apply_failed")
 		return
 	}
 	if ev.ToolCallID != "" {
@@ -1685,6 +1735,7 @@ func (e *TutorEngine) handleAnnotationBatch(ev realtime.Event) {
 	}
 	e.annotationsApplied.Add(uint64(len(projected)))
 	sendApplyResult(ev.ApplyResultCh, realtime.AnnotationApplyResult{Applied: true, Count: len(projected)})
+	e.onAnnotationBatchOutcome(ev, true, "")
 }
 
 func (e *TutorEngine) projectCommand(

@@ -149,10 +149,12 @@ jobs:
           fi
           chmod 0644 "$PROF_PATH"
 
-          echo "APPLE_MAS_SIGNING_IDENTITY=$APP_ID" >> "$GITHUB_ENV"
-          echo "APPLE_MAS_INSTALLER_IDENTITY=$INST_ID" >> "$GITHUB_ENV"
-          echo "APPLE_SIGNING_KEYCHAIN=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
-          echo "APPLE_PROVISIONING_PROFILE=$PROF_PATH" >> "$GITHUB_ENV"
+          {
+            echo "APPLE_MAS_SIGNING_IDENTITY=$APP_ID"
+            echo "APPLE_MAS_INSTALLER_IDENTITY=$INST_ID"
+            echo "APPLE_SIGNING_KEYCHAIN=$KEYCHAIN_PATH"
+            echo "APPLE_PROVISIONING_PROFILE=$PROF_PATH"
+          } >> "$GITHUB_ENV"
 
       - name: Package Universal MAS candidate (0-SPI gated, no notarytool, no upload)
         env:

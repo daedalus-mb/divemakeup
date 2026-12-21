@@ -55,7 +55,8 @@ func run() int {
 	acceptExec := fs.Bool("accept-execution-consent", false, "Explicit CLI opt-in to enable controlled execution plane (required for --mcp-stdio)")
 	readonlyFlag := fs.Bool("readonly", false, "Force read-only Tutor mode on startup (overrides saved execution mode)")
 	mcpStdio := fs.Bool("mcp-stdio", false, "Provision a fresh RoleMCP session and serve official MCP over stdio (requires --accept-execution-consent)")
-	printMCPConfig := fs.Bool("print-mcp-config", false, "Print ready-to-paste Claude Desktop / Cursor / Codex MCP config JSON and exit")
+	printMCPConfig := fs.Bool("print-mcp-config", false, "Print ready-to-paste Claude Desktop / Cursor / Antigravity / Codex / OpenCode MCP config and exit")
+	mcpHostFlag := fs.String("mcp-host", "", "Optional MCP host format for --print-mcp-config: default, antigravity, agy, claude, cursor, codex, opencode, or all")
 	doctorFlag := fs.Bool("doctor", false, "Run read-only offline diagnostics and exit")
 	jsonFlag := fs.Bool("json", false, "Emit machine-readable JSON output for --doctor, --bench, --check-update, --skills-list, or --skills-validate")
 	skillsListFlag := fs.Bool("skills-list", false, "List discovered Desktop Skills (built-in, user, workspace) and exit")
@@ -152,7 +153,7 @@ func run() int {
 
 	if *printMCPConfig {
 		exe, _ := os.Executable()
-		snippet, err := launcher.MCPConfigJSON(exe)
+		snippet, err := launcher.MCPConfigForHost(exe, *mcpHostFlag)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "dive-launcher: format mcp config failed: %v\n", err)
 			return 1

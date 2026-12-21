@@ -15,9 +15,12 @@ const (
 
 // SteeringNote represents a live mid-run user correction injected without restarting the session.
 type SteeringNote struct {
-	Epoch     uint64
-	Text      string
-	CreatedAt time.Time
+	Epoch             uint64
+	Text              string
+	RawText           string
+	HasRevisionCue    bool
+	PreserveCompleted bool
+	CreatedAt         time.Time
 }
 
 // LiveSteeringQueue holds epoch-fenced live steering corrections injected mid-run.
@@ -38,18 +41,30 @@ func NewLiveSteeringQueue(limit int) *LiveSteeringQueue {
 
 // Push enqueues a non-empty user correction bound to activeEpoch.
 func (q *LiveSteeringQueue) Push(activeEpoch uint64, text string) bool {
-	clean := strings.TrimSpace(text)
-	if clean == "" || activeEpoch == 0 {
+	return q.PushNote(SteeringNote{
+		Epoch: activeEpoch,
+		Text:  text,
+	})
+}
+
+// PushNote enqueues a structured steering note bound to note.Epoch without mutating RawText.
+func (q *LiveSteeringQueue) PushNote(note SteeringNote) bool {
+	clean := strings.TrimSpace(note.Text)
+	if clean == "" || note.Epoch == 0 {
 		return false
+	}
+	note.Text = clean
+	if note.CreatedAt.IsZero() {
+		note.CreatedAt = time.Now()
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if len(q.items) >= q.limit {
 		copy(q.items, q.items[1:])
-		q.items[len(q.items)-1] = SteeringNote{Epoch: activeEpoch, Text: clean, CreatedAt: time.Now()}
+		q.items[len(q.items)-1] = note
 		return true
 	}
-	q.items = append(q.items, SteeringNote{Epoch: activeEpoch, Text: clean, CreatedAt: time.Now()})
+	q.items = append(q.items, note)
 	return true
 }
 

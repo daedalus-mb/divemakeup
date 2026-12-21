@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	"github.com/web-casa/divemakeup/internal/domain"
 )
@@ -443,6 +444,11 @@ func (b *x11TestBackend) keyPress(_ context.Context, token string, pressed bool,
 }
 
 func (b *x11TestBackend) typeText(ctx context.Context, text string) error {
+	_, err := b.typeTextWithProgress(ctx, text)
+	return err
+}
+
+func (b *x11TestBackend) typeTextWithProgress(ctx context.Context, text string) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	remapped := false
@@ -451,63 +457,75 @@ func (b *x11TestBackend) typeText(ctx context.Context, text string) error {
 			_ = b.remapKeycodeLocked(b.spareKeycode, 0)
 		}
 	}()
-	runes := []rune(text)
-	for i := 0; i < len(runes); i++ {
+	dispatched := 0
+	for _, u16Chunk := range chunkUTF16PreserveSurrogates(strings.ReplaceAll(text, "\r\n", "\n"), 16) {
 		if err := ctx.Err(); err != nil {
-			return err
+			return dispatched, err
 		}
-		r := runes[i]
-		if r == '\r' && i+1 < len(runes) && runes[i+1] == '\n' {
-			continue
-		}
-		ks, ok := runeToX11Keysym(r)
-		if !ok {
-			continue
-		}
-		info, mapped := b.keysymMap[ks]
-		if !mapped && r >= 'A' && r <= 'Z' {
-			if lower, okLower := b.keysymMap[uint32(r+0x20)]; okLower {
-				info = x11KeySymInfo{keycode: lower.keycode, shift: true}
-				mapped = true
+		runes := utf16.Decode(u16Chunk)
+		for i := 0; i < len(runes); i++ {
+			if err := ctx.Err(); err != nil {
+				return dispatched, err
 			}
-		}
-		if mapped {
-			if info.shift && b.shiftKeycode != 0 {
-				if err := b.sendFakeInputLocked(x11TypeKeyPress, b.shiftKeycode, 0, 0); err != nil {
-					return err
+			r := runes[i]
+			if r == '\r' && i+1 < len(runes) && runes[i+1] == '\n' {
+				dispatched++
+				continue
+			}
+			ks, ok := runeToX11Keysym(r)
+			if !ok {
+				continue
+			}
+			info, mapped := b.keysymMap[ks]
+			if !mapped && r >= 'A' && r <= 'Z' {
+				if lower, okLower := b.keysymMap[uint32(r+0x20)]; okLower {
+					info = x11KeySymInfo{keycode: lower.keycode, shift: true}
+					mapped = true
 				}
 			}
-			if err := b.sendFakeInputLocked(x11TypeKeyPress, info.keycode, 0, 0); err != nil {
-				return err
-			}
-			if err := b.sendFakeInputLocked(x11TypeKeyRelease, info.keycode, 0, 0); err != nil {
-				return err
-			}
-			if info.shift && b.shiftKeycode != 0 {
-				if err := b.sendFakeInputLocked(x11TypeKeyRelease, b.shiftKeycode, 0, 0); err != nil {
-					return err
+			if mapped {
+				if info.shift && b.shiftKeycode != 0 {
+					if err := b.sendFakeInputLocked(x11TypeKeyPress, b.shiftKeycode, 0, 0); err != nil {
+						return dispatched, err
+					}
 				}
+				if err := b.sendFakeInputLocked(x11TypeKeyPress, info.keycode, 0, 0); err != nil {
+					return dispatched, err
+				}
+				if err := b.sendFakeInputLocked(x11TypeKeyRelease, info.keycode, 0, 0); err != nil {
+					return dispatched, err
+				}
+				if info.shift && b.shiftKeycode != 0 {
+					if err := b.sendFakeInputLocked(x11TypeKeyRelease, b.shiftKeycode, 0, 0); err != nil {
+						return dispatched, err
+					}
+				}
+				dispatched++
+				continue
 			}
-			continue
-		}
-		if b.spareKeycode == 0 {
-			continue
-		}
-		remapped = true
-		if err := b.remapKeycodeLocked(b.spareKeycode, ks); err != nil {
-			return err
-		}
-		if err := b.roundtripLocked(ctx); err != nil {
-			return err
-		}
-		if err := b.sendFakeInputLocked(x11TypeKeyPress, b.spareKeycode, 0, 0); err != nil {
-			return err
-		}
-		if err := b.sendFakeInputLocked(x11TypeKeyRelease, b.spareKeycode, 0, 0); err != nil {
-			return err
+			if b.spareKeycode == 0 {
+				continue
+			}
+			remapped = true
+			if err := b.remapKeycodeLocked(b.spareKeycode, ks); err != nil {
+				return dispatched, err
+			}
+			if err := b.roundtripLocked(ctx); err != nil {
+				return dispatched, err
+			}
+			if err := b.sendFakeInputLocked(x11TypeKeyPress, b.spareKeycode, 0, 0); err != nil {
+				return dispatched, err
+			}
+			if err := b.sendFakeInputLocked(x11TypeKeyRelease, b.spareKeycode, 0, 0); err != nil {
+				return dispatched, err
+			}
+			dispatched++
 		}
 	}
-	return b.roundtripLocked(ctx)
+	if err := b.roundtripLocked(ctx); err != nil {
+		return dispatched, err
+	}
+	return dispatched, nil
 }
 
 func (b *x11TestBackend) roundtrip(ctx context.Context) error {

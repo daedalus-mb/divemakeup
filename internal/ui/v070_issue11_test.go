@@ -135,8 +135,8 @@ func TestIssue11AllEightLocalesInOnboardingQuickSettingsAndTray(t *testing.T) {
 			}
 		}
 		sheet := LocalCommandCheatSheet(lang)
-		if len(sheet) != 15 {
-			t.Fatalf("lang=%s cheat sheet len=%d, want 15", lang, len(sheet))
+		if len(sheet) != 17 {
+			t.Fatalf("lang=%s cheat sheet len=%d, want 17", lang, len(sheet))
 		}
 		for i, item := range sheet {
 			if item.Description == "" || item.Category == "" || item.Phrase == "" {

@@ -261,12 +261,14 @@ type ActionProposal struct {
 
 // ActionResult is the structured broker outcome returned after handling a proposal.
 type ActionResult struct {
-	ActionID         string
-	Epoch            uint64
-	Outcome          Outcome
-	ApprovalRequired bool
-	ChallengeID      string
-	Reason           string
-	SubmittedAt      time.Time
-	CompletedAt      time.Time
+	ActionID            string
+	Epoch               uint64
+	Outcome             Outcome
+	ApprovalRequired    bool
+	ChallengeID         string
+	Reason              string
+	SubmittedAt         time.Time
+	CompletedAt         time.Time
+	DispatchedRunes     int  `json:"dispatched_runes,omitempty"`
+	ProgressUnconfirmed bool `json:"progress_unconfirmed,omitempty"`
 }

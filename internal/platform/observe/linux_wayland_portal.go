@@ -147,10 +147,15 @@ func (b *linuxWaylandBackend) ActiveWindow(ctx context.Context, _ []int) (domain
 			primaryBounds = outs[0].LogicalBounds
 		}
 	}
+	integrity := domain.IntegrityMedium
+	if locked {
+		integrity = domain.IntegritySystem
+	}
 	return domain.WindowIdentity{
 		WindowID:      "wayland-desktop",
 		AppID:         "wayland-compositor",
 		Bounds:        primaryBounds,
+		Integrity:     integrity,
 		IsSecureInput: locked,
 		SensitiveApp:  locked,
 	}, nil, nil

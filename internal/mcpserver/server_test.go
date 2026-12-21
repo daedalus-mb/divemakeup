@@ -191,14 +191,24 @@ func TestMCPServerEndToEndBrokerACLsAndApprovalIsolation(t *testing.T) {
 		t.Fatalf("unexpected lease response: %+v raw=%s", lease, string(rawLease))
 	}
 
-	// 2. High-risk click pauses with ApprovalRequired=true and NEVER leaks any ChallengeNonce!
+	// 2. Observe-first required, then high-risk click pauses with ApprovalRequired=true and NEVER leaks any ChallengeNonce!
+	obsRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "divemakeup_observe", Arguments: map[string]any{}})
+	if err != nil || obsRes.IsError {
+		t.Fatalf("observe failed: res=%+v err=%v", obsRes, err)
+	}
+	var obsOut ipc.BrokerObserveResponse
+	rawObs, _ := json.Marshal(obsRes.StructuredContent)
+	if err := json.Unmarshal(rawObs, &obsOut); err != nil || obsOut.ObservationID == "" {
+		t.Fatalf("unexpected observe response: %+v raw=%s", obsOut, string(rawObs))
+	}
+
 	propRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "divemakeup_propose_action",
 		Arguments: map[string]any{
 			"action_id":      "mcp-act-click-1",
 			"session_id":     lease.SessionID,
 			"epoch":          lease.Epoch,
-			"observation_id": "obs-1",
+			"observation_id": obsOut.ObservationID,
 			"kind":           "click",
 			"x":              120,
 			"y":              140,
@@ -308,6 +318,17 @@ func TestIPCContextCancelTriggersBrokerSideCancellation(t *testing.T) {
 	rawLease, _ := json.Marshal(res.StructuredContent)
 	_ = json.Unmarshal(rawLease, &lease)
 
+	// Observe first so RoleMCP holds a valid single-use observation token.
+	obsRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "divemakeup_observe", Arguments: map[string]any{}})
+	if err != nil || obsRes.IsError {
+		t.Fatalf("observe failed: res=%+v err=%v", obsRes, err)
+	}
+	var obsOut ipc.BrokerObserveResponse
+	rawObs, _ := json.Marshal(obsRes.StructuredContent)
+	if err := json.Unmarshal(rawObs, &obsOut); err != nil || obsOut.ObservationID == "" {
+		t.Fatalf("unexpected observe response: %+v raw=%s", obsOut, string(rawObs))
+	}
+
 	// Use low-risk move action so it goes directly to blockingTestExecutor.Execute.
 	propCtx, propCancel := context.WithCancel(ctx)
 	doneCh := make(chan error, 1)
@@ -318,7 +339,7 @@ func TestIPCContextCancelTriggersBrokerSideCancellation(t *testing.T) {
 				"action_id":      "mcp-cancel-move-1",
 				"session_id":     lease.SessionID,
 				"epoch":          lease.Epoch,
-				"observation_id": "obs-cancel",
+				"observation_id": obsOut.ObservationID,
 				"kind":           "move",
 				"x":              100,
 				"y":              100,

@@ -349,6 +349,111 @@ func (o *Observer) Capture(ctx context.Context, req ports.CaptureRequest) (domai
 	return snap, err
 }
 
+// CaptureMetadata performs an authoritative, privacy-enforced window/topology/display-authorization
+// snapshot WITHOUT invoking OS screen pixel capture (ScreenCaptureKit / DXGI / X11 Shm).
+// It enforces the exact same ShareMode, AuthorizedDisplayIDs, sensitive/secure-input/lockscreen
+// fail-closed rules, off-display redaction, and monotonic DisplayRevision/TargetRevision tracking
+// as Capture in <2ms for structural target verification and image-free observations.
+func (o *Observer) CaptureMetadata(ctx context.Context, req ports.CaptureRequest) (domain.ObservationSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.ObservationSnapshot{}, err
+	}
+	if strings.TrimSpace(req.SingleWindowID) != "" || req.ShareMode == domain.ShareSingleWindow {
+		return domain.ObservationSnapshot{}, privacy.ErrSingleWindowUnsupported
+	}
+	if req.ShareMode == domain.ShareDisabled {
+		return domain.ObservationSnapshot{}, privacy.ErrShareDisabled
+	}
+
+	o.capMu.Lock()
+	defer o.capMu.Unlock()
+
+	capCtx, cancel := context.WithTimeout(ctx, o.captureTimeout)
+	defer cancel()
+
+	captureStartedAt := time.Now()
+	displays, err := o.backend.Displays(capCtx)
+	if err != nil {
+		return domain.ObservationSnapshot{}, err
+	}
+	if len(displays) == 0 {
+		return domain.ObservationSnapshot{}, privacy.ErrNoAuthorizedDisplay
+	}
+	dispRev := o.updateTopologyRevision(displays)
+
+	excludePIDs := o.currentExcludePIDs()
+	win, modal, err := o.backend.ActiveWindow(capCtx, excludePIDs)
+	if err != nil {
+		return domain.ObservationSnapshot{}, err
+	}
+	pol := o.privacySnapshot()
+	win.SensitiveApp = win.SensitiveApp || pol.IsSensitiveWindow(win)
+	if modal != nil {
+		mc := *modal
+		mc.SensitiveApp = mc.SensitiveApp || pol.IsSensitiveWindow(mc)
+		modal = &mc
+	}
+	targetRev := o.updateTargetRevision(win, modal)
+	allowSensitive := o.allowSensitiveCapture.Load()
+
+	blocked := win.IsSecureInput || win.SensitiveApp ||
+		(modal != nil && (modal.IsSecureInput || modal.SensitiveApp))
+	if allowSensitive {
+		blocked = isLockscreenWindow(win) || (modal != nil && isLockscreenWindow(*modal))
+	}
+	if blocked {
+		return domain.ObservationSnapshot{
+			SessionID:       req.SessionID,
+			Epoch:           req.Epoch,
+			DisplayRevision: dispRev,
+			TargetRevision:  targetRev,
+			CapturedAt:      captureStartedAt,
+			ActiveWindow:    win,
+			TopModalWindow:  modal,
+		}, privacy.ErrCaptureBlockedSensitive
+	}
+
+	activeDispID := o.backend.ActiveDisplayID(capCtx, displays, win)
+	targetDisplays, err := privacy.SelectAuthorizedDisplays(req, displays, activeDispID)
+	if err != nil {
+		return domain.ObservationSnapshot{}, err
+	}
+	layout, err := pol.BuildMetadataLayout(req, dispRev, targetDisplays)
+	if err != nil {
+		return domain.ObservationSnapshot{}, err
+	}
+
+	activeDisplayShared := false
+	for _, td := range targetDisplays {
+		if td.ID == activeDispID {
+			activeDisplayShared = true
+			break
+		}
+	}
+	outboundWin := win
+	outboundModal := modal
+	if !activeDisplayShared {
+		outboundWin = domain.WindowIdentity{
+			WindowID:  "off-display",
+			Integrity: domain.IntegrityUnknown,
+		}
+		outboundModal = nil
+	}
+
+	return domain.ObservationSnapshot{
+		ObservationID:   fmt.Sprintf("obs-%d-%d", req.Epoch, captureStartedAt.UTC().UnixNano()),
+		SessionID:       req.SessionID,
+		Epoch:           req.Epoch,
+		DisplayRevision: dispRev,
+		TargetRevision:  targetRev,
+		CapturedAt:      captureStartedAt,
+		Layout:          layout,
+		ActiveWindow:    outboundWin,
+		TopModalWindow:  outboundModal,
+		SelfPolluted:    false,
+	}, nil
+}
+
 // CaptureDetailed performs one consistency-checked observation and returns the OS exclusion state,
 // self-pollution scan outcome, and stage timings alongside the snapshot.
 func (o *Observer) CaptureDetailed(ctx context.Context, req ports.CaptureRequest) (CaptureOutcome, error) {

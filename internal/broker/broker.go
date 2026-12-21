@@ -12,6 +12,7 @@ import (
 	"image"
 	"math"
 	"net/url"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -48,29 +49,47 @@ const (
 )
 
 var (
-	ErrNoWriteLease         = errors.New("broker: principal does not hold active write lease")
-	ErrWriteLeaseConflict   = errors.New("broker: another principal already holds the write lease")
-	ErrStaleEpoch           = errors.New("broker: stale execution epoch")
-	ErrMonitorUnhealthy     = errors.New("broker: takeover monitor unhealthy (fail-closed)")
-	ErrQuietPeriodActive    = errors.New("broker: human quiet period active")
-	ErrApprovalRoleRequired = errors.New("broker: only isolated RoleApproval may submit approval decisions")
-	ErrApprovalSinkMissing  = errors.New("broker: isolated approval sink not configured (fail-closed)")
-	ErrInvalidApproval      = errors.New("broker: approval challenge invalid, expired, policy-changed, or already consumed")
-	ErrTargetVerification   = errors.New("broker: pre-dispatch target verification failed")
-	ErrDuplicateActionID    = errors.New("broker: duplicate action ID already processed or pending")
-	ErrMissingActionID      = errors.New("broker: action ID is required")
-	ErrUnknownActionID      = errors.New("broker: unknown action ID")
-	ErrUnsupportedAction    = errors.New("broker: unsupported or malformed desktop action")
-	ErrHumanManualRequired  = errors.New("broker: irreversible L3 action must be completed manually by the user")
-	ErrDeadlineExpired      = errors.New("broker: proposal deadline expired")
-	ErrTooManyPending       = errors.New("broker: too many pending approval challenges")
-	ErrActionCapacity       = errors.New("broker: tracked action deduplication capacity exceeded")
-	ErrLedgerDegraded       = errors.New("broker: input ledger degraded after persistence/release failure (fail-closed)")
-	ErrBrokerDraining       = errors.New("broker: safety broker is draining for shutdown (latched fail-closed)")
+	ErrNoWriteLease                 = errors.New("broker: principal does not hold active write lease")
+	ErrWriteLeaseConflict           = errors.New("broker: another principal already holds the write lease")
+	ErrStaleEpoch                   = errors.New("broker: stale execution epoch")
+	ErrMonitorUnhealthy             = errors.New("broker: takeover monitor unhealthy (fail-closed)")
+	ErrQuietPeriodActive            = errors.New("broker: human quiet period active")
+	ErrApprovalRoleRequired         = errors.New("broker: only isolated RoleApproval may submit approval decisions")
+	ErrApprovalSinkMissing          = errors.New("broker: isolated approval sink not configured (fail-closed)")
+	ErrInvalidApproval              = errors.New("broker: approval challenge invalid, expired, policy-changed, or already consumed")
+	ErrTargetVerification           = errors.New("broker: pre-dispatch target verification failed")
+	ErrDuplicateActionID            = errors.New("broker: duplicate action ID already processed or pending")
+	ErrMissingActionID              = errors.New("broker: action ID is required")
+	ErrUnknownActionID              = errors.New("broker: unknown action ID")
+	ErrUnsupportedAction            = errors.New("broker: unsupported or malformed desktop action")
+	ErrHumanManualRequired          = errors.New("broker: irreversible L3 action must be completed manually by the user")
+	ErrDeadlineExpired              = errors.New("broker: proposal deadline expired")
+	ErrTooManyPending               = errors.New("broker: too many pending approval challenges")
+	ErrActionCapacity               = errors.New("broker: tracked action deduplication capacity exceeded")
+	ErrLedgerDegraded               = errors.New("broker: input ledger degraded after persistence/release failure (fail-closed)")
+	ErrBrokerDraining               = errors.New("broker: safety broker is draining for shutdown (latched fail-closed)")
+	ErrWindowLockActionOutsideScope = errors.New("window_lock_action_outside_scope")
+	ErrWindowLockFocusDrifted       = errors.New("window_lock_focus_drifted")
 )
 
 // Compile-time check that SafetyBroker satisfies ports.ActionProposer without leaking secrets.
 var _ ports.ActionProposer = (*SafetyBroker)(nil)
+
+// LockedWindowScope records SafetyBroker's authoritative single-window execution lock.
+// AppLabel is strictly derived from AppID — NEVER raw window titles.
+type LockedWindowScope struct {
+	Enabled              bool
+	WindowID             string
+	PID                  int
+	ProcessStartUnixNano int64
+	AppLabel             string
+}
+
+// ExecProgress carries conservative typing progress reported by interruptible executors.
+type ExecProgress struct {
+	DispatchedRunes     int
+	ProgressUnconfirmed bool
+}
 
 // Executor is the private OS input sink owned exclusively by SafetyBroker.
 // No Runtime, Tutor, UI, or MCP component can obtain this interface.
@@ -78,6 +97,13 @@ type Executor interface {
 	Execute(ctx context.Context, act domain.Action) (domain.Outcome, error)
 	ReleaseKey(key string) error
 	ReleaseButton(button string) error
+}
+
+// ProgressExecutor is an optional extension of Executor reporting conservative typing progress
+// when interrupted mid-chunk.
+type ProgressExecutor interface {
+	Executor
+	ExecuteWithProgress(ctx context.Context, act domain.Action) (domain.Outcome, ExecProgress, error)
 }
 
 // TargetVerifier performs fresh observation right before OS input submission (and again after approval)
@@ -243,6 +269,8 @@ type SafetyBroker struct {
 	executor               Executor
 	verifier               TargetVerifier
 	patchSampler           PatchSampler
+	windowLockObserver     func(ctx context.Context) (domain.ObservationSnapshot, error)
+	observerFn             func(ctx context.Context, includeImage bool, maxEdge int) (domain.ObservationSnapshot, error)
 	preDispatchSettleDelay time.Duration
 	postApprovalFocusWait  time.Duration
 	approvalSink           func(ApprovalPrompt)
@@ -286,6 +314,9 @@ type SafetyBroker struct {
 	approvalPolicy          *ApprovalPolicyController
 	webTaint                *WebTaintTracker
 	retryGuard              *DispatchedNoRetryGuard
+	observeTokens           *ObserveTokenStore
+	windowLock              LockedWindowScope
+	selfPIDs                []int
 	recentClicks            []lastClickRecord
 	actionVisualSeq         uint64
 	lastActionVisual        *ipc.ActionVisualFeedback
@@ -305,6 +336,9 @@ type Config struct {
 	Executor               Executor
 	Verifier               TargetVerifier
 	PatchSampler           PatchSampler
+	WindowLockObserver     func(ctx context.Context) (domain.ObservationSnapshot, error)
+	ObserverFn             func(ctx context.Context, includeImage bool, maxEdge int) (domain.ObservationSnapshot, error)
+	SelfPIDs               []int
 	PreDispatchSettleDelay time.Duration // Clamped <= MaxPreDispatchSettleDelay (150ms); waits BEFORE final sample (Codex P0-2).
 	PostApprovalFocusWait  time.Duration // Clamped <= MaxPostApprovalFocusWait (400ms); bounded one-shot focus recovery after approval dismissal.
 	ApprovalSink           func(ApprovalPrompt)
@@ -388,6 +422,8 @@ func NewSafetyBroker(cfg Config) (*SafetyBroker, error) {
 		executor:               cfg.Executor,
 		verifier:               cfg.Verifier,
 		patchSampler:           cfg.PatchSampler,
+		windowLockObserver:     cfg.WindowLockObserver,
+		observerFn:             cfg.ObserverFn,
 		preDispatchSettleDelay: settleDelay,
 		postApprovalFocusWait:  focusWait,
 		approvalSink:           cfg.ApprovalSink,
@@ -407,6 +443,10 @@ func NewSafetyBroker(cfg Config) (*SafetyBroker, error) {
 		approvalPolicy:         NewApprovalPolicyController(),
 		webTaint:               &WebTaintTracker{},
 		retryGuard:             NewDispatchedNoRetryGuard(),
+		observeTokens:          NewObserveTokenStore(ObserveTokenTTL, MaxActiveObserveTokens, nowFn),
+	}
+	if len(cfg.SelfPIDs) > 0 {
+		b.SetSelfPIDs(cfg.SelfPIDs)
 	}
 	if cfg.RelaxedApproval {
 		_ = b.approvalPolicy.SetTier(ApprovalTierRelaxedSafe)
@@ -423,8 +463,8 @@ func (b *SafetyBroker) IsDraining() bool {
 }
 
 // BeginDrainAndShutdown permanently latches draining=true so NO new write leases, proposals,
-// approvals, or peer provisioning can ever succeed, clears active leases/challenges, revokes
-// epoch, cancels in-flight dispatch, and releases app-owned InputLedger state (Codex P1).
+// approvals, or peer provisioning can ever succeed, clears active leases/challenges/window lock,
+// revokes epoch, cancels in-flight dispatch, and releases app-owned InputLedger state (Codex P1).
 func (b *SafetyBroker) BeginDrainAndShutdown(reason domain.RevocationReason, detail string) StopTiming {
 	b.draining.Store(true)
 	b.mu.Lock()
@@ -432,9 +472,199 @@ func (b *SafetyBroker) BeginDrainAndShutdown(reason domain.RevocationReason, det
 	b.writeOwnerRole = ""
 	b.writeOwnerInstGen = 0
 	b.writeOwnerDisconnecting = false
+	b.windowLock = LockedWindowScope{}
 	b.leaseGen++
 	b.mu.Unlock()
 	return b.HandleTakeover(reason, detail)
+}
+
+// SetSelfPIDs registers Dive Makeup's own process PIDs (launcher, UI, approval) so window locking
+// fails closed if the foreground window belongs to Dive Makeup itself.
+func (b *SafetyBroker) SetSelfPIDs(pids []int) {
+	cleaned := make([]int, 0, len(pids))
+	for _, pid := range pids {
+		if pid > 0 && !slices.Contains(cleaned, pid) {
+			cleaned = append(cleaned, pid)
+		}
+	}
+	b.mu.Lock()
+	b.selfPIDs = cleaned
+	b.mu.Unlock()
+}
+
+func (b *SafetyBroker) isSelfPID(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	if pid == os.Getpid() {
+		return true
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Contains(b.selfPIDs, pid)
+}
+
+// WindowLock returns a snapshot copy of SafetyBroker's authoritative single-window lock.
+func (b *SafetyBroker) WindowLock() LockedWindowScope {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.windowLock
+}
+
+// ClearWindowLock immediately clears SafetyBroker's single-window scope lock
+// and bumps policyRevision when a lock was active so pending approvals cannot bypass lock changes.
+func (b *SafetyBroker) ClearWindowLock() {
+	b.mu.Lock()
+	wasEnabled := b.windowLock.Enabled
+	b.windowLock = LockedWindowScope{}
+	b.mu.Unlock()
+	if wasEnabled {
+		b.BumpPolicyRevision()
+	}
+}
+
+// SetWindowLock enables or clears SafetyBroker's single-window execution lock.
+// When enabled=true, the locked target is derived strictly from a fresh broker-side observation
+// (NEVER from client-supplied window IDs) and fails closed on missing active windows or Dive Makeup PIDs.
+func (b *SafetyBroker) SetWindowLock(ctx context.Context, enabled bool) (ipc.SetWindowLockResponse, error) {
+	if !enabled {
+		b.ClearWindowLock()
+		return ipc.SetWindowLockResponse{WindowLockEnabled: false}, nil
+	}
+	if b.draining.Load() {
+		return ipc.SetWindowLockResponse{}, ErrBrokerDraining
+	}
+	if err := ctx.Err(); err != nil {
+		return ipc.SetWindowLockResponse{}, err
+	}
+
+	var snap domain.ObservationSnapshot
+	var err error
+	if b.windowLockObserver != nil {
+		snap, err = b.windowLockObserver(ctx)
+	} else {
+		probe := domain.ActionProposal{
+			SessionID:     b.sessionID,
+			Epoch:         b.epochs.Current(),
+			ObservationID: fmt.Sprintf("lock-probe-%d", b.nowFn().UnixNano()),
+			Action:        domain.Action{Kind: domain.ActionRelease},
+		}
+		snap, err = b.verifier(ctx, probe)
+	}
+	if err != nil {
+		return ipc.SetWindowLockResponse{}, fmt.Errorf("%w: cannot observe active window to lock: %v", ErrTargetVerification, err)
+	}
+	win := snap.ActiveWindow
+	if strings.TrimSpace(win.WindowID) == "" || win.PID <= 0 || isLockscreenWindow(win) {
+		return ipc.SetWindowLockResponse{}, fmt.Errorf("%w: no eligible active window to lock", ErrTargetVerification)
+	}
+	if b.isSelfPID(win.PID) {
+		return ipc.SetWindowLockResponse{}, fmt.Errorf("%w: cannot lock onto Dive Makeup's own window", ErrWindowLockActionOutsideScope)
+	}
+	if b.draining.Load() {
+		return ipc.SetWindowLockResponse{}, ErrBrokerDraining
+	}
+
+	lock := LockedWindowScope{
+		Enabled:              true,
+		WindowID:             strings.TrimSpace(win.WindowID),
+		PID:                  win.PID,
+		ProcessStartUnixNano: win.ProcessStartUnixNano,
+		// App name ONLY — NEVER copy raw window Title to avoid leaking sensitive titles over status IPC.
+		AppLabel: sanitizeBadgeString(win.AppID, 128),
+	}
+	b.mu.Lock()
+	changed := !b.windowLock.Enabled ||
+		b.windowLock.WindowID != lock.WindowID ||
+		b.windowLock.PID != lock.PID ||
+		b.windowLock.ProcessStartUnixNano != lock.ProcessStartUnixNano
+	b.windowLock = lock
+	b.mu.Unlock()
+	if changed {
+		b.BumpPolicyRevision()
+	}
+	return ipc.SetWindowLockResponse{
+		WindowLockEnabled: true,
+		LockedWindowID:    lock.WindowID,
+		LockedAppLabel:    lock.AppLabel,
+	}, nil
+}
+
+func isWindowLockEscapeHotkey(act domain.Action) bool {
+	if act.Kind != domain.ActionHotkey && act.Kind != domain.ActionPress {
+		return false
+	}
+	// Reject bare tap of win/lwin/rwin/super/meta/cmd that opens Start Menu / Overview.
+	if len(act.Keys) == 1 {
+		switch strings.ToLower(strings.TrimSpace(act.Keys[0])) {
+		case "win", "lwin", "rwin", "super", "meta", "cmd", "command", "metaleft", "metaright", "lcmd", "rcmd":
+			return true
+		}
+	}
+	mods, primaries := domain.PolicyKeyParts(act.Keys, runtime.GOOS)
+	hasWinMod := mods["win"]
+	for _, pk := range primaries {
+		if pk == "lwin" || pk == "rwin" {
+			hasWinMod = true
+		}
+	}
+	// Standalone held/single modifiers without other primaries can escape scope via OS gestures/menus.
+	if len(primaries) == 0 && (mods["cmd"] || hasWinMod || (act.Hold && mods["alt"])) {
+		return true
+	}
+	for _, pk := range primaries {
+		if pk == "f3" || pk == "f11" {
+			return true
+		}
+		if pk == "tab" && (mods["cmd"] || mods["alt"] || hasWinMod) {
+			return true
+		}
+		if pk == "space" && (mods["cmd"] || mods["alt"] || hasWinMod) {
+			return true
+		}
+		if pk == "h" && mods["cmd"] {
+			return true
+		}
+		if pk == "escape" && (mods["alt"] || mods["ctrl"]) {
+			return true
+		}
+		if pk == "f4" && mods["alt"] {
+			return true
+		}
+	}
+	return false
+}
+
+func isWindowLockAllowedAction(locked LockedWindowScope, act domain.Action) error {
+	if !locked.Enabled || act.Kind == domain.ActionRelease {
+		return nil
+	}
+	if act.Kind == domain.ActionOpenApp {
+		return fmt.Errorf("%w: open_app is blocked while single-window lock is active", ErrWindowLockActionOutsideScope)
+	}
+	if tid := strings.TrimSpace(act.TargetWindowID); tid != "" && tid != locked.WindowID {
+		return fmt.Errorf("%w: target window %q does not match locked window %q", ErrWindowLockActionOutsideScope, tid, locked.WindowID)
+	}
+	if isWindowLockEscapeHotkey(act) {
+		return fmt.Errorf("%w: focus-escaping hotkey is blocked while single-window lock is active", ErrWindowLockActionOutsideScope)
+	}
+	return nil
+}
+
+func isWindowLockTargetAllowed(locked LockedWindowScope, act domain.Action, obs domain.ObservationSnapshot) error {
+	if !locked.Enabled || act.Kind == domain.ActionRelease {
+		return nil
+	}
+	win := resolvedTargetWindow(domain.ActionProposal{Action: act}, obs)
+	winID := strings.TrimSpace(win.WindowID)
+	sameProc := locked.PID > 0 &&
+		win.PID == locked.PID &&
+		(locked.ProcessStartUnixNano == 0 || win.ProcessStartUnixNano == locked.ProcessStartUnixNano)
+	// Require exact locked WindowID; allow same-PID fallback strictly for un-ID'd transient popups/menus.
+	if sameProc && (winID == locked.WindowID || winID == "") {
+		return nil
+	}
+	return fmt.Errorf("%w: active window drifted outside locked scope", ErrWindowLockFocusDrifted)
 }
 
 // CurrentEpoch returns the active monotonic epoch.
@@ -549,13 +779,18 @@ func (b *SafetyBroker) ResetApprovalPolicyOnModelSwitch() {
 	b.BumpPolicyRevision()
 }
 
-// ResetWebTaint clears session web taint and repeat-click history on explicit fresh user session reset.
+// ResetWebTaint clears session web taint, repeat-click history, interrupted-typing guards,
+// and single-window lock on explicit fresh user session reset.
 func (b *SafetyBroker) ResetWebTaint() {
 	if b.webTaint != nil {
 		b.webTaint.Reset()
 	}
+	if b.retryGuard != nil {
+		b.retryGuard.ResetTextInterrupts()
+	}
 	b.mu.Lock()
 	b.recentClicks = nil
+	b.windowLock = LockedWindowScope{}
 	b.mu.Unlock()
 }
 
@@ -1093,9 +1328,12 @@ func (b *SafetyBroker) HandleTakeover(reason domain.RevocationReason, detail str
 		b.quiet.RecordKeyboard()
 	}
 
-	// Invalidate all pending challenges and repeat-click history under state lock.
+	// Invalidate all pending challenges, repeat-click history, and (on terminate/shutdown) window lock under state lock.
 	b.mu.Lock()
 	b.recentClicks = nil
+	if reason == domain.RevokeEscTerminate || reason == domain.RevokeAppShutdownUpdate {
+		b.windowLock = LockedWindowScope{}
+	}
 	hadActiveWork := canceledInflight || len(b.challenges) > 0 || b.hasActiveActionLocked() ||
 		(b.lastActionVisual != nil && (b.lastActionVisual.Phase == "executing" || b.lastActionVisual.Phase == "pending_approval"))
 	if hadActiveWork {
@@ -1228,6 +1466,10 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 	if err := b.checkGlobalGates(proposal); err != nil {
 		return b.rejected(proposal, err.Error()), err
 	}
+	// Enforce single-window lock action restrictions across ALL safety modes (incl. full_auto & relaxed_safe).
+	if err := isWindowLockAllowedAction(b.WindowLock(), proposal.Action); err != nil {
+		return b.rejected(proposal, err.Error()), err
+	}
 	if proposal.SessionID != b.sessionID {
 		return b.rejected(proposal, ErrNoWriteLease.Error()), ErrNoWriteLease
 	}
@@ -1260,6 +1502,12 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 		b.mu.Unlock()
 		return b.rejected(proposal, ErrDuplicateActionID.Error()), ErrDuplicateActionID
 	}
+	if b.retryGuard != nil {
+		if err := b.retryGuard.CheckRetryAllowed(proposal.ActionID); err != nil {
+			b.mu.Unlock()
+			return b.rejected(proposal, err.Error()), err
+		}
+	}
 	if !b.ensureActionCapacityLocked() {
 		b.mu.Unlock()
 		return b.rejected(proposal, ErrActionCapacity.Error()), ErrActionCapacity
@@ -1288,15 +1536,36 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 		return b.rejected(proposal, reason), retErr
 	}
 
+	// Authoritative ObserveFirstGuard pre-check for RoleMCP (fast-fail before screen capture).
+	requireObserveToken := proposal.PrincipalRole == domain.RoleMCP && proposal.Action.Kind != domain.ActionRelease
+	if requireObserveToken {
+		if err := b.observeTokens.Peek(proposal.ObservationID, proposal.PrincipalID, proposal.PrincipalRole, proposal.SessionID, proposal.Epoch); err != nil {
+			return failReserved(err.Error(), err)
+		}
+	}
+
 	// Perform live observation & risk evaluation WITHOUT holding b.mu or b.dispatchMu.
 	obs, err := b.verifyTarget(ctx, proposal, nil)
 	if err != nil {
 		return failReserved(err.Error(), err)
 	}
+	if requireObserveToken {
+		if err := b.observeTokens.Consume(proposal.ObservationID, proposal.PrincipalID, proposal.PrincipalRole, proposal.SessionID, proposal.Epoch, obs.DisplayRevision, obs.TargetRevision); err != nil {
+			return failReserved(err.Error(), err)
+		}
+	}
 	// Stamp broker-authoritative verified target PID BEFORE mintChallenge so the approval digest
 	// and OS executor share the exact verified process identity (v0.5.1 Batch 1.2 & Batch 3.2).
 	targetWin := resolvedTargetWindow(proposal, obs)
 	proposal.Action.TargetPID = targetWin.PID
+
+	// Semantic anti-replay: reject blind full-string retries after an interrupted ActionText until a
+	// newer TargetRevision or fresh post-interruption observation arrives.
+	if proposal.Action.Kind == domain.ActionText && b.retryGuard != nil {
+		if err := b.retryGuard.CheckTextRetryAllowed(targetWin.WindowID, proposal.Action.Text, proposal.Epoch, obs.TargetRevision, obs.ObservationID, obs.CapturedAt); err != nil {
+			return failReserved(err.Error(), err)
+		}
+	}
 
 	// Resolve explicit coordinate-less ActionScroll ONCE into a concrete verified TargetPoint
 	// before approval summary, approval digest, patch verification, and OS execution (Codex P0-2).
@@ -1668,6 +1937,9 @@ func (b *SafetyBroker) verifyTargetWithOpts(
 	if err := ctx.Err(); err != nil {
 		return domain.ObservationSnapshot{}, fmt.Errorf("%w: %v", ErrTargetVerification, err)
 	}
+	if err := isWindowLockAllowedAction(b.WindowLock(), proposal.Action); err != nil {
+		return domain.ObservationSnapshot{}, err
+	}
 	obs, err := b.verifier(ctx, proposal)
 	if err != nil {
 		return domain.ObservationSnapshot{}, fmt.Errorf("%w: %v", ErrTargetVerification, err)
@@ -1720,6 +1992,9 @@ func (b *SafetyBroker) verifyTargetWithOpts(
 		if targetWin.WindowID != proposal.Action.TargetWindowID {
 			return domain.ObservationSnapshot{}, fmt.Errorf("%w: focus target window does not match requested target window", ErrTargetVerification)
 		}
+		if err := isWindowLockTargetAllowed(b.WindowLock(), proposal.Action, obs); err != nil {
+			return domain.ObservationSnapshot{}, err
+		}
 		if proposal.DisplayRevision != 0 && obs.DisplayRevision != proposal.DisplayRevision {
 			return domain.ObservationSnapshot{}, fmt.Errorf("%w: display topology revision changed", ErrTargetVerification)
 		}
@@ -1751,6 +2026,9 @@ func (b *SafetyBroker) verifyTargetWithOpts(
 	}
 	if obs.ActiveWindow.Integrity == domain.IntegrityUnknown || obs.ActiveWindow.Integrity >= domain.IntegrityHigh {
 		return domain.ObservationSnapshot{}, fmt.Errorf("%w: unknown or elevated UIPI window cannot be driven", ErrTargetVerification)
+	}
+	if err := isWindowLockTargetAllowed(b.WindowLock(), proposal.Action, obs); err != nil {
+		return domain.ObservationSnapshot{}, err
 	}
 	if proposal.Action.TargetWindowID != "" && obs.ActiveWindow.WindowID != proposal.Action.TargetWindowID {
 		return domain.ObservationSnapshot{}, fmt.Errorf("%w: active window does not match requested target window", ErrTargetVerification)
@@ -1906,6 +2184,9 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 
 	// Unified pre-dispatch checks inside serial OS execution boundary.
 	if err := b.checkGlobalGates(proposal); err != nil {
+		return failDispatch(err.Error(), err)
+	}
+	if err := isWindowLockAllowedAction(b.WindowLock(), proposal.Action); err != nil {
 		return failDispatch(err.Error(), err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -2244,13 +2525,38 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 
 	submittedAtMono := b.nowFn()
 	submittedAt := submittedAtMono.UTC()
-	outcome, err := b.executor.Execute(execCtx, proposal.Action)
-	completedAt := b.nowFn().UTC()
+	var (
+		outcome domain.Outcome
+		prog    ExecProgress
+		err     error
+	)
+	if pe, ok := b.executor.(ProgressExecutor); ok {
+		outcome, prog, err = pe.ExecuteWithProgress(execCtx, proposal.Action)
+	} else {
+		outcome, err = b.executor.Execute(execCtx, proposal.Action)
+	}
+	completedAtMono := b.nowFn()
+	completedAt := completedAtMono.UTC()
 	b.clearInflightCancel()
 	cancel()
 
+	rawOutcome := outcome
 	if err != nil && outcome == domain.OutcomeNotStarted {
 		outcome = domain.OutcomeFailed
+	}
+	if proposal.Action.Kind == domain.ActionText {
+		if outcome == domain.OutcomeUnknown || (prog.DispatchedRunes > 0 && outcome != domain.OutcomeVerified && outcome != domain.OutcomeSubmitted) {
+			prog.ProgressUnconfirmed = true
+		}
+		if err != nil && rawOutcome != domain.OutcomeNotStarted && outcome != domain.OutcomeVerified && outcome != domain.OutcomeSubmitted {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+				errors.Is(err, ErrWindowLockFocusDrifted) ||
+				strings.Contains(err.Error(), "takeover") ||
+				strings.Contains(err.Error(), "window_lock_focus_drifted") ||
+				strings.Contains(err.Error(), "windows_protected_band_or_secure_desktop") {
+				prog.ProgressUnconfirmed = true
+			}
+		}
 	}
 
 	b.mu.Lock()
@@ -2308,6 +2614,17 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 
 	if b.retryGuard != nil {
 		b.retryGuard.MarkDispatched(proposal.ActionID, outcome)
+		if proposal.Action.Kind == domain.ActionText && (outcome == domain.OutcomeUnknown || prog.ProgressUnconfirmed) {
+			winID := proposal.Action.TargetWindowID
+			targetRev := proposal.TargetRevision
+			obsID := proposal.ObservationID
+			if hasVerifiedObs {
+				winID = resolvedTargetWindow(proposal, verifiedObs).WindowID
+				targetRev = verifiedObs.TargetRevision
+				obsID = verifiedObs.ObservationID
+			}
+			b.retryGuard.MarkTextInterrupted(winID, proposal.Action.Text, proposal.Epoch, targetRev, obsID, completedAtMono)
+		}
 	}
 	var finalReason string
 	if err != nil {
@@ -2316,11 +2633,13 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 	finishAction(outcome, finalReason)
 
 	res := domain.ActionResult{
-		ActionID:    proposal.ActionID,
-		Epoch:       proposal.Epoch,
-		Outcome:     outcome,
-		SubmittedAt: submittedAt,
-		CompletedAt: completedAt,
+		ActionID:            proposal.ActionID,
+		Epoch:               proposal.Epoch,
+		Outcome:             outcome,
+		SubmittedAt:         submittedAt,
+		CompletedAt:         completedAt,
+		DispatchedRunes:     prog.DispatchedRunes,
+		ProgressUnconfirmed: prog.ProgressUnconfirmed,
 	}
 	if err != nil {
 		res.Reason = finalReason
@@ -2663,7 +2982,8 @@ func isTransientFocusMismatchErr(err error) bool {
 	msg := err.Error()
 	return strings.Contains(msg, "incomplete active window identity") ||
 		strings.Contains(msg, "target window instance changed before dispatch") ||
-		strings.Contains(msg, "active window does not match requested target window")
+		strings.Contains(msg, "active window does not match requested target window") ||
+		strings.Contains(msg, "window_lock_focus_drifted")
 }
 
 func (b *SafetyBroker) waitForPostApprovalFocus(

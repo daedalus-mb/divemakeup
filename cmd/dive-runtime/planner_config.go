@@ -32,6 +32,23 @@ type resolvedClassicPlanner struct {
 	Source              string
 	CLIBridge           string
 	CLIBridgeTier2OptIn bool
+	ServiceTier         string
+}
+
+func openAIServiceTierForEndpoint(cfg config.Config, endpoint string, proto config.CustomProtocol) string {
+	if proto == config.CustomProtocolAnthropic {
+		return ""
+	}
+	tier := cfg.Provider.EffectiveOpenAIServiceTier()
+	switch tier {
+	case "priority", "flex", "auto":
+	default:
+		return ""
+	}
+	if config.IsOfficialOpenAIEndpoint(endpoint) {
+		return tier
+	}
+	return ""
 }
 
 // normalizeClassicEndpoint maps a base URL (e.g. https://api.deepseek.com/v1) to its exact
@@ -149,11 +166,12 @@ func resolveClassicPlannerSettings(opts classicPlannerResolveOpts) (resolvedClas
 			return resolvedClassicPlanner{}, cfg, err
 		}
 		return resolvedClassicPlanner{
-			Protocol: proto,
-			Endpoint: ep,
-			Model:    model,
-			APIKey:   key,
-			Source:   "cli",
+			Protocol:    proto,
+			Endpoint:    ep,
+			Model:       model,
+			APIKey:      key,
+			Source:      "cli",
+			ServiceTier: openAIServiceTierForEndpoint(cfg, ep, proto),
 		}, cfg, nil
 	}
 
@@ -187,11 +205,12 @@ func resolveClassicPlannerSettings(opts classicPlannerResolveOpts) (resolvedClas
 			return resolvedClassicPlanner{}, cfg, err
 		}
 		return resolvedClassicPlanner{
-			Protocol: proto,
-			Endpoint: ep,
-			Model:    model,
-			APIKey:   key,
-			Source:   "config.planner",
+			Protocol:    proto,
+			Endpoint:    ep,
+			Model:       model,
+			APIKey:      key,
+			Source:      "config.planner",
+			ServiceTier: openAIServiceTierForEndpoint(cfg, ep, proto),
 		}, cfg, nil
 	}
 
@@ -208,11 +227,12 @@ func resolveClassicPlannerSettings(opts classicPlannerResolveOpts) (resolvedClas
 			return resolvedClassicPlanner{}, cfg, err
 		}
 		return resolvedClassicPlanner{
-			Protocol: proto,
-			Endpoint: ep,
-			Model:    model,
-			APIKey:   key,
-			Source:   "config.provider.custom",
+			Protocol:    proto,
+			Endpoint:    ep,
+			Model:       model,
+			APIKey:      key,
+			Source:      "config.provider.custom",
+			ServiceTier: openAIServiceTierForEndpoint(cfg, ep, proto),
 		}, cfg, nil
 	}
 
@@ -261,11 +281,12 @@ func resolveClassicPlannerSettings(opts classicPlannerResolveOpts) (resolvedClas
 			return resolvedClassicPlanner{}, cfg, err
 		}
 		return resolvedClassicPlanner{
-			Protocol: config.CustomProtocolOpenAI,
-			Endpoint: ep,
-			Model:    "gpt-4o",
-			APIKey:   key,
-			Source:   "vendor_fallback",
+			Protocol:    config.CustomProtocolOpenAI,
+			Endpoint:    ep,
+			Model:       "gpt-4o",
+			APIKey:      key,
+			Source:      "vendor_fallback",
+			ServiceTier: openAIServiceTierForEndpoint(cfg, ep, config.CustomProtocolOpenAI),
 		}, cfg, nil
 
 	case config.ProviderGemini:
@@ -540,6 +561,12 @@ func shouldSendPlannerImages(persistedCfg config.Config, resolved resolvedClassi
 	if groundingMode == string(config.GroundingModeAXOnly) {
 		return false
 	}
+	if resolved.Source == "vendor_fallback_secondary" {
+		if config.IsLoopbackEndpoint(resolved.Endpoint) {
+			return true
+		}
+		return hasPlannerScreenConsent(persistedCfg, resolved)
+	}
 	if resolved.Source == "vendor_fallback" {
 		if config.IsLoopbackEndpoint(resolved.Endpoint) {
 			return true
@@ -591,4 +618,135 @@ func sameOriginHost(a, b string) bool {
 		return false
 	}
 	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
+}
+
+// resolveClassicFallbackPlanner builds an optional secondary planner strictly respecting
+// origin-bound Keychain slots and local token isolation when cfg.Fallback.Enabled is true.
+// Returns (zero, false) if fallback is disabled, identical to primary, or lacks valid credentials.
+func resolveClassicFallbackPlanner(cfg config.Config, primary resolvedClassicPlanner, secrets config.SecretReader) (resolvedClassicPlanner, bool) {
+	if !cfg.Fallback.Enabled {
+		return resolvedClassicPlanner{}, false
+	}
+	fbProvider := cfg.Fallback.FallbackProvider
+	fbModel := strings.TrimSpace(cfg.Fallback.FallbackModel)
+	if (fbProvider == "" || fbProvider == config.ProviderMock) && fbModel == "" {
+		return resolvedClassicPlanner{}, false
+	}
+
+	readKey := func(slot config.SecretKey, ep string) ([]byte, error) {
+		if config.IsLoopbackEndpoint(ep) {
+			var getFn func(config.SecretKey) ([]byte, error)
+			if secrets != nil {
+				getFn = secrets.Get
+			}
+			return config.ResolveLocalTokenForURL(cfg.LocalLLM, "", ep, getFn)
+		}
+		if secrets == nil {
+			return nil, config.ErrSecretNotFound
+		}
+		k, _, err := config.ResolveSecretWithFallback(secrets, slot, config.VendorFallbackSecretKeyForURL(ep))
+		if err != nil || len(k) == 0 {
+			return nil, config.ErrSecretNotFound
+		}
+		return k, nil
+	}
+
+	var proto config.CustomProtocol
+	var ep string
+	var model string
+	var slot config.SecretKey
+	var source string
+
+	switch fbProvider {
+	case "", config.ProviderMock:
+		// Same-endpoint secondary model fallback when only FallbackModel is configured
+		// (Dive Makeup defaults FallbackProvider to ProviderMock).
+		proto = primary.Protocol
+		ep = primary.Endpoint
+		model = fbModel
+		if ep == "" || model == "" {
+			return resolvedClassicPlanner{}, false
+		}
+		switch primary.Source {
+		case "config.planner":
+			slot = config.SecretKeyPlannerAPIKey
+		case "config.provider.custom":
+			slot = config.SecretKeyCustomAPIKey
+		default:
+			slot = config.VendorFallbackSecretKeyForURL(ep)
+		}
+		source = primary.Source
+	case config.ProviderOpenAI:
+		proto = config.CustomProtocolOpenAI
+		ep = normalizeClassicEndpoint("https://api.openai.com/v1", proto)
+		model = fbModel
+		if model == "" {
+			model = "gpt-4o-mini"
+		}
+		slot = config.SecretKeyOpenAIAPIKey
+		source = "vendor_fallback_secondary"
+	case config.ProviderGemini:
+		proto = config.CustomProtocolOpenAI
+		ep = normalizeClassicEndpoint("https://generativelanguage.googleapis.com/v1beta/openai", proto)
+		model = fbModel
+		if model == "" {
+			model = "gemini-2.5-flash"
+		}
+		slot = config.SecretKeyGeminiAPIKey
+		source = "vendor_fallback_secondary"
+	case config.ProviderQwen:
+		var baseURL string
+		switch cfg.Provider.QwenRegion {
+		case "", config.QwenRegionCN:
+			baseURL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+		case config.QwenRegionIntl:
+			baseURL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+		default:
+			return resolvedClassicPlanner{}, false
+		}
+		proto = config.CustomProtocolOpenAI
+		ep = normalizeClassicEndpoint(baseURL, proto)
+		model = fbModel
+		if model == "" {
+			model = "qwen3.5-plus"
+		}
+		slot = config.SecretKeyQwenAPIKey
+		source = "vendor_fallback_secondary"
+	case config.ProviderCustom:
+		proto = cfg.Provider.EffectiveCustomProtocol()
+		ep = normalizeClassicEndpoint(cfg.Provider.CustomBaseURL, proto)
+		model = fbModel
+		if model == "" {
+			model = strings.TrimSpace(cfg.Provider.CustomModel)
+		}
+		if ep == "" || model == "" {
+			return resolvedClassicPlanner{}, false
+		}
+		slot = config.SecretKeyCustomAPIKey
+		source = "config.provider.custom"
+	default:
+		return resolvedClassicPlanner{}, false
+	}
+
+	if strings.EqualFold(ep, primary.Endpoint) && strings.EqualFold(model, primary.Model) {
+		return resolvedClassicPlanner{}, false
+	}
+	key, err := readKey(slot, ep)
+	if err != nil {
+		sameVendorOrEndpoint := fbProvider == "" || fbProvider == config.ProviderMock || fbProvider == cfg.Provider.Active
+		if sameVendorOrEndpoint && sameOriginHost(ep, primary.Endpoint) && len(primary.APIKey) > 0 &&
+			(fbProvider == "" || fbProvider == config.ProviderMock || config.VendorFallbackSecretKeyForURL(ep) == "") {
+			key = bytes.Clone(primary.APIKey)
+		} else {
+			return resolvedClassicPlanner{}, false
+		}
+	}
+	return resolvedClassicPlanner{
+		Protocol:    proto,
+		Endpoint:    ep,
+		Model:       model,
+		APIKey:      key,
+		Source:      source,
+		ServiceTier: openAIServiceTierForEndpoint(cfg, ep, proto),
+	}, true
 }

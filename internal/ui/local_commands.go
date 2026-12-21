@@ -26,6 +26,8 @@ const (
 	LocalCmdStop
 	LocalCmdShowNumbers
 	LocalCmdHideNumbers
+	LocalCmdLockWindow
+	LocalCmdUnlockWindow
 )
 
 // String returns a stable identifier for logging and diagnostics.
@@ -61,6 +63,10 @@ func (a LocalCommandAction) String() string {
 		return "show_numbers"
 	case LocalCmdHideNumbers:
 		return "hide_numbers"
+	case LocalCmdLockWindow:
+		return "lock_window"
+	case LocalCmdUnlockWindow:
+		return "unlock_window"
 	default:
 		return "none"
 	}
@@ -242,6 +248,36 @@ var localCommandLookup = map[string]LocalCommandAction{
 	"关闭编号":           LocalCmdHideNumbers,
 	"隱藏編號":           LocalCmdHideNumbers,
 	"關閉編號":           LocalCmdHideNumbers,
+
+	// Single-window scope lock / unlock (v0.7.10)
+	"use this window":        LocalCmdLockWindow,
+	"lock window":            LocalCmdLockWindow,
+	"one window only":        LocalCmdLockWindow,
+	"仅限当前窗口":                 LocalCmdLockWindow,
+	"锁定当前窗口":                 LocalCmdLockWindow,
+	"僅限目前視窗":                 LocalCmdLockWindow,
+	"鎖定目前視窗":                 LocalCmdLockWindow,
+	"このウィンドウのみ":              LocalCmdLockWindow,
+	"ウィンドウをロック":              LocalCmdLockWindow,
+	"nur ein fenster":        LocalCmdLockWindow,
+	"fenster sperren":        LocalCmdLockWindow,
+	"이 창만 사용":                LocalCmdLockWindow,
+	"창 잠금":                   LocalCmdLockWindow,
+	"solo una ventana":       LocalCmdLockWindow,
+	"bloquear ventana":       LocalCmdLockWindow,
+	"une seule fenêtre":      LocalCmdLockWindow,
+	"verrouiller fenêtre":    LocalCmdLockWindow,
+	"unlock window":          LocalCmdUnlockWindow,
+	"all windows":            LocalCmdUnlockWindow,
+	"解除窗口锁定":                 LocalCmdUnlockWindow,
+	"取消窗口锁定":                 LocalCmdUnlockWindow,
+	"解除視窗鎖定":                 LocalCmdUnlockWindow,
+	"取消視窗鎖定":                 LocalCmdUnlockWindow,
+	"ウィンドウロック解除":             LocalCmdUnlockWindow,
+	"fenstersperre aufheben": LocalCmdUnlockWindow,
+	"창 잠금 해제":                LocalCmdUnlockWindow,
+	"desbloquear ventana":    LocalCmdUnlockWindow,
+	"déverrouiller fenêtre":  LocalCmdUnlockWindow,
 }
 
 func normalizeLocalCommandInput(raw string) string {
@@ -312,6 +348,8 @@ var localCommandConfirmEN = map[LocalCommandAction]string{
 	LocalCmdStop:          "Stopped immediately",
 	LocalCmdShowNumbers:   "Showing numbered controls",
 	LocalCmdHideNumbers:   "Numbers hidden",
+	LocalCmdLockWindow:    "Locked to the current window only",
+	LocalCmdUnlockWindow:  "Window lock released",
 }
 
 var localCommandConfirmZH = map[LocalCommandAction]string{
@@ -330,6 +368,8 @@ var localCommandConfirmZH = map[LocalCommandAction]string{
 	LocalCmdStop:          "已立即停止",
 	LocalCmdShowNumbers:   "已显示控件编号",
 	LocalCmdHideNumbers:   "已隐藏编号",
+	LocalCmdLockWindow:    "已锁定当前窗口，仅在该窗口内操作",
+	LocalCmdUnlockWindow:  "已解除单窗口锁定",
 }
 
 var localCommandConfirmZHTW = map[LocalCommandAction]string{
@@ -348,6 +388,8 @@ var localCommandConfirmZHTW = map[LocalCommandAction]string{
 	LocalCmdStop:          "已立即停止",
 	LocalCmdShowNumbers:   "已顯示控制項編號",
 	LocalCmdHideNumbers:   "已隱藏編號",
+	LocalCmdLockWindow:    "已鎖定目前視窗，僅在該視窗內操作",
+	LocalCmdUnlockWindow:  "已解除單視窗鎖定",
 }
 
 var localCommandConfirmJA = map[LocalCommandAction]string{
@@ -366,6 +408,8 @@ var localCommandConfirmJA = map[LocalCommandAction]string{
 	LocalCmdStop:          "すぐに停止しました",
 	LocalCmdShowNumbers:   "コントロール番号を表示しました",
 	LocalCmdHideNumbers:   "番号を非表示にしました",
+	LocalCmdLockWindow:    "現在のウィンドウのみにロックしました",
+	LocalCmdUnlockWindow:  "ウィンドウロックを解除しました",
 }
 
 var localCommandConfirmDE = map[LocalCommandAction]string{
@@ -384,6 +428,8 @@ var localCommandConfirmDE = map[LocalCommandAction]string{
 	LocalCmdStop:          "Sofort gestoppt",
 	LocalCmdShowNumbers:   "Nummern werden angezeigt",
 	LocalCmdHideNumbers:   "Nummern ausgeblendet",
+	LocalCmdLockWindow:    "Auf das aktuelle Fenster beschränkt",
+	LocalCmdUnlockWindow:  "Fenstersperre aufgehoben",
 }
 
 var localCommandConfirmKO = map[LocalCommandAction]string{
@@ -402,6 +448,8 @@ var localCommandConfirmKO = map[LocalCommandAction]string{
 	LocalCmdStop:          "즉시 중지했습니다",
 	LocalCmdShowNumbers:   "컨트롤 번호를 표시했습니다",
 	LocalCmdHideNumbers:   "번호를 숨겼습니다",
+	LocalCmdLockWindow:    "현재 창으로만 범위를 잠갔습니다",
+	LocalCmdUnlockWindow:  "창 잠금을 해제했습니다",
 }
 
 var localCommandConfirmES = map[LocalCommandAction]string{
@@ -420,6 +468,8 @@ var localCommandConfirmES = map[LocalCommandAction]string{
 	LocalCmdStop:          "Detenido de inmediato",
 	LocalCmdShowNumbers:   "Mostrando números en pantalla",
 	LocalCmdHideNumbers:   "Números ocultos",
+	LocalCmdLockWindow:    "Bloqueado solo a la ventana actual",
+	LocalCmdUnlockWindow:  "Bloqueo de ventana liberado",
 }
 
 var localCommandConfirmFR = map[LocalCommandAction]string{
@@ -438,6 +488,8 @@ var localCommandConfirmFR = map[LocalCommandAction]string{
 	LocalCmdStop:          "Arrêté immédiatement",
 	LocalCmdShowNumbers:   "Numéros affichés",
 	LocalCmdHideNumbers:   "Numéros masqués",
+	LocalCmdLockWindow:    "Verrouillé sur la fenêtre actuelle",
+	LocalCmdUnlockWindow:  "Verrouillage de fenêtre levé",
 }
 
 // LocalCommandCheatSheet returns the ordered list of all 15 M1-safe local commands for
@@ -462,6 +514,8 @@ func LocalCommandCheatSheet(lang Language) []LocalCommandHelpItem {
 			{Action: LocalCmdStop, Phrase: "停止", Description: "紧急停止当前任务并清空标注", Category: "控制"},
 			{Action: LocalCmdShowNumbers, Phrase: "显示编号", Description: "为当前窗口的可点击控件标出数字编号", Category: "标注"},
 			{Action: LocalCmdHideNumbers, Phrase: "隐藏编号", Description: "关闭并清除屏幕上的所有数字编号", Category: "标注"},
+			{Action: LocalCmdLockWindow, Phrase: "仅限当前窗口", Description: "将受控执行锁定到当前前台窗口", Category: "控制"},
+			{Action: LocalCmdUnlockWindow, Phrase: "解除窗口锁定", Description: "解除单窗口执行作用域锁", Category: "控制"},
 		}
 	case LangZHTW:
 		return []LocalCommandHelpItem{
@@ -480,6 +534,8 @@ func LocalCommandCheatSheet(lang Language) []LocalCommandHelpItem {
 			{Action: LocalCmdStop, Phrase: "停止 / stop", Description: "緊急停止目前任務並清空標註", Category: "控制"},
 			{Action: LocalCmdShowNumbers, Phrase: "显示编号 / show numbers", Description: "為目前視窗的可點擊控制項標出數字編號", Category: "標註"},
 			{Action: LocalCmdHideNumbers, Phrase: "隐藏编号 / hide numbers", Description: "關閉並清除螢幕上的所有數字編號", Category: "標註"},
+			{Action: LocalCmdLockWindow, Phrase: "僅限目前視窗 / use this window", Description: "將受控執行鎖定到目前前景視窗", Category: "控制"},
+			{Action: LocalCmdUnlockWindow, Phrase: "解除視窗鎖定 / unlock window", Description: "解除單視窗執行作用域鎖", Category: "控制"},
 		}
 	case LangJA:
 		return []LocalCommandHelpItem{
@@ -498,6 +554,8 @@ func LocalCommandCheatSheet(lang Language) []LocalCommandHelpItem {
 			{Action: LocalCmdStop, Phrase: "stop", Description: "即座に停止してマークを消去する", Category: "制御"},
 			{Action: LocalCmdShowNumbers, Phrase: "show numbers", Description: "操作可能な要素に番号を表示する", Category: "マーク"},
 			{Action: LocalCmdHideNumbers, Phrase: "hide numbers", Description: "画面上の番号を非表示にして消去する", Category: "マーク"},
+			{Action: LocalCmdLockWindow, Phrase: "use this window", Description: "現在の前面ウィンドウのみに操作範囲をロックする", Category: "制御"},
+			{Action: LocalCmdUnlockWindow, Phrase: "unlock window", Description: "単一ウィンドウロックを解除する", Category: "制御"},
 		}
 	case LangDE:
 		return []LocalCommandHelpItem{
@@ -516,6 +574,8 @@ func LocalCommandCheatSheet(lang Language) []LocalCommandHelpItem {
 			{Action: LocalCmdStop, Phrase: "stop", Description: "Sofort stoppen und Markierungen löschen", Category: "Steuerung"},
 			{Action: LocalCmdShowNumbers, Phrase: "show numbers", Description: "Klickbare Elemente im Fenster nummerieren", Category: "Marken"},
 			{Action: LocalCmdHideNumbers, Phrase: "hide numbers", Description: "Alle Nummern auf dem Bildschirm ausblenden", Category: "Marken"},
+			{Action: LocalCmdLockWindow, Phrase: "use this window", Description: "Ausführung auf das aktuelle Fenster beschränken", Category: "Steuerung"},
+			{Action: LocalCmdUnlockWindow, Phrase: "unlock window", Description: "Einzelfenster-Sperre aufheben", Category: "Steuerung"},
 		}
 	case LangKO:
 		return []LocalCommandHelpItem{
@@ -534,6 +594,8 @@ func LocalCommandCheatSheet(lang Language) []LocalCommandHelpItem {
 			{Action: LocalCmdStop, Phrase: "stop", Description: "즉시 중지하고 표시 모두 지우기", Category: "제어"},
 			{Action: LocalCmdShowNumbers, Phrase: "show numbers", Description: "활성 창의 클릭 가능한 항목에 번호 표시", Category: "표시"},
 			{Action: LocalCmdHideNumbers, Phrase: "hide numbers", Description: "화면에 표시된 모든 번호 숨기기", Category: "표시"},
+			{Action: LocalCmdLockWindow, Phrase: "use this window", Description: "제어 실행 범위를 현재 창으로 잠그기", Category: "제어"},
+			{Action: LocalCmdUnlockWindow, Phrase: "unlock window", Description: "단일 창 잠금 해제", Category: "제어"},
 		}
 	case LangES:
 		return []LocalCommandHelpItem{
@@ -552,6 +614,8 @@ func LocalCommandCheatSheet(lang Language) []LocalCommandHelpItem {
 			{Action: LocalCmdStop, Phrase: "stop", Description: "Detener de inmediato y borrar marcas", Category: "Control"},
 			{Action: LocalCmdShowNumbers, Phrase: "show numbers", Description: "Numerar controles clicables en la ventana", Category: "Marcas"},
 			{Action: LocalCmdHideNumbers, Phrase: "hide numbers", Description: "Ocultar y borrar todos los números", Category: "Marcas"},
+			{Action: LocalCmdLockWindow, Phrase: "use this window", Description: "Limitar la ejecución solo a la ventana actual", Category: "Control"},
+			{Action: LocalCmdUnlockWindow, Phrase: "unlock window", Description: "Liberar el bloqueo de ventana única", Category: "Control"},
 		}
 	case LangFR:
 		return []LocalCommandHelpItem{
@@ -570,6 +634,8 @@ func LocalCommandCheatSheet(lang Language) []LocalCommandHelpItem {
 			{Action: LocalCmdStop, Phrase: "stop", Description: "Arrêter immédiatement et effacer les repères", Category: "Contrôle"},
 			{Action: LocalCmdShowNumbers, Phrase: "show numbers", Description: "Numéroter les contrôles cliquables actifs", Category: "Repères"},
 			{Action: LocalCmdHideNumbers, Phrase: "hide numbers", Description: "Masquer et effacer tous les numéros", Category: "Repères"},
+			{Action: LocalCmdLockWindow, Phrase: "use this window", Description: "Limiter l'exécution à la fenêtre actuelle", Category: "Contrôle"},
+			{Action: LocalCmdUnlockWindow, Phrase: "unlock window", Description: "Lever le verrouillage de fenêtre unique", Category: "Contrôle"},
 		}
 	default:
 		return []LocalCommandHelpItem{
@@ -588,6 +654,8 @@ func LocalCommandCheatSheet(lang Language) []LocalCommandHelpItem {
 			{Action: LocalCmdStop, Phrase: "stop", Description: "Stop immediately and clear marks", Category: "Control"},
 			{Action: LocalCmdShowNumbers, Phrase: "show numbers", Description: "Number clickable controls in the active window", Category: "Marks"},
 			{Action: LocalCmdHideNumbers, Phrase: "hide numbers", Description: "Hide and clear all numbered control badges", Category: "Marks"},
+			{Action: LocalCmdLockWindow, Phrase: "use this window", Description: "Lock controlled execution to the current window only", Category: "Control"},
+			{Action: LocalCmdUnlockWindow, Phrase: "unlock window", Description: "Release the single-window scope lock", Category: "Control"},
 		}
 	}
 }

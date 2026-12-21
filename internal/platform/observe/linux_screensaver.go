@@ -13,7 +13,7 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
-const linuxScreenSaverTimeout = 150 * time.Millisecond
+const linuxScreenSaverTimeout = 350 * time.Millisecond
 
 type screenSaverTarget struct {
 	busName string
@@ -90,7 +90,7 @@ func cachedSystemBus() (*dbus.Conn, error) {
 
 // linuxScreenSaverLocked checks org.freedesktop.ScreenSaver, org.gnome.ScreenSaver,
 // org.xfce.ScreenSaver on the cached session D-Bus, and org.freedesktop.login1 LockedHint
-// on the cached system D-Bus (when available), each with a tight 150ms timeout.
+// on the cached system D-Bus (when available), each with a tight 350ms timeout.
 // It fails closed (returns true) when DBUS_SESSION_BUS_ADDRESS is set yet connecting fails,
 // or when any lock provider reports active or errors unexpectedly. It returns false only
 // when no session bus address exists (bare headless/Xvfb) or when queried providers are
@@ -169,15 +169,26 @@ func checkLogin1LockedWithConn(ctx context.Context, sysConn *dbus.Conn, sessionI
 		call = mgr.CallWithContext(callCtx, "org.freedesktop.login1.Manager.GetSessionByPID", 0, pid)
 	}
 	if call.Err != nil {
-		if isDBusServiceAbsentError(call.Err) {
+		if sessionID == "" && isLogin1NoSessionForPIDError(call.Err) {
+			fallbackPath, fallbackPresent, fallbackErr := lookupLogin1UserDisplaySession(callCtx, sysConn)
+			if fallbackErr != nil {
+				return true, true, fallbackErr
+			}
+			if !fallbackPresent || fallbackPath == "" {
+				return false, false, nil
+			}
+			sessionPath = fallbackPath
+		} else if isDBusServiceAbsentError(call.Err) {
 			return false, false, nil
+		} else {
+			return true, true, call.Err
 		}
-		return true, true, call.Err
+	} else {
+		if err := call.Store(&sessionPath); err != nil {
+			return true, true, err
+		}
 	}
-	if err := call.Store(&sessionPath); err != nil {
-		return true, true, err
-	}
-	if sessionPath == "" {
+	if sessionPath == "" || sessionPath == "/" {
 		return false, false, nil
 	}
 
@@ -200,6 +211,63 @@ func checkLogin1LockedWithConn(ctx context.Context, sysConn *dbus.Conn, sessionI
 	return val, true, nil
 }
 
+func lookupLogin1UserDisplaySession(ctx context.Context, sysConn *dbus.Conn) (dbus.ObjectPath, bool, error) {
+	var dispVariant dbus.Variant
+	userObj := sysConn.Object("org.freedesktop.login1", "/org/freedesktop/login1/user/self")
+	propCall := userObj.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, "org.freedesktop.login1.User", "Display")
+	if propCall.Err != nil {
+		if isDBusServiceAbsentError(propCall.Err) {
+			return "", false, nil
+		}
+		return "", true, propCall.Err
+	}
+	if err := propCall.Store(&dispVariant); err != nil {
+		return "", true, err
+	}
+	sessPath := parseLogin1DisplaySessionPath(dispVariant)
+	if sessPath == "" {
+		return "", false, nil
+	}
+	return sessPath, true, nil
+}
+
+func parseLogin1DisplaySessionPath(v dbus.Variant) dbus.ObjectPath {
+	val := v.Value()
+	if val == nil {
+		return ""
+	}
+	if items, ok := val.([]any); ok && len(items) >= 2 {
+		id, _ := items[0].(string)
+		if strings.TrimSpace(id) == "" {
+			return ""
+		}
+		if p, ok := items[1].(dbus.ObjectPath); ok && p != "" && p != "/" {
+			return p
+		}
+		if s, ok := items[1].(string); ok && strings.HasPrefix(s, "/") && s != "/" {
+			return dbus.ObjectPath(s)
+		}
+	}
+	return ""
+}
+
+func isLogin1NoSessionForPIDError(err error) bool {
+	var dbusErr dbus.Error
+	if !errors.As(err, &dbusErr) {
+		return false
+	}
+	switch dbusErr.Name {
+	case "org.freedesktop.login1.NoSessionForPID",
+		"org.freedesktop.login1.Error.NoSessionForPID",
+		"org.freedesktop.login1.NoSuchSession",
+		"org.freedesktop.login1.Error.NoSuchSession",
+		"org.freedesktop.DBus.Error.InvalidArgs":
+		return true
+	default:
+		return false
+	}
+}
+
 func isDBusServiceAbsentError(err error) bool {
 	var dbusErr dbus.Error
 	if !errors.As(err, &dbusErr) {
@@ -212,8 +280,18 @@ func isDBusServiceAbsentError(err error) bool {
 		"org.freedesktop.DBus.Error.UnknownInterface",
 		"org.freedesktop.DBus.Error.UnknownMethod",
 		"org.freedesktop.DBus.Error.UnknownProperty",
+		"org.freedesktop.DBus.Error.Spawn.ServiceNotFound",
+		"org.freedesktop.DBus.Error.Spawn.ChildExited",
+		"org.freedesktop.DBus.Error.Spawn.ExecFailed",
+		"org.freedesktop.DBus.Error.Spawn.Failed",
+		"org.freedesktop.DBus.Error.NotSupported",
+		"org.freedesktop.DBus.Error.InvalidArgs",
 		"org.freedesktop.login1.NoSuchSession",
-		"org.freedesktop.login1.NoSessionForPID":
+		"org.freedesktop.login1.Error.NoSuchSession",
+		"org.freedesktop.login1.NoSessionForPID",
+		"org.freedesktop.login1.Error.NoSessionForPID",
+		"org.freedesktop.login1.NoSessionForUID",
+		"org.freedesktop.login1.Error.NoSessionForUID":
 		return true
 	default:
 		return false

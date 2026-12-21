@@ -744,6 +744,33 @@ func (d *Daemon) handleIPC(ctx context.Context, vp ipc.VerifiedPrincipal, msgTyp
 			Tier: string(d.broker.ApprovalTier()),
 		}, nil
 
+	case ipc.MsgSetWindowLock:
+		if vp.Role != domain.RoleLauncher {
+			return nil, ipc.ErrForbiddenRole
+		}
+		if d.broker.IsDraining() {
+			return nil, ErrBrokerDraining
+		}
+		var req ipc.SetWindowLockRequest
+		if len(payload) > 0 {
+			if err := decodeStrictPayload(payload, &req); err != nil {
+				return nil, fmt.Errorf("broker: decode set window lock request: %w", err)
+			}
+		}
+		return d.broker.SetWindowLock(ctx, req.Enabled)
+
+	case ipc.MsgBrokerObserve:
+		if vp.Role != domain.RoleMCP && vp.Role != domain.RoleRuntime {
+			return nil, ipc.ErrForbiddenRole
+		}
+		var req ipc.BrokerObserveRequest
+		if len(payload) > 0 {
+			if err := decodeStrictPayload(payload, &req); err != nil {
+				return nil, fmt.Errorf("broker: decode broker observe request: %w", err)
+			}
+		}
+		return d.broker.Observe(ctx, vp, req)
+
 	case ipc.MsgBrokerShutdown:
 		if vp.Role != domain.RoleLauncher {
 			return nil, ipc.ErrForbiddenRole
@@ -827,6 +854,7 @@ func (d *Daemon) handleIPC(ctx context.Context, vp ipc.VerifiedPrincipal, msgTyp
 		if req.Reason == domain.RevokeHumanTakeover || req.Reason == domain.RevokeEscPause {
 			reason = req.Reason
 		}
+		d.broker.ClearWindowLock()
 		timing := d.broker.HandleTakeover(reason, req.Detail)
 		resp := ipc.EmergencyStopResponse{
 			OldEpoch: timing.OldEpoch,
@@ -849,20 +877,24 @@ func (d *Daemon) handleIPC(ctx context.Context, vp ipc.VerifiedPrincipal, msgTyp
 
 	case ipc.MsgBrokerStatus:
 		actionVisual := d.broker.LastActionVisual()
+		winLock := d.broker.WindowLock()
 		d.broker.mu.Lock()
 		owner := d.broker.writeOwnerID
 		d.broker.mu.Unlock()
 		return ipc.BrokerStatusResponse{
-			SessionID:       d.broker.sessionID,
-			Epoch:           d.broker.epochs.Current(),
-			MonitorHealthy:  d.broker.monitorHealthy.Load(),
-			ApprovalReady:   d.server.ApprovalConnected(),
-			SupervisorReady: d.supervisorConnected.Load(),
-			Draining:        d.broker.IsDraining(),
-			WriteOwnerID:    owner,
-			LedgerHasOwned:  d.broker.ledger.HasOwned(),
-			ApprovalTier:    string(d.broker.ApprovalTier()),
-			ActionVisual:    actionVisual,
+			SessionID:         d.broker.sessionID,
+			Epoch:             d.broker.epochs.Current(),
+			MonitorHealthy:    d.broker.monitorHealthy.Load(),
+			ApprovalReady:     d.server.ApprovalConnected(),
+			SupervisorReady:   d.supervisorConnected.Load(),
+			Draining:          d.broker.IsDraining(),
+			WriteOwnerID:      owner,
+			LedgerHasOwned:    d.broker.ledger.HasOwned(),
+			ApprovalTier:      string(d.broker.ApprovalTier()),
+			WindowLockEnabled: winLock.Enabled,
+			LockedWindowID:    winLock.WindowID,
+			LockedAppLabel:    winLock.AppLabel,
+			ActionVisual:      actionVisual,
 		}, nil
 
 	default:

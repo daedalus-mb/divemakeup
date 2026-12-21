@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -389,17 +390,25 @@ func resolveWindowsAppPath(cleanApp string) (string, error) {
 }
 
 func (e *windowsExecutor) Execute(ctx context.Context, act domain.Action) (domain.Outcome, error) {
+	out, _, err := e.ExecuteWithProgress(ctx, act)
+	return out, err
+}
+
+func (e *windowsExecutor) ExecuteWithProgress(ctx context.Context, act domain.Action) (domain.Outcome, broker.ExecProgress, error) {
 	if err := ctx.Err(); err != nil {
-		return domain.OutcomeNotStarted, err
+		return domain.OutcomeNotStarted, broker.ExecProgress{}, err
 	}
 	initWindowsDPIAwareness()
+	if err := checkWindowsProtectedBandOrDesktop(); err != nil {
+		return domain.OutcomeFailed, broker.ExecProgress{}, err
+	}
 
 	if actionMovesPointer(act) {
 		if err := waitForUserMouseRelease(ctx, e.opts.IsUserMouseButtonHeld); err != nil {
 			if errors.Is(err, ErrUserMouseHeld) {
-				return domain.OutcomeFailed, err
+				return domain.OutcomeFailed, broker.ExecProgress{}, err
 			}
-			return domain.OutcomeNotStarted, err
+			return domain.OutcomeNotStarted, broker.ExecProgress{}, err
 		}
 	}
 
@@ -411,36 +420,36 @@ func (e *windowsExecutor) Execute(ctx context.Context, act domain.Action) (domai
 	case domain.ActionOpenURL:
 		cleanURL, err := domain.ValidateOpenURLTarget(act.Text)
 		if err != nil {
-			return domain.OutcomeRejected, err
+			return domain.OutcomeRejected, broker.ExecProgress{}, err
 		}
 		lower := strings.ToLower(cleanURL)
 		if strings.HasPrefix(cleanURL, "-") || (!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) {
-			return domain.OutcomeRejected, fmt.Errorf("%w: only http/https URLs permitted", domain.ErrInvalidOpenURL)
+			return domain.OutcomeRejected, broker.ExecProgress{}, fmt.Errorf("%w: only http/https URLs permitted", domain.ErrInvalidOpenURL)
 		}
 		if err := shellExecuteOpen(cleanURL); err != nil {
-			return domain.OutcomeFailed, fmt.Errorf("windows open_url: %w", err)
+			return domain.OutcomeFailed, broker.ExecProgress{}, fmt.Errorf("windows open_url: %w", err)
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionOpenApp:
 		cleanApp, _, err := domain.ValidateOpenAppTarget(act.Text)
 		if err != nil {
-			return domain.OutcomeRejected, err
+			return domain.OutcomeRejected, broker.ExecProgress{}, err
 		}
 		resolved, err := resolveWindowsAppPath(cleanApp)
 		if err != nil {
-			return domain.OutcomeFailed, err
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
 		if err := shellExecuteOpen(resolved); err != nil {
-			return domain.OutcomeFailed, fmt.Errorf("windows open_app: %w", err)
+			return domain.OutcomeFailed, broker.ExecProgress{}, fmt.Errorf("windows open_app: %w", err)
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionMove:
 		if err := e.moveTo(ctx, act.TargetPoint, act.Speed); err != nil {
-			return domain.OutcomeFailed, err
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick:
 		prevFG, _, _ := procGetForegroundWindow.Call()
@@ -454,7 +463,7 @@ func (e *windowsExecutor) Execute(ctx context.Context, act domain.Action) (domai
 		}
 
 		if err := e.moveTo(ctx, act.TargetPoint, act.Speed); err != nil {
-			return domain.OutcomeFailed, err
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
 		downFlag, upFlag := winMouseFlags(act.MouseButton)
 		if act.Kind == domain.ActionRightClick {
@@ -470,7 +479,7 @@ func (e *windowsExecutor) Execute(ctx context.Context, act domain.Action) (domai
 		}
 		for i := 0; i < clicks; i++ {
 			if err := ctx.Err(); err != nil {
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
 			var downTime, upTime uint32
 			if useExplicitTimes {
@@ -478,13 +487,13 @@ func (e *windowsExecutor) Execute(ctx context.Context, act domain.Action) (domai
 				upTime = clickTimes[i*2+1]
 			}
 			if err := e.sendInputs([]winInput{makeMouseInputTimed(0, 0, 0, downFlag, downTime, extra)}); err != nil {
-				return domain.OutcomeFailed, err
+				return domain.OutcomeFailed, broker.ExecProgress{}, err
 			}
 			if act.Hold && i == clicks-1 {
-				return domain.OutcomeSubmitted, nil
+				return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 			}
 			if err := e.sendInputs([]winInput{makeMouseInputTimed(0, 0, 0, upFlag, upTime, extra)}); err != nil {
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
 		}
 		// Wait for cross-monitor focus handoff while automation guard stays active so immediate
@@ -492,31 +501,31 @@ func (e *windowsExecutor) Execute(ctx context.Context, act domain.Action) (domai
 		if targetMon != 0 && prevMon != 0 && targetMon != prevMon {
 			e.waitForCrossMonitorFocus(ctx, prevFG, packedPt)
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionDrag:
 		if err := e.moveTo(ctx, act.TargetPoint, act.Speed); err != nil {
-			return domain.OutcomeFailed, err
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
 		if err := e.sendInputs([]winInput{makeMouseInput(0, 0, 0, mouseEventfLeftDown, extra)}); err != nil {
-			return domain.OutcomeFailed, err
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
 		if err := e.moveTo(ctx, act.EndPoint, act.Speed); err != nil {
 			_ = e.sendInputs([]winInput{makeMouseInput(0, 0, 0, mouseEventfLeftUp, extra)})
-			return domain.OutcomeUnknown, err
+			return domain.OutcomeUnknown, broker.ExecProgress{}, err
 		}
 		if !act.Hold {
 			if err := e.sendInputs([]winInput{makeMouseInput(0, 0, 0, mouseEventfLeftUp, extra)}); err != nil {
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionScroll:
 		// Move pointer onto verified target point before scrolling so wheel events cannot spill onto background windows (Pi P1-2).
 		if act.TargetPoint.X != 0 || act.TargetPoint.Y != 0 {
 			if err := e.moveTo(ctx, act.TargetPoint, act.Speed); err != nil {
-				return domain.OutcomeFailed, err
+				return domain.OutcomeFailed, broker.ExecProgress{}, err
 			}
 		}
 		var batch []winInput
@@ -527,17 +536,17 @@ func (e *windowsExecutor) Execute(ctx context.Context, act domain.Action) (domai
 			batch = append(batch, makeMouseInput(0, 0, uint32(dx*wheelDelta), mouseEventfHWheel, extra))
 		}
 		if err := e.sendInputs(batch); err != nil {
-			return domain.OutcomeFailed, err
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionPress:
 		if len(act.Keys) != 1 {
-			return domain.OutcomeRejected, broker.ErrUnsupportedAction
+			return domain.OutcomeRejected, broker.ExecProgress{}, broker.ErrUnsupportedAction
 		}
 		vk, ext, ok := winVirtualKey(act.Keys[0])
 		if !ok {
-			return domain.OutcomeRejected, fmt.Errorf("%w: unknown windows key %q", broker.ErrUnsupportedAction, act.Keys[0])
+			return domain.OutcomeRejected, broker.ExecProgress{}, fmt.Errorf("%w: unknown windows key %q", broker.ErrUnsupportedAction, act.Keys[0])
 		}
 		var flags uint32
 		if ext {
@@ -545,20 +554,20 @@ func (e *windowsExecutor) Execute(ctx context.Context, act domain.Action) (domai
 		}
 		if sent, err := e.sendInputsCount([]winInput{makeKeyInput(vk, 0, flags, extra)}); err != nil {
 			if sent > 0 {
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
-			return domain.OutcomeFailed, err
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
 		if !act.Hold {
 			if err := e.sendInputs([]winInput{makeKeyInput(vk, 0, flags|keyEventfKeyUp, extra)}); err != nil {
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionHotkey:
 		if len(act.Keys) == 0 {
-			return domain.OutcomeRejected, broker.ErrUnsupportedAction
+			return domain.OutcomeRejected, broker.ExecProgress{}, broker.ErrUnsupportedAction
 		}
 		type vkEntry struct {
 			vk  uint16
@@ -568,7 +577,7 @@ func (e *windowsExecutor) Execute(ctx context.Context, act domain.Action) (domai
 		for _, k := range act.Keys {
 			vk, ext, ok := winVirtualKey(k)
 			if !ok {
-				return domain.OutcomeRejected, fmt.Errorf("%w: unknown windows key %q", broker.ErrUnsupportedAction, k)
+				return domain.OutcomeRejected, broker.ExecProgress{}, fmt.Errorf("%w: unknown windows key %q", broker.ErrUnsupportedAction, k)
 			}
 			entries = append(entries, vkEntry{vk: vk, ext: ext})
 		}
@@ -605,50 +614,74 @@ func (e *windowsExecutor) Execute(ctx context.Context, act domain.Action) (domai
 					rel = append(rel, makeKeyInput(entries[i].vk, 0, f, extra))
 				}
 				_ = e.sendInputs(rel)
-				return domain.OutcomeUnknown, err
+				return domain.OutcomeUnknown, broker.ExecProgress{}, err
 			}
-			return domain.OutcomeFailed, err
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionText:
-		if shouldUseClipboardFastPaste(act.Text) {
+		if shouldUseClipboardFastPasteForChunkedTyping(act.Text) {
+			if err := ctx.Err(); err != nil {
+				return domain.OutcomeNotStarted, broker.ExecProgress{}, err
+			}
 			handled, pErr := e.tryPasteText(ctx, act.Text, extra)
 			if handled {
 				if pErr != nil {
-					return domain.OutcomeUnknown, pErr
+					return domain.OutcomeUnknown, broker.ExecProgress{ProgressUnconfirmed: true}, pErr
 				}
-				return domain.OutcomeSubmitted, nil
+				return domain.OutcomeSubmitted, broker.ExecProgress{DispatchedRunes: utf8.RuneCountInString(act.Text)}, nil
 			}
 		}
-		u16 := utf16.Encode([]rune(act.Text))
-		batch := make([]winInput, 0, len(u16)*2)
-		for _, code := range u16 {
-			batch = append(batch,
-				makeKeyInput(0, code, keyEventfUnicode, extra),
-				makeKeyInput(0, code, keyEventfUnicode|keyEventfKeyUp, extra),
-			)
-		}
-		if sent, err := e.sendInputsCount(batch); err != nil {
-			if sent > 0 {
-				if sent%2 == 1 {
-					code := u16[(sent-1)/2]
-					_ = e.sendInputs([]winInput{makeKeyInput(0, code, keyEventfUnicode|keyEventfKeyUp, extra)})
+		dispatched, unconfirmed, err := typeUTF16Chunks(
+			ctx,
+			act.Text,
+			false,
+			func(chunk []uint16) (int, error) {
+				if bandErr := checkWindowsProtectedBandOrDesktop(); bandErr != nil {
+					return 0, bandErr
 				}
-				return domain.OutcomeUnknown, err
+				batch := make([]winInput, 0, len(chunk)*2)
+				for _, code := range chunk {
+					batch = append(batch,
+						makeKeyInput(0, code, keyEventfUnicode, extra),
+						makeKeyInput(0, code, keyEventfUnicode|keyEventfKeyUp, extra),
+					)
+				}
+				sent, sErr := e.sendInputsCount(batch)
+				if sErr != nil {
+					if sent > 0 && sent%2 == 1 {
+						code := chunk[(sent-1)/2]
+						_ = e.sendInputs([]winInput{makeKeyInput(0, code, keyEventfUnicode|keyEventfKeyUp, extra)})
+					}
+					if sent <= 0 {
+						return 0, sErr
+					}
+					return (sent + 1) / 2, sErr
+				}
+				return len(chunk), nil
+			},
+			sleepContext,
+		)
+		if err != nil {
+			if dispatched == 0 && errors.Is(err, context.Canceled) {
+				return domain.OutcomeUnknown, broker.ExecProgress{DispatchedRunes: 0, ProgressUnconfirmed: true}, err
 			}
-			return domain.OutcomeFailed, err
+			if dispatched == 0 && errors.Is(err, ErrWindowsProtectedBandOrDesktop) {
+				return domain.OutcomeFailed, broker.ExecProgress{DispatchedRunes: 0, ProgressUnconfirmed: false}, err
+			}
+			return domain.OutcomeUnknown, broker.ExecProgress{DispatchedRunes: dispatched, ProgressUnconfirmed: unconfirmed}, err
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{DispatchedRunes: dispatched}, nil
 
 	case domain.ActionFocusWindow:
 		if err := e.focusWindow(ctx, act.TargetWindowID, act.TargetPID); err != nil {
-			return domain.OutcomeFailed, err
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
 		}
-		return domain.OutcomeSubmitted, nil
+		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	default:
-		return domain.OutcomeRejected, broker.ErrUnsupportedAction
+		return domain.OutcomeRejected, broker.ExecProgress{}, broker.ErrUnsupportedAction
 	}
 }
 

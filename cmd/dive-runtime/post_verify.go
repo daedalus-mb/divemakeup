@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"image"
 	"image/jpeg"
+	"math"
+	"runtime"
 
 	"github.com/web-casa/divemakeup/internal/domain"
+	"github.com/web-casa/divemakeup/internal/media"
 )
 
 const (
@@ -40,8 +43,18 @@ func verifyClassicPostActionWithPolicy(before, after domain.ObservationSnapshot,
 		return false, "post-action screenshot missing"
 	}
 
-	if ok, reason := classifyObservablePostActionChange(before, after, act); ok {
+	ok, reason := classifyObservablePostActionChange(before, after, act)
+	if ok {
 		return true, reason
+	}
+
+	// Scroll actions with screenshots present MUST pass directional 9-line verification and
+	// never fall through to generic subtle/non-visual acceptance.
+	if act.Kind == domain.ActionScroll && len(before.EncodedJPEG) > 0 && len(after.EncodedJPEG) > 0 {
+		if reason != "" {
+			return false, reason
+		}
+		return false, "post-action scroll produced no directional content displacement (boundary or static region)"
 	}
 
 	if isSubtleOrNonVisualAction(act.Kind) || (!expectScreenshots && (len(before.EncodedJPEG) == 0 || len(after.EncodedJPEG) == 0)) {
@@ -56,6 +69,44 @@ func hasObservablePostActionChange(before, after domain.ObservationSnapshot, act
 }
 
 func classifyObservablePostActionChange(before, after domain.ObservationSnapshot, act domain.Action) (bool, string) {
+	// Directional 9-line pixel scroll verification MUST run BEFORE generic window/digest/patch
+	// checks so a caret blink, clock tick, or reversed bounce cannot falsely verify a scroll.
+	if act.Kind == domain.ActionScroll && len(before.EncodedJPEG) > 0 && len(after.EncodedJPEG) > 0 {
+		beforeImg, bErr := jpeg.Decode(bytes.NewReader(before.EncodedJPEG))
+		afterImg, aErr := jpeg.Decode(bytes.NewReader(after.EncodedJPEG))
+		if bErr != nil || aErr != nil || beforeImg == nil || afterImg == nil ||
+			beforeImg.Bounds().Empty() || afterImg.Bounds().Empty() {
+			return false, "post-action scroll screenshot decode failed"
+		}
+		b := beforeImg.Bounds()
+		cx := b.Min.X + b.Dx()/2
+		cy := b.Min.Y + b.Dy()/2
+		if act.TargetPoint.Valid() && !act.CoordinateLess && (act.TargetPoint.X != 0 || act.TargetPoint.Y != 0) {
+			if px, py, ok := mapDesktopPointForDisplay(act.TargetPoint, act.DisplayID, before, b); ok {
+				cx, cy = px, py
+			}
+		}
+		sx, sy := media.ExpectedContentShiftForScroll(act)
+		sv := media.VerifyScrollDirection(beforeImg, afterImg, cx, cy, sx, sy)
+		switch sv.Status {
+		case media.ScrollVerified:
+			return true, "post-action 9-line scroll direction verified"
+		case media.ScrollLargeJumpUnmatched:
+			if hasGlobalFrameChange(beforeImg, afterImg) {
+				return true, "post-action large scroll jump confirmed"
+			}
+			return false, "post-action scroll produced no directional content displacement (boundary or static region)"
+		case media.ScrollReversed:
+			return false, "post-action scroll moved opposite to requested direction"
+		case media.ScrollNoDirectionalShift:
+			return false, "post-action scroll produced no directional content displacement (boundary or static region)"
+		case media.ScrollInconclusiveLowContrast:
+			return false, "scroll direction inconclusive on low-contrast surface"
+		default:
+			return false, "scroll direction inconclusive on low-contrast surface"
+		}
+	}
+
 	windowChanged := after.ActiveWindow.WindowID != before.ActiveWindow.WindowID ||
 		after.ActiveWindow.Title != before.ActiveWindow.Title ||
 		after.ActiveWindow.Bounds != before.ActiveWindow.Bounds ||
@@ -78,7 +129,7 @@ func classifyObservablePostActionChange(before, after domain.ObservationSnapshot
 		if bErr == nil && aErr == nil && beforeImg != nil && afterImg != nil &&
 			!beforeImg.Bounds().Empty() && !afterImg.Bounds().Empty() {
 			if act.TargetPoint.Valid() && isPointerPostVerifyAction(act.Kind) {
-				if px, py, ok := mapDesktopPointToFramePx(act.TargetPoint, before, beforeImg.Bounds()); ok {
+				if px, py, ok := mapDesktopPointForDisplay(act.TargetPoint, act.DisplayID, before, beforeImg.Bounds()); ok {
 					if hasLocalPatchChange(beforeImg, afterImg, px, py) {
 						return true, "post-action observation confirmed local target visual change"
 					}
@@ -112,24 +163,60 @@ func isSubtleOrNonVisualAction(kind domain.ActionKind) bool {
 }
 
 func mapDesktopPointToFramePx(pt domain.Point, obs domain.ObservationSnapshot, imgBounds image.Rectangle) (int, int, bool) {
+	return mapDesktopPointForDisplay(pt, "", obs, imgBounds)
+}
+
+func mapDesktopPointForDisplay(pt domain.Point, displayID string, obs domain.ObservationSnapshot, imgBounds image.Rectangle) (int, int, bool) {
 	if !pt.Valid() || imgBounds.Empty() {
 		return 0, 0, false
 	}
+	physicalSpace := domain.DesktopUsesPhysicalCoords(runtime.GOOS)
+
+	// Full multi-tile, rotation-aware, Retina-scaled mapping via domain.CompositionLayout.
+	if len(obs.Layout.Tiles) > 0 && obs.Layout.Validate() == nil {
+		targetDisplay := displayID
+		if targetDisplay == "" {
+			for _, tile := range obs.Layout.Tiles {
+				if tile.ContainsDesktopPoint(pt, physicalSpace) {
+					targetDisplay = tile.DisplayID
+					break
+				}
+			}
+		}
+		if targetDisplay != "" {
+			if mp, err := obs.Layout.MapDesktopPointToModel(targetDisplay, pt, physicalSpace); err == nil {
+				sx := float64(imgBounds.Dx()) / obs.Layout.EncodedSize.Width
+				sy := float64(imgBounds.Dy()) / obs.Layout.EncodedSize.Height
+				fx := int(math.Round(mp.X * sx))
+				fy := int(math.Round(mp.Y * sy))
+				return imgBounds.Min.X + fx, imgBounds.Min.Y + fy, true
+			}
+		}
+	}
+
+	// Minimal fixture fallback for incomplete single-tile layouts (e.g. Authorized/EncodedSize unset).
 	if len(obs.Layout.Tiles) == 1 {
 		tile := obs.Layout.Tiles[0]
 		content := tile.ContentTileRect()
 		if !content.Valid() {
 			content = tile.TileRect
 		}
-		if content.Valid() && tile.LogicalBounds.Valid() {
-			lx := (pt.X - tile.LogicalBounds.X) / tile.LogicalBounds.Width
-			ly := (pt.Y - tile.LogicalBounds.Y) / tile.LogicalBounds.Height
-			fx := int(content.X + lx*content.Width)
-			fy := int(content.Y + ly*content.Height)
+		bounds := tile.LogicalBounds
+		if physicalSpace && tile.PhysicalBounds.Valid() {
+			bounds = tile.PhysicalBounds
+		}
+		if !bounds.Valid() {
+			bounds = tile.PhysicalBounds
+		}
+		if content.Valid() && bounds.Valid() {
+			lx := (pt.X - bounds.X) / bounds.Width
+			ly := (pt.Y - bounds.Y) / bounds.Height
+			fx := int(math.Round(content.X + lx*content.Width))
+			fy := int(math.Round(content.Y + ly*content.Height))
 			return imgBounds.Min.X + fx, imgBounds.Min.Y + fy, true
 		}
 	}
-	return imgBounds.Min.X + int(pt.X), imgBounds.Min.Y + int(pt.Y), true
+	return imgBounds.Min.X + int(math.Round(pt.X)), imgBounds.Min.Y + int(math.Round(pt.Y)), true
 }
 
 func pixelLumaDiff(a, b image.Image, x, y int) int {

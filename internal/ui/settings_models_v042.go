@@ -1738,6 +1738,19 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 			renderModelVersionWithChips(c.SettingsModelVersion, state.GeminiModel, config.DefaultGeminiModel, config.GeminiRealtimePresets())
 		case activeProv == config.ProviderOpenAI:
 			renderModelVersionWithChips(c.SettingsModelVersion, state.OpenAIModel, config.DefaultOpenAIModel, config.OpenAIRealtimePresets())
+			if state.V030 != nil && state.V030.OpenAIServiceTier != nil {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
+					ui.Text(v0710Label(lang, "openai_service_tier_label")).Style(styleMutedCaption)
+					ui.Spacer()
+					renderCompactSegmentedControl([]struct{ Value, Label string }{
+						{"", v0710Label(lang, "openai_tier_default")},
+						{"priority", v0710Label(lang, "openai_tier_priority")},
+						{"flex", v0710Label(lang, "openai_tier_flex")},
+					}, strings.ToLower(strings.TrimSpace(state.V030.OpenAIServiceTier.Get())), func(val string) {
+						state.V030.OpenAIServiceTier.Set(val)
+					})
+				})
+			}
 		case activeProv == config.ProviderDoubao:
 			renderModelVersionWithChips(c.SettingsModelVersion, state.DoubaoModel, config.DefaultDoubaoModel, config.DoubaoRealtimePresets())
 			if state.DoubaoVoice != nil {
@@ -1904,6 +1917,34 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 				onTestConn:    func() { runPrimaryConnectionProbe(ctx, state, c) },
 				showClearKey:  true,
 			})
+		}
+
+		// Cooldown fallback & retry policy controls (v0.7.10)
+		if state.V030 != nil && state.V030.FallbackEnabled != nil {
+			renderGlacierDivider()
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+					ui.Text(v0710Label(lang, "fallback_section_title")).Style(styleBodyLabel)
+					ui.Text(v0710Label(lang, "fallback_enable_label")).Style(styleMutedCaption)
+				})
+				ui.Switch(state.V030.FallbackEnabled, "").Label(v0710Label(lang, "fallback_enable_label"))
+			})
+			if state.V030.FallbackEnabled.Get() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					if state.V030.FallbackModel != nil {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+							ui.Text(v0710Label(lang, "fallback_model_label")).Style(styleMutedCaption)
+							ui.TextInput(state.V030.FallbackModel).Placeholder(v0710Label(lang, "fallback_model_placeholder")).Style(ccInputStyle, s.Width(s.Fill)).Label(v0710Label(lang, "fallback_model_label"))
+						})
+					}
+					if state.V030.FallbackCooldownSecs != nil {
+						ui.Column().Style(s.Width(104), s.NoShrink(true), s.Gap(3)).Children(func() {
+							ui.Text(v0710Label(lang, "fallback_cooldown_label")).Style(styleMutedCaption)
+							ui.TextInput(state.V030.FallbackCooldownSecs).Placeholder("0").Style(ccInputStyle, s.Width(s.Fill)).Label(v0710Label(lang, "fallback_cooldown_label"))
+						})
+					}
+				})
+			}
 		}
 	})
 }
@@ -2444,6 +2485,9 @@ func renderSpeechDetailPane(ctx *ui.Context, state *SettingsState, lang Language
 					var lbl string
 					var sel bool
 					switch p.ID {
+					case "local_sensevoice":
+						lbl = v0710Label(lang, "stt_local_sensevoice")
+						sel = curSTTProv == string(config.SpeechSTTLocalSenseVoice)
 					case "local_whisper":
 						lbl = v050Label(lang, "stt_local_whisper")
 						sel = curSTTProv == string(config.SpeechSTTLocalWhisper) && !strings.Contains(curSTTURL, ":13305")
@@ -2459,37 +2503,52 @@ func renderSpeechDetailPane(ctx *ui.Context, state *SettingsState, lang Language
 					}
 					renderPresetChipStyled(lbl, sel, p.FreeTier, func() {
 						state.V030.STTProvider.Set(string(p.Provider))
-						state.V030.STTBaseURL.Set(p.BaseURL)
+						if p.ID != "local_sensevoice" {
+							state.V030.STTBaseURL.Set(p.BaseURL)
+						} else {
+							cur := strings.TrimSpace(signalStr(state.V030.STTBaseURL))
+							if buildflags.IsStoreBuild() {
+								if cur == "" || !config.IsLoopbackEndpoint(cur) {
+									state.V030.STTBaseURL.Set(config.DefaultSTTBaseURL)
+								}
+							} else if cur != "" && !config.IsLoopbackEndpoint(cur) {
+								state.V030.STTBaseURL.Set("")
+							}
+						}
 						state.V030.STTModel.Set(p.Model)
 					})
 				}
 			})
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-					ui.Text(modelsV042Label(lang, "field_base_url")).Style(styleMutedCaption)
-					ui.TextInput(state.V030.STTBaseURL).Placeholder(config.DefaultSTTBaseURL).Style(ccInputStyle, s.Width(s.Fill)).Label("STT · " + modelsV042Label(lang, "field_base_url"))
+			if curSTTProv == string(config.SpeechSTTLocalSenseVoice) {
+				renderSenseVoiceSTTCard(ctx, state, lang, c)
+			} else {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+						ui.Text(modelsV042Label(lang, "field_base_url")).Style(styleMutedCaption)
+						ui.TextInput(state.V030.STTBaseURL).Placeholder(config.DefaultSTTBaseURL).Style(ccInputStyle, s.Width(s.Fill)).Label("STT · " + modelsV042Label(lang, "field_base_url"))
+					})
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+						ui.Text(modelsV042Label(lang, "field_model")).Style(styleMutedCaption)
+						ui.TextInput(state.V030.STTModel).Placeholder(config.DefaultSTTModel).Style(ccInputStyle, s.Width(s.Fill)).Label("STT · " + modelsV042Label(lang, "field_model"))
+					})
 				})
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-					ui.Text(modelsV042Label(lang, "field_model")).Style(styleMutedCaption)
-					ui.TextInput(state.V030.STTModel).Placeholder(config.DefaultSTTModel).Style(ccInputStyle, s.Width(s.Fill)).Label("STT · " + modelsV042Label(lang, "field_model"))
+				sttURL := signalStr(state.V030.STTBaseURL)
+				renderRoleKeyBlock(ctx, state, lang, c, keyBlockOpts{
+					slot:          config.SecretKeySTTAPIKey,
+					draftSig:      state.KeyVault.DraftFor(config.SecretKeySTTAPIKey),
+					status:        state.effectiveURLSlotKeyStatus(config.SecretKeySTTAPIKey, sttURL),
+					inputLabel:    v050Label(lang, "stt_key_label"),
+					testBtnLabel:  "STT · " + c.SettingsTestConnBtn,
+					testingSig:    state.STTTesting,
+					connTextSig:   state.STTConnText,
+					connErrSig:    state.STTConnError,
+					loopbackNoKey: config.IsLoopbackEndpoint(sttURL),
+					onTestConn: func() {
+						runRoleEndpointProbe(ctx, state, c, "stt", config.SecretKeySTTAPIKey, config.CustomProtocolOpenAI, signalStr(state.V030.STTBaseURL), state.STTTesting, state.STTConnText, state.STTConnError)
+					},
+					showClearKey: true,
 				})
-			})
-			sttURL := signalStr(state.V030.STTBaseURL)
-			renderRoleKeyBlock(ctx, state, lang, c, keyBlockOpts{
-				slot:          config.SecretKeySTTAPIKey,
-				draftSig:      state.KeyVault.DraftFor(config.SecretKeySTTAPIKey),
-				status:        state.effectiveURLSlotKeyStatus(config.SecretKeySTTAPIKey, sttURL),
-				inputLabel:    v050Label(lang, "stt_key_label"),
-				testBtnLabel:  "STT · " + c.SettingsTestConnBtn,
-				testingSig:    state.STTTesting,
-				connTextSig:   state.STTConnText,
-				connErrSig:    state.STTConnError,
-				loopbackNoKey: config.IsLoopbackEndpoint(sttURL),
-				onTestConn: func() {
-					runRoleEndpointProbe(ctx, state, c, "stt", config.SecretKeySTTAPIKey, config.CustomProtocolOpenAI, signalStr(state.V030.STTBaseURL), state.STTTesting, state.STTConnText, state.STTConnError)
-				},
-				showClearKey: true,
-			})
+			}
 			if state.V030.STTConfirmShort != nil {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 					ui.Text(v050Label(lang, "stt_confirm_short_title")).Style(styleMutedCaption, s.Grow(1))

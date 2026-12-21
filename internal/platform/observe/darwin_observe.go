@@ -696,10 +696,14 @@ func (b *darwinBackend) ActiveWindow(ctx context.Context, excludePIDs []int) (do
 	}
 
 	if !foundPrimary {
+		integrity := domain.IntegrityMedium
+		if secureInput {
+			integrity = domain.IntegrityHigh
+		}
 		return domain.WindowIdentity{
 			WindowID:      "desktop",
 			IsSecureInput: secureInput,
-			Integrity:     domain.IntegrityUnknown,
+			Integrity:     integrity,
 		}, nil, nil
 	}
 	return primaryWin, topModal, nil

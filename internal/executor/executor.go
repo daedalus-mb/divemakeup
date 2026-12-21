@@ -278,6 +278,92 @@ func shouldUseClipboardFastPaste(text string) bool {
 	return false
 }
 
+// shouldUseClipboardFastPasteForChunkedTyping limits clipboard fast-paste to URLs and short
+// strings (<= 16 runes) so multi-chunk typing always flows through the 16-UTF-16-unit
+// interruptible loop where physical-key takeover (ctx.Err()) is checked before every chunk.
+func shouldUseClipboardFastPasteForChunkedTyping(text string) bool {
+	if text == "" || strings.ContainsRune(text, 0) {
+		return false
+	}
+	if strings.Contains(text, "://") {
+		return true
+	}
+	if utf8.RuneCountInString(text) > 16 {
+		return false
+	}
+	return shouldUseClipboardFastPaste(text)
+}
+
+// countCompleteUTF16Runes conservatively counts complete Unicode runes represented in units.
+// An unpaired trailing high surrogate is not counted as a completed rune.
+func countCompleteUTF16Runes(units []uint16) int {
+	count := 0
+	for i := 0; i < len(units); i++ {
+		if utf16.IsSurrogate(rune(units[i])) {
+			if i+1 < len(units) && utf16.DecodeRune(rune(units[i]), rune(units[i+1])) != unicode.ReplacementChar {
+				count++
+				i++
+				continue
+			}
+			continue
+		}
+		count++
+	}
+	return count
+}
+
+// typeUTF16Chunks sends text in surrogate-safe 16 UTF-16 code-unit chunks, checking ctx.Err()
+// before every single chunk (and before inter-segment pauses when usePeriodSegments is true).
+// When interrupted or partially delivered, it returns a conservative dispatchedRunes count and
+// unconfirmed=true.
+func typeUTF16Chunks(
+	ctx context.Context,
+	text string,
+	usePeriodSegments bool,
+	sendChunk func(chunk []uint16) (unitsAttempted int, err error),
+	sleepSeg func(context.Context, time.Duration) error,
+) (dispatchedRunes int, unconfirmed bool, err error) {
+	if text == "" {
+		return 0, false, nil
+	}
+	var segs []string
+	if usePeriodSegments {
+		segs = PeriodSubstitutionSegments(text)
+	} else {
+		segs = []string{text}
+	}
+	for idx, seg := range segs {
+		if err := ctx.Err(); err != nil {
+			return dispatchedRunes, true, err
+		}
+		for _, chunk := range chunkUTF16PreserveSurrogates(seg, 16) {
+			if err := ctx.Err(); err != nil {
+				return dispatchedRunes, true, err
+			}
+			attemptedUnits, sErr := sendChunk(chunk)
+			if sErr != nil {
+				if attemptedUnits > 0 {
+					if attemptedUnits > len(chunk) {
+						attemptedUnits = len(chunk)
+					}
+					dispatchedRunes += countCompleteUTF16Runes(chunk[:attemptedUnits])
+				}
+				return dispatchedRunes, true, sErr
+			}
+			dispatchedRunes += countCompleteUTF16Runes(chunk)
+		}
+		if usePeriodSegments && idx < len(segs)-1 {
+			if sleepSeg == nil {
+				sleepSeg = sleepContext
+			}
+			if err := sleepSeg(ctx, 120*time.Millisecond); err != nil {
+				return dispatchedRunes, true, err
+			}
+		}
+	}
+	return dispatchedRunes, false, nil
+}
+
 func isDiscretePressableAXRole(role string) bool {
 	switch strings.TrimSpace(role) {
 	case "AXButton", "AXLink", "AXMenuItem", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXTab":
@@ -338,4 +424,49 @@ func isAllowedWinPlainTextClipboardFormat(fmtID uint32) bool {
 	default:
 		return false
 	}
+}
+
+// normalizeDarwinScrollAxis normalizes planner/MCP scroll deltas into coherent macOS CoreGraphics
+// line units (kCGScrollWheelEventDeltaAxis*) and continuous pixel units (kCGScrollWheelEventPointDelta*).
+// Small magnitudes (|delta| <= 24) are treated as wheel notches/lines (~36pt per notch), while larger
+// magnitudes (|delta| > 24) are treated as pixel deltas (clamped to ±960pt) so pixel-scale deltas never
+// get misinterpreted as hundreds of lines.
+func normalizeDarwinScrollAxis(delta float64) (lineDelta int64, pointDelta int64) {
+	if math.IsNaN(delta) || math.IsInf(delta, 0) || delta == 0 {
+		return 0, 0
+	}
+	const (
+		pxPerWheelLine = 36.0
+		maxPointDelta  = 960
+	)
+	if math.Abs(delta) <= 24.0 {
+		lineDelta = int64(math.Round(delta))
+		if lineDelta == 0 {
+			if delta > 0 {
+				lineDelta = 1
+			} else {
+				lineDelta = -1
+			}
+		}
+		pointDelta = int64(math.Round(delta * pxPerWheelLine))
+		if pointDelta == 0 {
+			pointDelta = lineDelta
+		}
+		return lineDelta, pointDelta
+	}
+	pointDelta = int64(math.Round(delta))
+	if pointDelta > maxPointDelta {
+		pointDelta = maxPointDelta
+	} else if pointDelta < -maxPointDelta {
+		pointDelta = -maxPointDelta
+	}
+	lineDelta = int64(math.Round(float64(pointDelta) / pxPerWheelLine))
+	if lineDelta == 0 {
+		if pointDelta > 0 {
+			lineDelta = 1
+		} else {
+			lineDelta = -1
+		}
+	}
+	return lineDelta, pointDelta
 }

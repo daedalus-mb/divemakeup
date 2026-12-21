@@ -671,6 +671,10 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 	obs := observe.New(observe.Options{})
 	obs.SetAllowSensitiveCapture(approvalTier == broker.ApprovalTierFullAuto)
 	defer obs.Close()
+	// Dedicated observer with NO extra excluded PIDs so WindowLock sees Dive Makeup's own UI/approval
+	// windows when they are foreground and rejects locking onto them via isSelfPID.
+	lockObs := observe.New(observe.Options{})
+	defer lockObs.Close()
 
 	var (
 		liveLang       atomic.Value
@@ -695,8 +699,14 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 	}
 
 	var excludeTracker brokerExcludeTracker
+	syncExcludedPIDs := func(pids []int) {
+		obs.SetExtraExcludePIDs(pids)
+		if d := liveDaemon.Load(); d != nil {
+			d.Broker().SetSelfPIDs(pids)
+		}
+	}
 	if stdinBootstrap {
-		excludeTracker.setLauncherAndUI(boot.LauncherPID, boot.UIPID, obs.SetExtraExcludePIDs)
+		excludeTracker.setLauncherAndUI(boot.LauncherPID, boot.UIPID, syncExcludedPIDs)
 	}
 
 	var watcher *takeover.Watcher
@@ -734,7 +744,18 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 			capReq.ShareMode = domain.SharePinnedDisplay
 			capReq.AuthorizedDisplayIDs = []string{p.Action.DisplayID}
 		}
-		snap, err := obs.Capture(ctx, capReq)
+		var (
+			snap domain.ObservationSnapshot
+			err  error
+		)
+		if actionHasTargetPoint(p.Action) {
+			snap, err = obs.Capture(ctx, capReq)
+		} else {
+			// Structural non-pointer-patch actions (scroll, text, hotkey, press, open_url, open_app,
+			// focus_window) use computeStructuralWindowDigest without touching raw screen pixels,
+			// avoiding duplicate ScreenCaptureKit/DXGI stalls while enforcing 100% of target/privacy gates.
+			snap, err = obs.CaptureMetadata(ctx, capReq)
+		}
 		if err != nil {
 			return domain.ObservationSnapshot{}, err
 		}
@@ -756,6 +777,40 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 		return snap, nil
 	}
 
+	windowLockObserver := func(ctx context.Context) (domain.ObservationSnapshot, error) {
+		win, err := lockObs.ActiveWindow(ctx, 0)
+		if err != nil {
+			return domain.ObservationSnapshot{}, err
+		}
+		return domain.ObservationSnapshot{
+			SessionID:       sessionID,
+			Epoch:           epochs.Current(),
+			DisplayRevision: obs.DisplayRevision(),
+			TargetRevision:  obs.TargetRevision(),
+			CapturedAt:      time.Now(),
+			ActiveWindow:    win,
+		}, nil
+	}
+
+	brokerObserver := func(ctx context.Context, includeImage bool, _ int) (domain.ObservationSnapshot, error) {
+		if d := liveDaemon.Load(); d != nil {
+			if d.Broker().IsReadOnlyLocked() {
+				obs.SetAllowSensitiveCapture(false)
+			} else {
+				obs.SetAllowSensitiveCapture(d.Broker().ApprovalTier() == broker.ApprovalTierFullAuto)
+			}
+		}
+		capReq := ports.CaptureRequest{
+			SessionID: sessionID,
+			Epoch:     epochs.Current(),
+			ShareMode: domain.ShareFollowActive,
+		}
+		if !includeImage {
+			return obs.CaptureMetadata(ctx, capReq)
+		}
+		return obs.Capture(ctx, capReq)
+	}
+
 	ctx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSig()
 
@@ -770,6 +825,8 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 			Ledger:                 ledger,
 			Executor:               exec,
 			Verifier:               liveVerifier,
+			WindowLockObserver:     windowLockObserver,
+			ObserverFn:             brokerObserver,
 			PreDispatchSettleDelay: 35 * time.Millisecond, // Pi Shard 1 P1-1: single-capture JPEG patch verification active in production.
 			PostApprovalFocusWait:  broker.DefaultPostApprovalFocusWait,
 			Telemetry:              rec,
@@ -874,16 +931,16 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 		OnApprovalConnected: func(pid int) {
 			// Codex P1-25: exclude isolated dive-approval alongside dive-launcher and dive UI.
 			if pid > 0 {
-				excludeTracker.setApprovalPID(pid, obs.SetExtraExcludePIDs)
+				excludeTracker.setApprovalPID(pid, syncExcludedPIDs)
 			}
 		},
 		OnApprovalDisconnect: func(pid int) {
 			// Clear ONLY approvalPID when it matches the disconnecting peer; keep LauncherPID and UIPID excluded.
-			excludeTracker.clearApprovalPIDIfMatch(pid, obs.SetExtraExcludePIDs)
+			excludeTracker.clearApprovalPIDIfMatch(pid, syncExcludedPIDs)
 		},
 		OnUIPIDUpdated: func(pid int) {
 			if pid > 0 {
-				excludeTracker.setUIPID(pid, obs.SetExtraExcludePIDs)
+				excludeTracker.setUIPID(pid, syncExcludedPIDs)
 			}
 		},
 		OnShutdown: func() {
@@ -895,6 +952,9 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 		return 1
 	}
 	liveDaemon.Store(daemon)
+	if stdinBootstrap {
+		daemon.Broker().SetSelfPIDs(excludeTracker.setLauncherAndUI(boot.LauncherPID, boot.UIPID, nil))
+	}
 	defer func() { _ = daemon.Close() }()
 	if err := daemon.Broker().SetApprovalTier(approvalTier); err != nil {
 		logger.Error("fail-closed: apply approval tier failed", "tier", approvalTier, "err", err)

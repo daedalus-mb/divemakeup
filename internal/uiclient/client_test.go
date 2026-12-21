@@ -610,18 +610,28 @@ func TestLauncherClientExecTaskIntentsRoundTrip(t *testing.T) {
 						UpdatedAtUnixMs: 1700000001000,
 					},
 				}, nil
+			case "status":
+				return ipc.UserIntentResponse{
+					Mode:            "controlled_exec",
+					LauncherExePath: "/opt/DiveMakeup/dive-launcher",
+					BrokerReady:     true,
+				}, nil
 			case "exec_task_status":
 				gotJobID = req.JobID
 				return ipc.UserIntentResponse{
 					Mode:        "controlled_exec",
 					BrokerReady: true,
 					ExecTask: &ipc.ExecTaskStatusPayload{
-						TaskID:    "task-1",
-						JobID:     req.JobID,
-						State:     "awaiting_approval",
-						StepCount: 1,
-						MaxSteps:  8,
-						Summary:   "Waiting approval",
+						TaskID:           "task-1",
+						JobID:            req.JobID,
+						State:            "awaiting_approval",
+						StepCount:        1,
+						MaxSteps:         8,
+						Summary:          "Waiting approval",
+						CostNanoUSD:      450000,
+						CostTokens:       1234,
+						CostPricedReqs:   3,
+						CostUnpricedReqs: 1,
 					},
 				}, nil
 			case "cancel_exec_task":
@@ -672,9 +682,16 @@ func TestLauncherClientExecTaskIntentsRoundTrip(t *testing.T) {
 	if runSt.JobID != "job-1" || runSt.Summary != "Starting task" || runSt.Detail != "Step 1" || runSt.MaxSteps != 6 {
 		t.Fatalf("expected sanitized ExecTaskStatus, got %+v", runSt)
 	}
+	st, err := lc.Status(ctx)
+	if err != nil || st.LauncherExePath != "/opt/DiveMakeup/dive-launcher" {
+		t.Fatalf("expected LauncherExePath mirrored on LauncherState, got st=%+v err=%v", st, err)
+	}
 	pollSt, err := lc.ExecTaskStatus(ctx, "job-1")
 	if err != nil || gotJobID != "job-1" || pollSt.State != "awaiting_approval" || pollSt.StepCount != 1 {
 		t.Fatalf("ExecTaskStatus unexpected: st=%+v err=%v", pollSt, err)
+	}
+	if pollSt.CostNanoUSD != 450000 || pollSt.CostTokens != 1234 || pollSt.CostPricedReqs != 3 || pollSt.CostUnpricedReqs != 1 {
+		t.Fatalf("expected Cost* fields mirrored on ExecTaskStatus, got %+v", pollSt)
 	}
 	canSt, err := lc.CancelExecTask(ctx, "job-1")
 	if err != nil || canSt.State != "cancelled" {
@@ -828,5 +845,176 @@ func TestLauncherClientWave1BApprovalTierSettingsAndTicket(t *testing.T) {
 	bst, err := bc.Status(ctx)
 	if err != nil || bst.ApprovalTier != "strict" {
 		t.Fatalf("BrokerReadClient.Status ApprovalTier unexpected: bst=%+v err=%v", bst, err)
+	}
+}
+
+func TestLauncherAndBrokerClientWindowLockAndLocalSTT(t *testing.T) {
+	dir, err := os.MkdirTemp("", "dv-uic-w10-")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	peer := ipc.PeerIdentity{PID: os.Getpid(), BinaryPath: "/test/dive"}
+	auth := ipc.NewAuthenticator(30 * time.Second)
+	secLauncher, err := auth.RegisterPrincipal("ui-w10-l", domain.RoleUI, peer)
+	if err != nil {
+		t.Fatalf("register launcher: %v", err)
+	}
+	secBroker, err := auth.RegisterPrincipal("ui-w10-b", domain.RoleUI, peer)
+	if err != nil {
+		t.Fatalf("register broker: %v", err)
+	}
+
+	var gotAction string
+	var gotLock bool
+	var gotModel string
+	sock := filepath.Join(dir, "w10.sock")
+	srv, err := ipc.NewServer(ipc.ServerConfig{
+		SocketPath:    sock,
+		Authenticator: auth,
+		PeerInspector: func(_ net.Conn) (ipc.PeerIdentity, error) { return peer, nil },
+		Handler: func(_ context.Context, _ ipc.VerifiedPrincipal, msgType string, payload []byte) (any, error) {
+			switch msgType {
+			case ipc.MsgBrokerStatus:
+				return ipc.BrokerStatusResponse{
+					SessionID:         "s-w10",
+					Epoch:             9,
+					WindowLockEnabled: true,
+					LockedWindowID:    "win-42",
+					LockedAppLabel:    "Notes\u200B",
+				}, nil
+			case ipc.MsgUserIntent:
+				var req ipc.UserIntentRequest
+				_ = json.Unmarshal(payload, &req)
+				gotAction = req.Action
+				switch req.Action {
+				case "set_window_lock":
+					gotLock = req.WindowLockEnabled
+					return ipc.UserIntentResponse{
+						Mode:              "controlled_exec",
+						BrokerReady:       true,
+						WindowLockEnabled: req.WindowLockEnabled,
+						LockedWindowID:    "win-42",
+						LockedAppLabel:    "Notes\u200B",
+					}, nil
+				case "local_stt_download":
+					gotModel = req.STTModelID
+					return ipc.UserIntentResponse{
+						Mode: "tutor",
+						LocalSTT: &ipc.LocalSTTStatusPayload{
+							Supported:        true,
+							RuntimeInstalled: true,
+							DownloadingID:    req.STTModelID,
+							DownloadPercent:  45,
+							DownloadStatus:   "downloading",
+						},
+					}, nil
+				case "local_stt_cancel_download":
+					return ipc.UserIntentResponse{
+						Mode: "tutor",
+						LocalSTT: &ipc.LocalSTTStatusPayload{
+							Supported:      true,
+							DownloadStatus: "cancelled",
+						},
+					}, nil
+				case "local_stt_start":
+					gotModel = req.STTModelID
+					return ipc.UserIntentResponse{
+						Mode: "tutor",
+						LocalSTT: &ipc.LocalSTTStatusPayload{
+							Supported:        true,
+							RuntimeInstalled: true,
+							ModelInstalled:   true,
+							Running:          true,
+							LoopbackBaseURL:  "http://127.0.0.1:8179/v1",
+							BearerToken:      "tok-placeholder-not-logged",
+							ActiveModelID:    req.STTModelID,
+							LicenseSummary:   "MIT",
+						},
+					}, nil
+				case "local_stt_stop":
+					return ipc.UserIntentResponse{
+						Mode: "tutor",
+						LocalSTT: &ipc.LocalSTTStatusPayload{
+							Supported:        true,
+							RuntimeInstalled: true,
+							ModelInstalled:   true,
+							Running:          false,
+						},
+					}, nil
+				default:
+					return nil, ipc.ErrForbiddenRole
+				}
+			default:
+				return nil, ipc.ErrForbiddenRole
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	lTicket := filepath.Join(dir, "ui-w10-l.ticket")
+	if err := ipc.WriteTicketFileExclusive(lTicket, ipc.Ticket{
+		PrincipalID: "ui-w10-l",
+		Role:        domain.RoleUI,
+		SocketPath:  sock,
+		SecretHex:   hex.EncodeToString(secLauncher),
+	}); err != nil {
+		t.Fatalf("write launcher ticket: %v", err)
+	}
+	bTicket := filepath.Join(dir, "ui-w10-b.ticket")
+	if err := ipc.WriteTicketFileExclusive(bTicket, ipc.Ticket{
+		PrincipalID: "ui-w10-b",
+		Role:        domain.RoleUI,
+		SocketPath:  sock,
+		SecretHex:   hex.EncodeToString(secBroker),
+	}); err != nil {
+		t.Fatalf("write broker ticket: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	lc, err := DialLauncherTicket(ctx, lTicket)
+	if err != nil {
+		t.Fatalf("DialLauncherTicket: %v", err)
+	}
+	defer func() { _ = lc.Close() }()
+
+	ls, err := lc.SetWindowLock(ctx, true)
+	if err != nil || gotAction != "set_window_lock" || !gotLock || !ls.WindowLockEnabled || ls.LockedWindowID != "win-42" || ls.LockedAppLabel != "Notes" {
+		t.Fatalf("SetWindowLock(true) unexpected: action=%q lock=%v state=%+v err=%v", gotAction, gotLock, ls, err)
+	}
+
+	dl, err := lc.LocalSTTDownload(ctx, " sensevoice-small ")
+	if err != nil || gotAction != "local_stt_download" || gotModel != "sensevoice-small" || dl.LocalSTT == nil || dl.LocalSTT.DownloadPercent != 45 {
+		t.Fatalf("LocalSTTDownload unexpected: action=%q model=%q err=%v", gotAction, gotModel, err)
+	}
+
+	cn, err := lc.LocalSTTCancelDownload(ctx)
+	if err != nil || gotAction != "local_stt_cancel_download" || cn.LocalSTT == nil || cn.LocalSTT.DownloadStatus != "cancelled" {
+		t.Fatalf("LocalSTTCancelDownload unexpected: action=%q err=%v", gotAction, err)
+	}
+
+	st, err := lc.LocalSTTStart(ctx, " sensevoice-small ")
+	if err != nil || gotAction != "local_stt_start" || gotModel != "sensevoice-small" || st.LocalSTT == nil || !st.LocalSTT.Running || st.LocalSTT.LoopbackBaseURL != "http://127.0.0.1:8179/v1" || st.LocalSTT.BearerToken == "" || st.LocalSTT.LicenseSummary != "MIT" {
+		t.Fatalf("LocalSTTStart unexpected: action=%q model=%q running=%v err=%v", gotAction, gotModel, st.LocalSTT != nil && st.LocalSTT.Running, err)
+	}
+
+	sp, err := lc.LocalSTTStop(ctx)
+	if err != nil || gotAction != "local_stt_stop" || sp.LocalSTT == nil || sp.LocalSTT.Running {
+		t.Fatalf("LocalSTTStop unexpected: action=%q err=%v", gotAction, err)
+	}
+
+	bc, err := DialBrokerTicket(ctx, bTicket)
+	if err != nil {
+		t.Fatalf("DialBrokerTicket: %v", err)
+	}
+	defer func() { _ = bc.Close() }()
+	bst, err := bc.Status(ctx)
+	if err != nil || !bst.WindowLockEnabled || bst.LockedWindowID != "win-42" || bst.LockedAppLabel != "Notes" {
+		t.Fatalf("BrokerReadClient.Status window lock unexpected: bst=%+v err=%v", bst, err)
 	}
 }

@@ -13,6 +13,9 @@ import (
 // states (submitting, echo tail, privacy pause, sleep) so every transition is well-defined (Codex P1-7).
 type DialogueMoment string
 
+// TurnMoment aliases DialogueMoment for concise realtime guard signatures.
+type TurnMoment = DialogueMoment
+
 const (
 	MomentIdle              DialogueMoment = "idle"
 	MomentUserSpeaking      DialogueMoment = "user_speaking"
@@ -55,14 +58,18 @@ type TurnContext struct {
 	Deadline                time.Time
 }
 
-// TurnDecision is the bounded, zero-free-text output of a TurnJudge evaluation.
+// TurnDecision is the bounded, zero-free-text output of a TurnJudge evaluation,
+// optionally carrying non-destructive steering metadata when a mid-flight revision cue fires.
 type TurnDecision struct {
-	Action     TurnDecisionAction `json:"action"`
-	Confidence float64            `json:"confidence"`
-	ReasonCode string             `json:"reason_code"`
-	Source     string             `json:"source"`
-	HoldMillis int                `json:"hold_millis,omitempty"`
-	LatencyMS  float64            `json:"latency_ms,omitempty"`
+	Action             TurnDecisionAction `json:"action"`
+	Confidence         float64            `json:"confidence"`
+	ReasonCode         string             `json:"reason_code"`
+	Source             string             `json:"source"`
+	HoldMillis         int                `json:"hold_millis,omitempty"`
+	LatencyMS          float64            `json:"latency_ms,omitempty"`
+	HasRevisionCue     bool               `json:"has_revision_cue,omitempty"`
+	SteeringQueued     bool               `json:"steering_queued,omitempty"`
+	RevisedInstruction string             `json:"revised_instruction,omitempty"`
 }
 
 const (

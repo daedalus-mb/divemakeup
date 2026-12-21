@@ -116,3 +116,68 @@ func TestV030ProfilesGroundingSpeechValidationAndPrefixGuard(t *testing.T) {
 		t.Fatalf("expected ErrInlineSecretForbidden for stt_path_token, got %v", err)
 	}
 }
+
+func TestV0710LocalSenseVoiceServiceTierAndFallbackValidation(t *testing.T) {
+	// local_sensevoice defaults to loopback when STTBaseURL is empty and permits loopback URLs.
+	sv := DefaultConfig()
+	sv.Speech.STTEnabled = true
+	sv.Speech.STTProvider = SpeechSTTLocalSenseVoice
+	sv.Speech.STTBaseURL = ""
+	if err := sv.Validate(); err != nil {
+		t.Fatalf("expected local_sensevoice with empty URL to default to loopback and pass: %v", err)
+	}
+	if !sv.Speech.CanTranscribeAudio() {
+		t.Fatal("expected CanTranscribeAudio()=true for enabled local_sensevoice with default loopback URL")
+	}
+	sv.Speech.STTBaseURL = "http://127.0.0.1:8179/v1"
+	if err := sv.Validate(); err != nil {
+		t.Fatalf("expected local_sensevoice with loopback URL to pass: %v", err)
+	}
+	sv.Speech.STTBaseURL = "https://remote.example.com/v1"
+	if err := sv.Validate(); !errors.Is(err, ErrDisallowedEndpoint) {
+		t.Fatalf("expected ErrDisallowedEndpoint for remote local_sensevoice URL, got %v", err)
+	}
+	sv.Privacy.AllowLANPlaintextHTTP = true
+	sv.Speech.STTBaseURL = "http://192.168.1.50:8179/v1"
+	if err := sv.Validate(); !errors.Is(err, ErrDisallowedEndpoint) {
+		t.Fatalf("expected ErrDisallowedEndpoint for LAN local_sensevoice URL even with opt-in, got %v", err)
+	}
+	// Even when STTEnabled is false, non-empty non-loopback URL with local_sensevoice is rejected.
+	sv.Speech.STTEnabled = false
+	if err := sv.Validate(); !errors.Is(err, ErrDisallowedEndpoint) {
+		t.Fatalf("expected ErrDisallowedEndpoint for disabled local_sensevoice with non-loopback URL, got %v", err)
+	}
+
+	// OpenAIServiceTier validation and normalization.
+	for _, tier := range []string{"", "auto", "priority", "flex", "  PRIORITY  "} {
+		cfg := DefaultConfig()
+		cfg.Provider.OpenAIServiceTier = tier
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("expected valid openai_service_tier %q, got %v", tier, err)
+		}
+	}
+	normCfg := DefaultConfig()
+	normCfg.Provider.OpenAIServiceTier = "  Flex "
+	if got := normCfg.Provider.EffectiveOpenAIServiceTier(); got != "flex" {
+		t.Fatalf("expected normalized service tier 'flex', got %q", got)
+	}
+	badTier := DefaultConfig()
+	badTier.Provider.OpenAIServiceTier = "turbo"
+	if err := badTier.Validate(); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for unsupported openai_service_tier, got %v", err)
+	}
+
+	// FallbackModel & CooldownSeconds validation.
+	fb := DefaultConfig()
+	fb.Fallback.Enabled = true
+	fb.Fallback.FallbackProvider = ProviderOpenAI
+	fb.Fallback.FallbackModel = "gpt-5-mini"
+	fb.Fallback.CooldownSeconds = 30
+	if err := fb.Validate(); err != nil {
+		t.Fatalf("expected valid fallback config, got %v", err)
+	}
+	fb.Fallback.CooldownSeconds = -1
+	if err := fb.Validate(); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for negative cooldown_seconds, got %v", err)
+	}
+}

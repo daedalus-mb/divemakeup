@@ -20,7 +20,61 @@ import (
 	"github.com/web-casa/divemakeup/internal/decision"
 	"github.com/web-casa/divemakeup/internal/decision/grounding"
 	"github.com/web-casa/divemakeup/internal/domain"
+	"github.com/web-casa/divemakeup/internal/telemetry"
 )
+
+var (
+	serviceTierUnsupportedMu    sync.RWMutex
+	serviceTierUnsupportedCache = make(map[PlannerTargetKey]struct{})
+)
+
+func normalizeServiceTier(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "priority", "flex", "auto":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+func isServiceTierUnsupported(endpoint, model string) bool {
+	key := normalizePlannerTargetKey(PlannerTargetKey{Endpoint: endpoint, Model: model})
+	serviceTierUnsupportedMu.RLock()
+	_, bad := serviceTierUnsupportedCache[key]
+	serviceTierUnsupportedMu.RUnlock()
+	return bad
+}
+
+func markServiceTierUnsupported(endpoint, model string) {
+	key := normalizePlannerTargetKey(PlannerTargetKey{Endpoint: endpoint, Model: model})
+	serviceTierUnsupportedMu.Lock()
+	serviceTierUnsupportedCache[key] = struct{}{}
+	serviceTierUnsupportedMu.Unlock()
+}
+
+func costProviderLabel(endpoint, fallback string) string {
+	if config.IsLoopbackEndpoint(endpoint) {
+		return "local"
+	}
+	return fallback
+}
+
+func recordUsageIfPresent(tracker *telemetry.CostTracker, endpoint, provider, model string, inTok, outTok, cachedTok, audioTok int64) {
+	if inTok <= 0 && outTok <= 0 && cachedTok <= 0 && audioTok <= 0 {
+		return
+	}
+	if tracker == nil {
+		tracker = telemetry.DefaultSessionCostTracker()
+	}
+	tracker.Record(telemetry.UsageRecord{
+		Provider:          costProviderLabel(endpoint, provider),
+		Model:             model,
+		InputTokens:       inTok,
+		OutputTokens:      outTok,
+		CachedInputTokens: cachedTok,
+		AudioInputTokens:  audioTok,
+	})
+}
 
 const (
 	defaultClassicHTTPTimeout = 45 * time.Second
@@ -444,6 +498,8 @@ type OpenAICompatConfig struct {
 	SendImage             bool
 	MaxTokens             int
 	DisableThinking       *bool // Defaults to true for structured Classic desktop JSON planning when nil.
+	ServiceTier           string
+	CostTracker           *telemetry.CostTracker
 	Timeout               time.Duration
 	HTTPClient            *http.Client
 }
@@ -459,6 +515,8 @@ type OpenAICompatPlanner struct {
 	sendImage       bool
 	maxTokens       int
 	disableThinking bool
+	serviceTier     string
+	costTracker     *telemetry.CostTracker
 	client          *http.Client
 }
 
@@ -503,6 +561,8 @@ func NewOpenAICompatPlanner(cfg OpenAICompatConfig) (*OpenAICompatPlanner, error
 		sendImage:       cfg.SendImage,
 		maxTokens:       maxTok,
 		disableThinking: disableThinking,
+		serviceTier:     normalizeServiceTier(cfg.ServiceTier),
+		costTracker:     cfg.CostTracker,
 		client:          cli,
 	}, nil
 }
@@ -559,6 +619,11 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 		if key := config.StableAnonymousCacheKey("plan", req.TaskID); key != "" {
 			bodyObj["prompt_cache_key"] = key
 		}
+	}
+	serviceTierSent := false
+	if p.serviceTier != "" && !isServiceTierUnsupported(p.endpoint, p.model) {
+		bodyObj["service_tier"] = p.serviceTier
+		serviceTierSent = true
 	}
 	thinkingInjected := false
 	if p.disableThinking {
@@ -649,6 +714,11 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 				changed = true
 			}
 		}
+		if serviceTierSent && strings.Contains(errLower, "service_tier") {
+			delete(retryObj, "service_tier")
+			markServiceTierUnsupported(p.endpoint, p.model)
+			changed = true
+		}
 		if changed {
 			statusCode, rawResp, err = sendOnce(retryObj)
 			if err != nil {
@@ -657,7 +727,7 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 		}
 	}
 	if statusCode < 200 || statusCode >= 300 {
-		return PlanDecision{}, fmt.Errorf("classic openai: HTTP %d", statusCode)
+		return PlanDecision{}, &PlannerHTTPError{Provider: "openai", StatusCode: statusCode}
 	}
 
 	var parsed struct {
@@ -665,10 +735,28 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 			FinishReason string            `json:"finish_reason"`
 			Message      OpenAIMessageWire `json:"message"`
 		} `json:"choices"`
+		Usage struct {
+			PromptTokens        int64 `json:"prompt_tokens"`
+			CompletionTokens    int64 `json:"completion_tokens"`
+			PromptTokensDetails struct {
+				CachedTokens int64 `json:"cached_tokens"`
+				AudioTokens  int64 `json:"audio_tokens"`
+			} `json:"prompt_tokens_details"`
+		} `json:"usage"`
 	}
 	if err := json.Unmarshal(rawResp, &parsed); err != nil {
 		return PlanDecision{}, fmt.Errorf("classic openai: decode envelope: %w", err)
 	}
+	recordUsageIfPresent(
+		p.costTracker,
+		p.endpoint,
+		"openai",
+		p.model,
+		parsed.Usage.PromptTokens,
+		parsed.Usage.CompletionTokens,
+		parsed.Usage.PromptTokensDetails.CachedTokens,
+		parsed.Usage.PromptTokensDetails.AudioTokens,
+	)
 	if len(parsed.Choices) == 0 {
 		return PlanDecision{}, errors.New("classic openai: empty completion content")
 	}
@@ -713,6 +801,7 @@ type AnthropicCompatConfig struct {
 	SendImage             bool
 	MaxTokens             int
 	DisableThinking       *bool
+	CostTracker           *telemetry.CostTracker
 	Timeout               time.Duration
 	HTTPClient            *http.Client
 }
@@ -728,6 +817,7 @@ type AnthropicCompatPlanner struct {
 	sendImage        bool
 	maxTokens        int
 	disableThinking  bool
+	costTracker      *telemetry.CostTracker
 	client           *http.Client
 }
 
@@ -777,6 +867,7 @@ func NewAnthropicCompatPlanner(cfg AnthropicCompatConfig) (*AnthropicCompatPlann
 		sendImage:        cfg.SendImage,
 		maxTokens:        maxTok,
 		disableThinking:  disableThinking,
+		costTracker:      cfg.CostTracker,
 		client:           cli,
 	}, nil
 }
@@ -919,7 +1010,7 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 		return PlanDecision{}, errors.New("classic anthropic: response exceeds 256 KiB cap")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return PlanDecision{}, fmt.Errorf("classic anthropic: HTTP %d", resp.StatusCode)
+		return PlanDecision{}, &PlannerHTTPError{Provider: "anthropic", StatusCode: resp.StatusCode}
 	}
 
 	var parsed struct {
@@ -929,10 +1020,29 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 			Name  string          `json:"name"`
 			Input json.RawMessage `json:"input"`
 		} `json:"content"`
+		Usage struct {
+			InputTokens              int64 `json:"input_tokens"`
+			OutputTokens             int64 `json:"output_tokens"`
+			CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+		} `json:"usage"`
 	}
 	if err := json.Unmarshal(rawResp, &parsed); err != nil {
 		return PlanDecision{}, fmt.Errorf("classic anthropic: decode envelope: %w", err)
 	}
+	// Anthropic reports input_tokens excluding cache_read_input_tokens and cache_creation_input_tokens;
+	// normalize to total prompt tokens.
+	totalIn := max(parsed.Usage.InputTokens, 0) + max(parsed.Usage.CacheReadInputTokens, 0) + max(parsed.Usage.CacheCreationInputTokens, 0)
+	recordUsageIfPresent(
+		p.costTracker,
+		p.endpoint,
+		"anthropic",
+		p.model,
+		totalIn,
+		parsed.Usage.OutputTokens,
+		parsed.Usage.CacheReadInputTokens,
+		0,
+	)
 
 	var thought string
 	for _, blk := range parsed.Content {
@@ -1002,6 +1112,8 @@ type OpenAIResponsesPlanner struct {
 	sendImage       bool
 	maxTokens       int
 	disableThinking bool
+	serviceTier     string
+	costTracker     *telemetry.CostTracker
 	client          *http.Client
 }
 
@@ -1045,6 +1157,8 @@ func NewOpenAIResponsesPlanner(cfg OpenAICompatConfig) (*OpenAIResponsesPlanner,
 		sendImage:       cfg.SendImage,
 		maxTokens:       maxTok,
 		disableThinking: disableThinking,
+		serviceTier:     normalizeServiceTier(cfg.ServiceTier),
+		costTracker:     cfg.CostTracker,
 		client:          cli,
 	}, nil
 }
@@ -1098,41 +1212,62 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 			bodyObj["prompt_cache_key"] = key
 		}
 	}
-	rawReq, err := json.Marshal(bodyObj)
+	serviceTierSent := false
+	if p.serviceTier != "" && !isServiceTierUnsupported(p.endpoint, p.model) {
+		bodyObj["service_tier"] = p.serviceTier
+		serviceTierSent = true
+	}
+
+	sendOnce := func(payload map[string]any) (int, []byte, error) {
+		rawReq, err := json.Marshal(payload)
+		if err != nil {
+			return 0, nil, err
+		}
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(rawReq))
+		if err != nil {
+			return 0, nil, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		if len(keyCopy) > 0 {
+			httpReq.Header.Set("Authorization", "Bearer "+string(keyCopy))
+		}
+		for k, v := range p.extraHeaders {
+			httpReq.Header.Set(k, v)
+		}
+		if hk, hv, ok := config.OpenCodeSessionHeader(p.endpoint, "plan", req.TaskID); ok && httpReq.Header.Get(hk) == "" {
+			httpReq.Header.Set(hk, hv)
+		}
+		resp, err := p.client.Do(httpReq)
+		if err != nil {
+			return 0, nil, fmt.Errorf("classic openai_responses: request failed: %w", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxClassicResponseBytes+1))
+		if err != nil {
+			return resp.StatusCode, nil, fmt.Errorf("classic openai_responses: read body: %w", err)
+		}
+		if len(rawResp) > maxClassicResponseBytes {
+			return resp.StatusCode, nil, errors.New("classic openai_responses: response exceeds 256 KiB cap")
+		}
+		return resp.StatusCode, rawResp, nil
+	}
+
+	statusCode, rawResp, err := sendOnce(bodyObj)
 	if err != nil {
 		return PlanDecision{}, err
 	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(rawReq))
-	if err != nil {
-		return PlanDecision{}, err
+	if serviceTierSent && (statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity) && ctx.Err() == nil &&
+		strings.Contains(strings.ToLower(string(rawResp)), "service_tier") {
+		markServiceTierUnsupported(p.endpoint, p.model)
+		retryObj := clonePlannerBody(bodyObj)
+		delete(retryObj, "service_tier")
+		statusCode, rawResp, err = sendOnce(retryObj)
+		if err != nil {
+			return PlanDecision{}, err
+		}
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if len(keyCopy) > 0 {
-		httpReq.Header.Set("Authorization", "Bearer "+string(keyCopy))
-	}
-	for k, v := range p.extraHeaders {
-		httpReq.Header.Set(k, v)
-	}
-	if hk, hv, ok := config.OpenCodeSessionHeader(p.endpoint, "plan", req.TaskID); ok && httpReq.Header.Get(hk) == "" {
-		httpReq.Header.Set(hk, hv)
-	}
-
-	resp, err := p.client.Do(httpReq)
-	if err != nil {
-		return PlanDecision{}, fmt.Errorf("classic openai_responses: request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxClassicResponseBytes+1))
-	if err != nil {
-		return PlanDecision{}, fmt.Errorf("classic openai_responses: read body: %w", err)
-	}
-	if len(rawResp) > maxClassicResponseBytes {
-		return PlanDecision{}, errors.New("classic openai_responses: response exceeds 256 KiB cap")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return PlanDecision{}, fmt.Errorf("classic openai_responses: HTTP %d", resp.StatusCode)
+	if statusCode < 200 || statusCode >= 300 {
+		return PlanDecision{}, &PlannerHTTPError{Provider: "openai_responses", StatusCode: statusCode}
 	}
 
 	var parsed struct {
@@ -1147,10 +1282,27 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 				Text string `json:"text"`
 			} `json:"content"`
 		} `json:"output"`
+		Usage struct {
+			InputTokens        int64 `json:"input_tokens"`
+			OutputTokens       int64 `json:"output_tokens"`
+			InputTokensDetails struct {
+				CachedTokens int64 `json:"cached_tokens"`
+			} `json:"input_tokens_details"`
+		} `json:"usage"`
 	}
 	if err := json.Unmarshal(rawResp, &parsed); err != nil {
 		return PlanDecision{}, fmt.Errorf("classic openai_responses: decode envelope: %w", err)
 	}
+	recordUsageIfPresent(
+		p.costTracker,
+		p.endpoint,
+		"openai",
+		p.model,
+		parsed.Usage.InputTokens,
+		parsed.Usage.OutputTokens,
+		parsed.Usage.InputTokensDetails.CachedTokens,
+		0,
+	)
 	if parsed.Error != nil {
 		return PlanDecision{}, errors.New("classic openai_responses: upstream returned error object")
 	}

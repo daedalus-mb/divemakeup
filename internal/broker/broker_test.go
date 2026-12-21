@@ -359,6 +359,14 @@ func TestApprovalIsolationAndReplayProtection(t *testing.T) {
 	if err := b.AcquireWriteLease("mcp-claude", domain.RoleMCP); err != nil {
 		t.Fatalf("acquire lease: %v", err)
 	}
+	obsResp, err := b.Observe(context.Background(), ipc.VerifiedPrincipal{
+		PrincipalID: "mcp-claude",
+		Role:        domain.RoleMCP,
+		InstanceGen: 1,
+	}, ipc.BrokerObserveRequest{})
+	if err != nil || obsResp.ObservationID == "" {
+		t.Fatalf("broker observe failed: resp=%+v err=%v", obsResp, err)
+	}
 
 	prop := domain.ActionProposal{
 		SessionID:     "sess-1",
@@ -366,7 +374,7 @@ func TestApprovalIsolationAndReplayProtection(t *testing.T) {
 		ActionID:      "act-iso-1",
 		PrincipalID:   "mcp-claude",
 		PrincipalRole: domain.RoleMCP,
-		ObservationID: "obs-1",
+		ObservationID: obsResp.ObservationID,
 		Action:        domain.Action{Kind: domain.ActionClick, BaseRisk: domain.RiskL2Interactive, Summary: "Click Export"},
 	}
 	res, err := b.Propose(context.Background(), prop)
@@ -1084,13 +1092,17 @@ func TestVerifiedPrincipalReconnectCannotInheritStaleLease(t *testing.T) {
 	}
 
 	// Spoofed PrincipalID in proposal is overwritten by verified caller p1.
+	obsResp, err := b.Observe(context.Background(), p1, ipc.BrokerObserveRequest{})
+	if err != nil || obsResp.ObservationID == "" {
+		t.Fatalf("Observe for p1 failed: resp=%+v err=%v", obsResp, err)
+	}
 	res, err := b.ProposeVerified(context.Background(), p1, domain.ActionProposal{
 		SessionID:     "sess-1",
 		Epoch:         b.CurrentEpoch(),
 		ActionID:      "act-verified-ok",
 		PrincipalID:   "spoofed-other",
 		PrincipalRole: domain.RoleApproval,
-		ObservationID: "obs-2",
+		ObservationID: obsResp.ObservationID,
 		Action:        domain.Action{Kind: domain.ActionMove, BaseRisk: domain.RiskL1LowImpact},
 	})
 	if err != nil || res.Outcome != domain.OutcomeVerified {

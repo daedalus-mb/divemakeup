@@ -602,6 +602,153 @@ type preparedTile struct {
 	w, h  int
 }
 
+// BuildMetadataLayout computes the exact deterministic CompositionLayout for authorized displays
+// without allocating raw pixel canvases or JPEG buffers. Used by read-only metadata verification
+// paths (non-pointer-patch broker target checks and image-free MCP observations).
+func (p Policy) BuildMetadataLayout(
+	req ports.CaptureRequest,
+	displayRevision uint64,
+	selectedDisplays []domain.DisplayInfo,
+) (domain.CompositionLayout, error) {
+	pol := MergeWithDefaults(p)
+	if len(selectedDisplays) == 0 {
+		return domain.CompositionLayout{}, ErrNoAuthorizedDisplay
+	}
+	maxLongEdge := req.MaxLongEdgePx
+	if maxLongEdge <= 0 {
+		maxLongEdge = pol.MaxLongEdgePx
+	}
+	if maxLongEdge <= 0 {
+		maxLongEdge = 1920
+	}
+
+	const tileGap = 4
+	gapTotal := tileGap * (len(selectedDisplays) - 1)
+	if maxLongEdge <= gapTotal+len(selectedDisplays) {
+		return domain.CompositionLayout{}, ErrInvalidDisplayGeometry
+	}
+
+	srcW := make([]int, len(selectedDisplays))
+	srcH := make([]int, len(selectedDisplays))
+	totalContentW := 0
+	maxContentH := 0
+	var totalPixels uint64
+	for i, d := range selectedDisplays {
+		if !d.PhysicalBounds.Valid() || !d.LogicalBounds.Valid() {
+			return domain.CompositionLayout{}, ErrInvalidDisplayGeometry
+		}
+		if d.ScaleFactor <= 0 || math.IsNaN(d.ScaleFactor) || math.IsInf(d.ScaleFactor, 0) {
+			return domain.CompositionLayout{}, ErrInvalidDisplayGeometry
+		}
+		w := int(math.Round(d.PhysicalBounds.Width))
+		h := int(math.Round(d.PhysicalBounds.Height))
+		if w <= 0 || h <= 0 {
+			return domain.CompositionLayout{}, ErrInvalidDisplayGeometry
+		}
+		px := uint64(w) * uint64(h)
+		if px > maxSingleFramePixels || totalPixels+px > maxTotalFramePixels {
+			return domain.CompositionLayout{}, ErrInvalidDisplayGeometry
+		}
+		totalPixels += px
+		srcW[i] = w
+		srcH[i] = h
+		totalContentW += w
+		if h > maxContentH {
+			maxContentH = h
+		}
+	}
+
+	availW := maxLongEdge - gapTotal
+	scaleW := 1.0
+	if totalContentW > availW {
+		scaleW = float64(availW) / float64(totalContentW)
+	}
+	scaleH := 1.0
+	if maxContentH > maxLongEdge {
+		scaleH = float64(maxLongEdge) / float64(maxContentH)
+	}
+	scale := min(scaleW, scaleH)
+
+	scaledWidths := make([]int, len(selectedDisplays))
+	scaledHeights := make([]int, len(selectedDisplays))
+	canvasW := 0
+	canvasH := 0
+	cumSrcW := 0
+	cumDstW := 0
+	for i := range selectedDisplays {
+		cumSrcW += srcW[i]
+		nextDstW := int(math.Floor(float64(cumSrcW) * scale))
+		sw := nextDstW - cumDstW
+		if sw < 1 {
+			sw = 1
+		}
+		cumDstW += sw
+		sh := int(math.Floor(float64(srcH[i]) * scale))
+		if sh < 1 {
+			sh = 1
+		}
+		if sh > maxLongEdge {
+			sh = maxLongEdge
+		}
+		scaledWidths[i] = sw
+		scaledHeights[i] = sh
+		if i > 0 {
+			canvasW += tileGap
+		}
+		canvasW += sw
+		if sh > canvasH {
+			canvasH = sh
+		}
+	}
+	if canvasW > maxLongEdge {
+		over := canvasW - maxLongEdge
+		for i := len(scaledWidths) - 1; i >= 0 && over > 0; i-- {
+			reducible := scaledWidths[i] - 1
+			if reducible > 0 {
+				take := min(reducible, over)
+				scaledWidths[i] -= take
+				canvasW -= take
+				over -= take
+			}
+		}
+	}
+
+	tiles := make([]domain.DisplayTransform, 0, len(selectedDisplays))
+	cursorX := 0
+	for i, disp := range selectedDisplays {
+		sw := scaledWidths[i]
+		sh := scaledHeights[i]
+		rot := disp.RotationDegrees
+		panelW, panelH := disp.PhysicalBounds.Width, disp.PhysicalBounds.Height
+		if rot == 90 || rot == 270 {
+			panelW, panelH = disp.PhysicalBounds.Height, disp.PhysicalBounds.Width
+		}
+		tiles = append(tiles, domain.DisplayTransform{
+			DisplayID:          disp.ID,
+			Authorized:         true,
+			UnrotatedPanelSize: domain.Size{Width: panelW, Height: panelH},
+			PhysicalBounds:     disp.PhysicalBounds,
+			LogicalBounds:      disp.LogicalBounds,
+			ScaleFactor:        disp.ScaleFactor,
+			RotationDegrees:    rot,
+			CropRect:           domain.Rect{X: 0, Y: 0, Width: panelW, Height: panelH},
+			TileRect:           domain.Rect{X: float64(cursorX), Y: 0, Width: float64(sw), Height: float64(sh)},
+			OverlayOrigin:      domain.Point{X: disp.LogicalBounds.X, Y: disp.LogicalBounds.Y},
+		})
+		cursorX += sw + tileGap
+	}
+
+	layout := domain.CompositionLayout{
+		TopologyRevision: displayRevision,
+		EncodedSize:      domain.Size{Width: float64(canvasW), Height: float64(canvasH)},
+		Tiles:            tiles,
+	}
+	if err := layout.Validate(); err != nil {
+		return domain.CompositionLayout{}, fmt.Errorf("privacy: invalid metadata layout: %w", err)
+	}
+	return layout, nil
+}
+
 func adaptiveQualityLadder(initial int, adaptive bool) []int {
 	if !adaptive {
 		return []int{initial}
