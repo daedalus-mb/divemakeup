@@ -42,9 +42,9 @@ const (
 
 	vkEscape = 0x1B
 
-	// If a single low-level hook callback exceeds 25ms, Windows LowLevelHooksTimeout silent removal
-	// becomes a live hazard -> latch fail-closed fault immediately.
-	maxSafeHookCallbackDur = 25 * time.Millisecond
+	// Threshold stays comfortably below Windows LowLevelHooksTimeout (300ms default) while avoiding
+	// false degraded latches on single Windows thread scheduler preemptions (~15.6ms quanta).
+	maxSafeHookCallbackDur = 200 * time.Millisecond
 )
 
 var (

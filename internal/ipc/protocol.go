@@ -96,35 +96,44 @@ type ProposalResponse struct {
 // ApprovalChallengePayload is signed by SafetyBroker and pushed ONLY to the authenticated
 // isolated RoleApproval connection. Proposers NEVER receive this message or ChallengeNonce.
 type ApprovalChallengePayload struct {
-	ChallengeID          string            `json:"challenge_id"`
-	ChallengeNonce       string            `json:"challenge_nonce"`
-	SessionID            string            `json:"session_id"`
-	Epoch                uint64            `json:"epoch"`
-	PrincipalID          string            `json:"principal_id"`
-	ActionID             string            `json:"action_id"`
-	ActionDigest         string            `json:"action_digest"`
-	TargetWindowID       string            `json:"target_window_id"`
-	TargetAppID          string            `json:"target_app_id"`
-	TargetTitle          string            `json:"target_title"`
-	TargetX              float64           `json:"target_x,omitempty"`
-	TargetY              float64           `json:"target_y,omitempty"`
-	HasTarget            bool              `json:"has_target,omitempty"`
-	PolicyRevision       uint64            `json:"policy_revision"`
-	EffectiveRisk        domain.ActionRisk `json:"effective_risk"`
-	NeedsHand            bool              `json:"needs_hand,omitempty"`
-	TypedEcho            string            `json:"typed_echo,omitempty"`
-	SensitiveRedacted    bool              `json:"sensitive_redacted,omitempty"`
-	RequireScrollConfirm bool              `json:"require_scroll_confirm,omitempty"`
-	Summary              string            `json:"summary"`
-	ExpiresAtUnix        int64             `json:"expires_at_unix_ms"`
+	ChallengeID          string               `json:"challenge_id"`
+	ChallengeNonce       string               `json:"challenge_nonce"`
+	SessionID            string               `json:"session_id"`
+	Epoch                uint64               `json:"epoch"`
+	PrincipalID          string               `json:"principal_id"`
+	PrincipalRole        domain.PrincipalRole `json:"principal_role,omitempty"`
+	ActionID             string               `json:"action_id"`
+	ActionDigest         string               `json:"action_digest"`
+	ActionKind           domain.ActionKind    `json:"action_kind,omitempty"`
+	ActionTarget         string               `json:"action_target,omitempty"`
+	ProposerNote         string               `json:"proposer_note,omitempty"`
+	TargetWindowID       string               `json:"target_window_id"`
+	TargetAppID          string               `json:"target_app_id"`
+	TargetTitle          string               `json:"target_title"`
+	TargetX              float64              `json:"target_x,omitempty"`
+	TargetY              float64              `json:"target_y,omitempty"`
+	HasTarget            bool                 `json:"has_target,omitempty"`
+	PolicyRevision       uint64               `json:"policy_revision"`
+	EffectiveRisk        domain.ActionRisk    `json:"effective_risk"`
+	NeedsHand            bool                 `json:"needs_hand,omitempty"`
+	TypedEcho            string               `json:"typed_echo,omitempty"`
+	SensitiveRedacted    bool                 `json:"sensitive_redacted,omitempty"`
+	RequireScrollConfirm bool                 `json:"require_scroll_confirm,omitempty"`
+	Summary              string               `json:"summary"`
+	Lang                 string               `json:"lang,omitempty"`
+	CurrentSafetyMode    string               `json:"current_safety_mode,omitempty"`
+	ExpiresAtUnix        int64                `json:"expires_at_unix_ms"`
 }
 
 // ApprovalDecisionPayload is signed ONLY by RoleApproval after a fresh armed pointer gesture.
+// Optional SetSafetyMode ("full_auto", "relaxed_safe", "standard", "read_only") atomically updates
+// the active SafetyBroker approval policy and persisted ExecutionConfig upon physical confirmation.
 type ApprovalDecisionPayload struct {
 	ChallengeID     string `json:"challenge_id"`
 	ChallengeNonce  string `json:"challenge_nonce"`
 	Epoch           uint64 `json:"epoch"`
 	Approved        bool   `json:"approved"`
+	SetSafetyMode   string `json:"set_safety_mode,omitempty"`
 	SubmittedAtUnix int64  `json:"submitted_at_unix_ms"`
 }
 

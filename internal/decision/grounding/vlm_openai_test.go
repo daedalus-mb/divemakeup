@@ -227,8 +227,8 @@ func TestOpenAICompatVLMResolverMaxTokensHeadroom(t *testing.T) {
 		field    string
 		want     float64
 	}{
-		{name: "chat_completions", protocol: config.CustomProtocolOpenAI, field: "max_tokens", want: 512},
-		{name: "responses_api", protocol: config.CustomProtocolOpenAIResponses, field: "max_output_tokens", want: 512},
+		{name: "chat_completions", protocol: config.CustomProtocolOpenAI, field: "max_tokens", want: 1024},
+		{name: "responses_api", protocol: config.CustomProtocolOpenAIResponses, field: "max_output_tokens", want: 1024},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -9,7 +9,7 @@ on:
       version:
         description: "Release version (strict semver X.Y.Z or X.Y.Z-rc.1)"
         required: true
-        default: "0.7.8"
+        default: "0.7.9"
       require_macos_signing:
         description: "Fail closed if Apple Developer ID signing or notarization is unavailable"
         required: false
@@ -325,12 +325,12 @@ jobs:
           go-version: "1.27.5"
           cache: true
 
-      - name: Install rpmbuild for RPM packaging
+      - name: Install packaging tools (rpm, libarchive-tools, zstd, fakeroot)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends rpm
+          sudo apt-get install -y --no-install-recommends rpm libarchive-tools zstd fakeroot
 
-      - name: Build & package Linux Preview (.tar.gz, .deb, .rpm)
+      - name: Build & package Linux Preview (.tar.gz, .deb, .rpm, .pkg.tar.zst)
         env:
           RELEASE_VERSION: ${{ needs.verify-gates.outputs.version }}
           TARGET_ARCH: ${{ matrix.arch }}
@@ -350,9 +350,19 @@ jobs:
           OUT_DIR="dist-release" \
           REQUIRE_DEB=1 \
           REQUIRE_RPM=1 \
+          REQUIRE_ARCH=1 \
           ./scripts/package_linux.sh
           dpkg-deb --info "dist-release/DiveMakeup-${RELEASE_VERSION}-linux-${TARGET_ARCH}${FLAVOR_SUFFIX}-preview.deb"
           rpm -qpi "dist-release/DiveMakeup-${RELEASE_VERSION}-linux-${TARGET_ARCH}${FLAVOR_SUFFIX}-preview.rpm"
+          ARCH_PKG="dist-release/DiveMakeup-${RELEASE_VERSION}-linux-${TARGET_ARCH}${FLAVOR_SUFFIX}-preview.pkg.tar.zst"
+          ARCH_ENTRIES="$(LC_ALL=C bsdtar -tf "$ARCH_PKG")"
+          for req in .PKGINFO .MTREE .INSTALL opt/divemakeup/dive-launcher usr/bin/divemakeup; do
+            if ! grep -Fxq "$req" <<< "$ARCH_ENTRIES"; then
+              echo "FAIL: missing required entry '$req' in $ARCH_PKG" >&2
+              exit 1
+            fi
+          done
+          LC_ALL=C bsdtar -xOf "$ARCH_PKG" .PKGINFO
 
       - name: Verify headless dive-launcher CLI on linux/amd64
         if: ${{ matrix.arch == 'amd64' }}
@@ -403,7 +413,18 @@ jobs:
           cat >> ../release-notes.md <<'EOF'
           Open-source, clean-room, 100% Go + MyGo Native GPU real-time AI Computer Use Companion & Agent Harness (MITNC-1.0 / LicenseRef-MITNC-1.0).
 
-          ## Highlights in v0.7.8
+          ## Highlights in v0.7.9
+
+          - **4-Mode Operation Safety (`Full Auto` for VMs + Friction-Free `AI Auto` + Inline Floating & Approval Switchers)**:
+            - New **`Full Auto` (`full_auto`)** tier for VMs & sandboxes with 100% zero approval popups across terminals, installs, deletes, cross-app actions, and unmasked VM password/admin prompts — guarded by an anti-keystroke physical-pointer confirmation while preserving `<15ms` `Esc` / `[■ Stop]` / voice `"Stop"` emergency stop and OS lockscreen fail-closed protection.
+            - Friction-free **`AI Auto` (`relaxed_safe`)**: opening everyday desktop apps & browsers (`open_app "Safari"`, `Notes`, `VS Code`), switching windows (`Cmd+Tab` / `FocusWindow`), closing tabs (`Cmd+W`), and multi-app clicks flow with zero approval popups even in web-tainted sessions, prompting only for real shells/terminals, payments, destructive deletes, password managers, or full app quit.
+            - Instant 1-click 4-mode Operation Safety selector (`Full Auto | AI Auto | Ask First | Read-Only`) exposed directly on the **first screen of Floating Bar Settings** AND embedded inside the **isolated `dive-approval` dialog** with reactive 8-locale localization.
+          - **Opensky / Freefall 60fps Mouse-Following AI Cursor Companion**: Out-of-the-box 60fps mouse-following AI cursor companion across macOS, Windows, and Linux while AI is thinking or executing: Dive's glowing arrow + 2D FluidCursor comet ribbon + live phase pill (`Thinking...` / `Click` / `Typing` / `✓`) tracks the live cursor, glides smoothly to target controls (including zero-cursor macOS `AXPress` direct clicks) with `28ms` fast-step visual polling, and hides completely (`0%` idle load) when idle.
+          - **Windows 11 MSIX & Multi-Instance `--mcp-stdio` Pool Hardening (`#16`)**: Handle-free Win32 `FindFirstFile` reparse-tag verification for `AF_UNIX` sockets inside MSIX `Wcifs`-virtualized `%LOCALAPPDATA%\Temp`, automatic per-session isolated SQLite/`InputLedger` state directories (plus `--data-dir` / `DIVE_DATA_DIR`) so concurrent MCP host connection pools and the Dive Makeup GUI run simultaneously with zero lock collisions, and 1000Hz Windows mouse hook queue resilience.
+          - **First-Class OpenCode Go Preset & Reasoning-Model Compatibility (`#17`)**: Native **OpenCode Go** (`opencode.ai/inference/go/v1`) multi-model AI platform preset (`deepseek-v4.1-flash`, `glm-5.4`, `kimi-k3.1-pro`, `minimax-m4`, `qwen3.8-flash`, plus custom model input), automatic anonymous per-session `x-opencode-session` routing headers across Classic Planner, Realtime/Custom Tutor, L1 Decision, L2 Visual Grounding, TurnJudge, and connection probes, model-aware reasoning suppression (`thinking: {"type": "disabled"}` with automatic fallback to `reasoning_effort: "low"` for always-reasoning models, `<think>` block stripping, 2048-token budget & 45s planner timeout), and automatic text + Top-40 AX control fallback for text-only models.
+          - **macOS Post-Approval Focus Recovery, Patch Tolerance & Trackpad Click Hardening (`#18`)**: Immediate pre-RPC `dive-approval` dismissal before focus recovery, post-approval `TargetRevision` focus-bounce resilience preserving strict window-instance & bounds checks, `240x108` RGB pixel-patch verification without 1-LSB SHA-256 titlebar tint preemption (with 90ms post-approval repaint settle), and trackpad micro-drag exclusion strictly inside the approval dialog.
+
+          ### Included Foundation (from v0.7.8)
 
           - **10x Out-of-the-Box Skydive Execution Engine**: Broker-audited `open_url` / `open_app` (<100ms direct navigation), single-turn micro-batches (`actions[1..4]`), live Top-40 Accessibility (AX) control index with exact `element_id` targeting, multi-signal `PostVerifier`, per-action no-change loop circuit breaker, post-scroll settle, and single-key vision defaults (`Planner.SendImage = true` for Bailian, Gemini, OpenAI, OpenRouter, SiliconFlow, GLM) with generic OpenRouter upstream consent disclosure.
           - **FluidCursor 2D Comet Motion & 0ms Post-Speech Visual Feedback**: Instant `0ms` rotating 270° ice-blue thinking scan ring upon speech/Enter, speed-driven 2D comet trail fusion (`240–1050 px/s`), 5 semantic cursor shapes (`Thinking`, `Arrow`, `PressPulse`, `IBeam`, `ScrollChevron`), calm top-center takeover toast (zero idle mouse-move spam), and experimental Windows Direct System FluidCursor.
@@ -417,7 +438,7 @@ jobs:
           | :--- | :--- | :--- | :--- |
           | **macOS 14+** | Apple Silicon (`arm64`) / Intel (`amd64`) | `.dmg`, `.app.tar.gz` | Native ScreenCaptureKit (`excludingApplications` app-level self-exclusion), CoreGraphics, AudioCapture, CGEventTap, `UCKeyTranslate` non-US layouts (AZERTY/QWERTZ/Dvorak). Signed with Apple Developer ID Application (Hardened Runtime), Apple notarized, and stapled for Gatekeeper. |
           | **Windows 10/11** | `amd64` / `arm64` | `.msix`, `-portable.zip` | Native DXGI Duplication, HDR LUT tone-mapping, `WDA_EXCLUDEFROMCAPTURE=0x11`, dual-monitor focus wait, experimental Direct System FluidCursor, SendInput, Win32 UIA grounding, WH_KEYBOARD_LL/WH_MOUSE_LL. (Unsigned until SignPath Foundation approval — see `docs/CODE_SIGNING_POLICY.md`.) |
-          | **Linux (Wayland & X11)** | `amd64` / `arm64` | `-preview.tar.gz`, `-preview.deb`, `-preview.rpm` | **M1 Read-Only Live Tutor + Native Wayland/X11 M1.5 Execution Preview** (`CGO_ENABLED=0` via `purego`): Wayland (`org.freedesktop.portal.ScreenCast` + PipeWire + `zwlr_virtual_pointer_v1` + `zwp_virtual_keyboard_v1` + `RemoteDesktop` Portal), X11 (`libX11` + `libXrandr` + `XTEST`), `evdev` physical takeover guard, 8-transform wlroots geometry, `SO_PEERCRED` IPC, 3 offline sandboxes, Replay, SQLite/VFS, and MCP 2.0. |
+          | **Linux (Wayland & X11)** | `amd64` / `arm64` | `-preview.tar.gz`, `-preview.deb`, `-preview.rpm`, `-preview.pkg.tar.zst`, AUR `divemakeup-bin` / `divemakeup` | **M1 Read-Only Live Tutor + Native Wayland/X11 M1.5 Execution Preview** (`CGO_ENABLED=0` via `purego`): Wayland (`org.freedesktop.portal.ScreenCast` + PipeWire + `zwlr_virtual_pointer_v1` + `zwp_virtual_keyboard_v1` + `RemoteDesktop` Portal), X11 (`libX11` + `libXrandr` + `XTEST`), `evdev` physical takeover guard, 8-transform wlroots geometry, `SO_PEERCRED` IPC, 3 offline sandboxes, Replay, SQLite/VFS, and MCP 2.0. |
 
           ## Checksum Verification
 
@@ -436,3 +457,98 @@ jobs:
             --verify-tag \
             --title "Dive Makeup ${TAG}" \
             --notes-file release-notes.md
+
+  sync-aur:
+    name: Sync AUR (divemakeup-bin)
+    needs: [verify-gates, publish-release]
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Check AUR SSH key availability
+        id: aur_check
+        env:
+          AUR_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          VER: ${{ needs.verify-gates.outputs.version }}
+        run: |
+          if [[ "$VER" == *-* ]]; then
+            echo "Skipping automated AUR sync for prerelease version v${VER}."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -z "$AUR_KEY" ]]; then
+            echo "AUR_SSH_PRIVATE_KEY secret not configured yet (pending AUR Co-Maintainer grant on divemakeup-bin); skipping automated AUR git push."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        if: ${{ steps.aur_check.outputs.configured == 'true' }}
+        uses: actions/checkout@v4
+
+      - name: Render AUR metadata and push divemakeup-bin
+        if: ${{ steps.aur_check.outputs.configured == 'true' }}
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.verify-gates.outputs.tag }}
+          VER: ${{ needs.verify-gates.outputs.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/aur-sums"
+          gh release download "$TAG" --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP/aur-sums"
+          SHA_X86="$(awk -v f="DiveMakeup-${VER}-linux-amd64-preview.tar.gz" '$2 == f || $2 == "*"f {print $1; exit}' "$RUNNER_TEMP/aur-sums/SHA256SUMS.txt")"
+          SHA_ARM="$(awk -v f="DiveMakeup-${VER}-linux-arm64-preview.tar.gz" '$2 == f || $2 == "*"f {print $1; exit}' "$RUNNER_TEMP/aur-sums/SHA256SUMS.txt")"
+          SRC_TAR="$RUNNER_TEMP/aur-sums/divemakeup-${VER}.tar.gz"
+          curl -fsSL -o "$SRC_TAR" "https://github.com/${GH_REPO}/archive/refs/tags/${TAG}.tar.gz"
+          SHA_SRC="$(sha256sum "$SRC_TAR" | awk '{print $1}')"
+
+          for pair in "x86_64:${SHA_X86}" "aarch64:${SHA_ARM}" "source:${SHA_SRC}"; do
+            name="${pair%%:*}"
+            val="${pair#*:}"
+            if [[ ! "$val" =~ ^[0-9a-fA-F]{64}$ ]]; then
+              echo "FAIL: invalid or missing SHA-256 for ${name} ('${val}')" >&2
+              exit 1
+            fi
+          done
+
+          ./scripts/render_aur.sh \
+            --version "$VER" \
+            --sha256-x86_64 "$SHA_X86" \
+            --sha256-aarch64 "$SHA_ARM" \
+            --sha256-source "$SHA_SRC"
+          ./scripts/render_aur.sh --check
+
+          install -d -m 0700 "$HOME/.ssh"
+          SSH_KEY_FILE="$RUNNER_TEMP/aur_id_ed25519"
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > "$SSH_KEY_FILE"
+          chmod 0600 "$SSH_KEY_FILE"
+          ssh-keyscan -t ed25519,rsa aur.archlinux.org >> "$HOME/.ssh/known_hosts" 2>/dev/null
+
+          AUR_REPO_DIR="$RUNNER_TEMP/aur-divemakeup-bin"
+          GIT_SSH_COMMAND="ssh -i ${SSH_KEY_FILE} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
+            git clone ssh://aur@aur.archlinux.org/divemakeup-bin.git "$AUR_REPO_DIR"
+          cp packaging/aur/divemakeup-bin/PKGBUILD \
+             packaging/aur/divemakeup-bin/.SRCINFO \
+             packaging/aur/divemakeup-bin/divemakeup.install \
+             "$AUR_REPO_DIR/"
+
+          cd "$AUR_REPO_DIR"
+          if [[ -n "$(git status --porcelain)" ]]; then
+            git config user.name "WebCasa Release Bot"
+            git config user.email "opensource@webcasa.dev"
+            git add PKGBUILD .SRCINFO divemakeup.install
+            git commit -m "Update to v${VER}"
+            GIT_SSH_COMMAND="ssh -i ${SSH_KEY_FILE} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
+              git push origin HEAD
+          else
+            echo "AUR divemakeup-bin is already up to date for v${VER}."
+          fi
+
+      - name: Cleanup temporary AUR SSH key
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/aur_id_ed25519"
+          rm -rf "$RUNNER_TEMP/aur-sums" "$RUNNER_TEMP/aur-divemakeup-bin"

@@ -82,10 +82,11 @@ func (s *ipcStepPersistence) FinalizeStep(ctx context.Context, taskID, actionID 
 // exclusionAwareObserver wraps observe.Observer so every Classic capture feeds privacy.ExclusionHealthMachine
 // and fails closed if OS capture-side exclusion degrades or self-pollution occurs (Codex P1-7, ZCode P1-2).
 type exclusionAwareObserver struct {
-	inner *observe.Observer
-	mu    sync.Mutex
-	excl  *privacy.ExclusionHealthMachine
-	seen  bool
+	inner           *observe.Observer
+	onBeforeCapture func()
+	mu              sync.Mutex
+	excl            *privacy.ExclusionHealthMachine
+	seen            bool
 }
 
 var _ ports.Observer = (*exclusionAwareObserver)(nil)
@@ -99,6 +100,9 @@ func (o *exclusionAwareObserver) ActiveWindow(ctx context.Context, excludePID in
 }
 
 func (o *exclusionAwareObserver) Capture(ctx context.Context, req ports.CaptureRequest) (domain.ObservationSnapshot, error) {
+	if o.onBeforeCapture != nil {
+		o.onBeforeCapture()
+	}
 	o.mu.Lock()
 	var gen uint64
 	if o.excl.NeedsVerification() {
@@ -510,11 +514,45 @@ func runClassicTask(
 	decider := buildRuntimeDecisionRouterWithPolicy(persistedCfg.Decision, persistedCfg.LocalLLM, secReader, persistedCfg.Privacy.AllowLANPlaintextHTTP, logger)
 	vlmGrounder := buildRuntimeVLMGrounderWithPolicy(persistedCfg.Grounding, persistedCfg.LocalLLM, secReader, persistedCfg.Privacy.AllowLANPlaintextHTTP, logger)
 
+	fullAutoVM := persistedCfg.Execution.EffectiveStartupMode() == config.ExecutionModeAuto &&
+		persistedCfg.Execution.EffectiveApprovalTier() == config.ApprovalPolicyFullAuto
 	rawObs := observe.New(observe.Options{ExcludePIDs: excludePIDs})
+	rawObs.SetAllowSensitiveCapture(fullAutoVM)
 	defer rawObs.Close()
+	var onBeforeCapture func()
+	if fullAutoVM {
+		if cfgStore, csErr := config.NewStore(configPath); csErr == nil {
+			var cfgModMu sync.Mutex
+			var lastMod time.Time
+			if fi, stErr := os.Stat(cfgStore.Path()); stErr == nil {
+				lastMod = fi.ModTime()
+			}
+			onBeforeCapture = func() {
+				fi, stErr := os.Stat(cfgStore.Path())
+				if stErr != nil {
+					rawObs.SetAllowSensitiveCapture(false)
+					return
+				}
+				cfgModMu.Lock()
+				if fi.ModTime().Equal(lastMod) {
+					cfgModMu.Unlock()
+					return
+				}
+				lastMod = fi.ModTime()
+				cfgModMu.Unlock()
+				loadRes, loadErr := cfgStore.Load()
+				if loadErr != nil ||
+					loadRes.Config.Execution.EffectiveStartupMode() != config.ExecutionModeAuto ||
+					loadRes.Config.Execution.EffectiveApprovalTier() != config.ApprovalPolicyFullAuto {
+					rawObs.SetAllowSensitiveCapture(false)
+				}
+			}
+		}
+	}
 	obsAdapter := &exclusionAwareObserver{
-		inner: rawObs,
-		excl:  privacy.NewExclusionHealthMachine(time.Now),
+		inner:           rawObs,
+		onBeforeCapture: onBeforeCapture,
+		excl:            privacy.NewExclusionHealthMachine(time.Now),
 	}
 
 	// Authoritative broker epoch validation before capture, propose, and post-verification (Codex P1-7).
@@ -553,24 +591,25 @@ func runClassicTask(
 
 	var progressMu sync.Mutex
 	eng, err := classic.NewEngine(classic.Config{
-		SessionID:            lease.SessionID,
-		PrincipalID:          ticket.PrincipalID,
-		PrincipalRole:        ticket.Role,
-		ShareMode:            shareMode,
-		AuthorizedDisplayIDs: authDisplays,
-		MaxSteps:             maxSteps,
-		Observer:             obsAdapter,
-		Proposer:             &ipcActionProposer{client: client},
-		Planner:              planner,
-		Decider:              decider,
-		Steps:                &ipcStepPersistence{client: client, claimGen: claim.ClaimGen},
-		ExclusionHealthy:     obsAdapter.Healthy,
-		EpochCheck:           epochCheck,
-		GroundingMode:        groundingMode,
-		VLMGrounder:          vlmGrounder,
-		AXSnapshotFn:         axSnapshotFn,
-		MaxImagesPerTask:     plannerMaxImages,
-		MaxImageBytesPerTask: plannerMaxImageBytes,
+		SessionID:             lease.SessionID,
+		PrincipalID:           ticket.PrincipalID,
+		PrincipalRole:         ticket.Role,
+		ShareMode:             shareMode,
+		AuthorizedDisplayIDs:  authDisplays,
+		MaxSteps:              maxSteps,
+		Observer:              obsAdapter,
+		Proposer:              &ipcActionProposer{client: client},
+		Planner:               planner,
+		Decider:               decider,
+		Steps:                 &ipcStepPersistence{client: client, claimGen: claim.ClaimGen},
+		ExclusionHealthy:      obsAdapter.Healthy,
+		EpochCheck:            epochCheck,
+		GroundingMode:         groundingMode,
+		VLMGrounder:           vlmGrounder,
+		AXSnapshotFn:          axSnapshotFn,
+		MaxImagesPerTask:      plannerMaxImages,
+		MaxImageBytesPerTask:  plannerMaxImageBytes,
+		AllowSensitiveTargets: fullAutoVM,
 		WaitApproval: func(wctx context.Context, actionID string, expectedEpoch uint64) (domain.ActionResult, error) {
 			return waitApprovalActionResult(wctx, client, actionID, expectedEpoch, approvalWait)
 		},

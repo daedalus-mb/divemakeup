@@ -274,7 +274,7 @@ func TestOnboardingV070_Step2APIKeySubview_All10PlatformsModelsAndPrefixHint(t *
 	defer tt.Close()
 	tt.Frame()
 
-	// multi_platform initially displays 4 multi-model platforms and realtime role label for Bailian.
+	// multi_platform initially displays 5 multi-model platforms and realtime role label for Bailian.
 	if !tt.HasText("Primary realtime model") || !tt.HasText("qwen3.8-omni-flash-realtime") {
 		t.Fatalf("expected Bailian realtime role & presets, texts=%v", tt.Texts())
 	}
@@ -284,7 +284,7 @@ func TestOnboardingV070_Step2APIKeySubview_All10PlatformsModelsAndPrefixHint(t *
 		}
 	}
 	if tt.HasText(platformDisplayLabel(config.PlatformDoubao, LangEN)) {
-		t.Fatalf("single-vendor platform Doubao should be hidden before expanding all 10")
+		t.Fatalf("single-vendor platform Doubao should be hidden before expanding all 11")
 	}
 
 	// Clicking a model preset updates SelectedModel and clears CustomModelDraft.
@@ -300,14 +300,14 @@ func TestOnboardingV070_Step2APIKeySubview_All10PlatformsModelsAndPrefixHint(t *
 		t.Fatalf("expected preset click to update SelectedModel and clear custom draft, got %q/%q", st.SelectedModel.Get(), st.CustomModelDraft.Get())
 	}
 
-	// Expand all 10 platforms from config.PlatformCatalog().
-	if err := tt.Click("Show all 10 platforms"); err != nil {
-		t.Fatalf("click Show all 10 platforms: %v", err)
+	// Expand all 11 platforms from config.PlatformCatalog().
+	if err := tt.Click("Show all 11 platforms"); err != nil {
+		t.Fatalf("click Show all 11 platforms: %v", err)
 	}
 	tt.Frame()
 	cat := config.PlatformCatalog()
-	if len(cat) != 10 {
-		t.Fatalf("expected 10 canonical platforms, got %d", len(cat))
+	if len(cat) != 11 {
+		t.Fatalf("expected 11 canonical platforms, got %d", len(cat))
 	}
 	for _, spec := range cat {
 		lbl := platformDisplayLabel(spec.ID, LangEN)
@@ -1012,8 +1012,8 @@ func TestOnboardingV070_All8LocalesRenderedAndClean(t *testing.T) {
 
 func TestOnboardingV070_GaugeOrderFullHeightRailFooterPinAndVersion(t *testing.T) {
 	mygoui.TakeTurn(t)
-	if AppVersion != "0.7.8" {
-		t.Fatalf("expected AppVersion='0.7.8', got %q", AppVersion)
+	if AppVersion != "0.7.9" {
+		t.Fatalf("expected AppVersion='0.7.9', got %q", AppVersion)
 	}
 
 	// Gauge index order MUST match OnboardingMachine progression monotonically.

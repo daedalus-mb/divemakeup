@@ -399,14 +399,59 @@ func (l LocalLLMConfig) matchManagedLocalURL(rawURL string, allowLeafPaths bool)
 
 // ApplyDisableThinkingPayload injects backend-appropriate thinking-suppression parameters into an
 // OpenAI-compatible chat-completions JSON payload without sending unknown vendor keys to strict
-// official OpenAI endpoints (Issue #10):
-//   - Strict official OpenAI (https://api.openai.com): skipped (uses reasoning_effort instead).
-//   - Ollama (:11434): sets "think": false.
-//   - Apple oMLX, Embedded llama-server, LM Studio, AMD Lemonade: sets "chat_template_kwargs": {"enable_thinking": false}.
-//   - Other third-party OpenAI-compatible endpoints (e.g. custom-port oMLX/vLLM/SGLang/DashScope):
-//     sets both "chat_template_kwargs": {"enable_thinking": false} and "think": false; callers should
-//     perform at most one bounded HTTP 400 retry after StripDisableThinkingPayload if rejected.
+// official OpenAI endpoints (Issue #10, Issue #17). It delegates to ApplyDisableThinkingForModel
+// using payload["model"] when present.
 func ApplyDisableThinkingPayload(payload map[string]any, baseURL string, localCfg LocalLLMConfig) bool {
+	return ApplyDisableThinkingForModel(payload, baseURL, modelFromPayload(payload), localCfg)
+}
+
+func modelFromPayload(payload map[string]any) string {
+	if payload == nil {
+		return ""
+	}
+	m, _ := payload["model"].(string)
+	return m
+}
+
+func usesThinkingTypeDisabled(baseURL, model string) bool {
+	if IsOpenCodeEndpoint(baseURL) {
+		return true
+	}
+	if u, err := url.Parse(strings.TrimSpace(baseURL)); err == nil {
+		host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+		for _, dom := range []string{
+			"deepseek.com",
+			"bigmodel.cn",
+			"volces.com",
+			"volcengine.com",
+			"moonshot.cn",
+			"moonshot.ai",
+			"minimax.io",
+			"minimaxi.com",
+		} {
+			if host == dom || strings.HasSuffix(host, "."+dom) {
+				return true
+			}
+		}
+	}
+	m := strings.ToLower(strings.TrimSpace(model))
+	for _, tok := range []string{"deepseek", "glm-", "kimi-", "minimax", "doubao-", "mimo-", "step-", "hy4"} {
+		if strings.Contains(m, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// ApplyDisableThinkingForModel injects host- and model-aware thinking-suppression fields:
+//   - Strict official OpenAI (https://api.openai.com): skipped (uses reasoning_effort instead).
+//   - Managed Ollama: sets "think": false only.
+//   - Managed Apple oMLX, Embedded llama-server, LM Studio, AMD Lemonade: sets "chat_template_kwargs": {"enable_thinking": false} only.
+//   - OpenCode Go endpoints (including loopback mock/proxy paths) and remote DeepSeek/GLM/Kimi/MiniMax/Doubao/MiMo/Step/HY4
+//     hosts or models: sets "thinking": {"type": "disabled"} ONLY so strict validators do not reject unknown keys.
+//   - Other loopback custom-port, DashScope/Bailian, SiliconFlow, ModelScope, or vLLM/SGLang endpoints:
+//     sets both "chat_template_kwargs": {"enable_thinking": false} and "think": false.
+func ApplyDisableThinkingForModel(payload map[string]any, baseURL, model string, localCfg LocalLLMConfig) bool {
 	if payload == nil || IsOfficialOpenAIEndpoint(baseURL) {
 		return false
 	}
@@ -420,16 +465,21 @@ func ApplyDisableThinkingPayload(payload map[string]any, baseURL string, localCf
 			return true
 		}
 	}
+	if IsOpenCodeEndpoint(baseURL) || (!IsLoopbackEndpoint(baseURL) && usesThinkingTypeDisabled(baseURL, model)) {
+		payload["thinking"] = map[string]any{"type": "disabled"}
+		return true
+	}
 	payload["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
 	payload["think"] = false
 	return true
 }
 
-// StripDisableThinkingPayload removes non-standard thinking-suppression fields for bounded HTTP 400 fallback retries.
+// StripDisableThinkingPayload removes non-standard thinking-suppression fields for bounded HTTP 400/422 fallback retries.
 func StripDisableThinkingPayload(payload map[string]any) {
 	if payload == nil {
 		return
 	}
+	delete(payload, "thinking")
 	delete(payload, "think")
 	delete(payload, "chat_template_kwargs")
 }

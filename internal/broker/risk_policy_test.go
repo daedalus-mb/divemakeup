@@ -162,7 +162,7 @@ func TestV071HotkeyAliasDriftHardFloors(t *testing.T) {
 		}
 	}
 
-	// Window close aliases MUST hit window_close hard floor.
+	// Window close aliases MUST hit window_close hard floor in Standard/Strict.
 	closeCombos := [][]string{
 		{"ctl", "w"},
 		{"CTL+SHIFT+W"},
@@ -171,9 +171,22 @@ func TestV071HotkeyAliasDriftHardFloors(t *testing.T) {
 		{"ctl", "q"},
 	}
 	for _, keys := range closeCombos {
+		v := ClassifyActionFloor(domain.Action{Kind: domain.ActionHotkey, Keys: keys, Summary: "hotkey"}, normalWin, ApprovalTierStandard, false)
+		if !v.HardFloor || !v.NeedsHand || v.FloorCategory != "window_close" || v.EffectiveRisk != domain.RiskL3HighRisk {
+			t.Fatalf("close combo %v expected window_close hard floor in standard, got %+v", keys, v)
+		}
+	}
+	// In RelaxedSafe, full app-quit hotkeys (Alt+F4, Ctrl+Q) still hard-floor while tab close (Ctrl+W) stays smooth.
+	for _, keys := range [][]string{{"opt", "f4"}, {"OPT+F4"}, {"ctl", "q"}} {
 		v := ClassifyActionFloor(domain.Action{Kind: domain.ActionHotkey, Keys: keys, Summary: "hotkey"}, normalWin, ApprovalTierRelaxedSafe, false)
 		if !v.HardFloor || !v.NeedsHand || v.FloorCategory != "window_close" || v.EffectiveRisk != domain.RiskL3HighRisk {
-			t.Fatalf("close combo %v expected window_close hard floor, got %+v", keys, v)
+			t.Fatalf("app-quit combo %v expected window_close hard floor in relaxed_safe, got %+v", keys, v)
+		}
+	}
+	for _, keys := range [][]string{{"ctl", "w"}, {"CTL+SHIFT+W"}} {
+		v := ClassifyActionFloor(domain.Action{Kind: domain.ActionHotkey, Keys: keys, Summary: "hotkey"}, normalWin, ApprovalTierRelaxedSafe, false)
+		if v.RequireApproval || v.HardFloor {
+			t.Fatalf("tab-close combo %v should not require approval in relaxed_safe, got %+v", keys, v)
 		}
 	}
 }
@@ -221,11 +234,9 @@ func TestV078WebTaintCalibrationAndActiveWork(t *testing.T) {
 		{"pay", domain.Action{Kind: domain.ActionClick, Summary: "Pay $20", BaseRisk: domain.RiskL1LowImpact}, safariWin},
 		{"delete", domain.Action{Kind: domain.ActionClick, Summary: "Delete repository", BaseRisk: domain.RiskL1LowImpact}, safariWin},
 		{"send", domain.Action{Kind: domain.ActionClick, Summary: "Send email", BaseRisk: domain.RiskL1LowImpact}, safariWin},
-		{"unnamed_click", domain.Action{Kind: domain.ActionClick, Summary: "", BaseRisk: domain.RiskL1LowImpact}, safariWin},
 		{"password_target", domain.Action{Kind: domain.ActionClick, Summary: "Unlock", BaseRisk: domain.RiskL1LowImpact}, pwWin},
 		{"irreversible", domain.Action{Kind: domain.ActionClick, Summary: "Apply setting", Irreversible: true, BaseRisk: domain.RiskL1LowImpact}, safariWin},
 		{"open_terminal", domain.Action{Kind: domain.ActionOpenApp, Text: "Terminal", Summary: "Open Terminal", BaseRisk: domain.RiskL1LowImpact}, safariWin},
-		{"open_external_app_web_tainted", domain.Action{Kind: domain.ActionOpenApp, Text: "TextEdit", Summary: "Open TextEdit", BaseRisk: domain.RiskL1LowImpact}, safariWin},
 	}
 	for _, tc := range escalateCases {
 		t.Run("relaxed_floor_"+tc.name, func(t *testing.T) {
@@ -234,6 +245,20 @@ func TestV078WebTaintCalibrationAndActiveWork(t *testing.T) {
 				t.Fatalf("expected HardFloor+NeedsHand+RequireApproval for %s, got %+v", tc.name, v)
 			}
 		})
+	}
+	// Unnamed clicks and opening ordinary external apps pass smoothly in RelaxedSafe (even when webTainted),
+	// while still escalating in Standard and Strict.
+	if v := ClassifyActionFloor(domain.Action{Kind: domain.ActionClick, Summary: "", BaseRisk: domain.RiskL1LowImpact}, safariWin, ApprovalTierRelaxedSafe, true); v.RequireApproval || v.HardFloor {
+		t.Fatalf("expected unnamed click smooth pass in RelaxedSafe, got %+v", v)
+	}
+	if v := ClassifyActionFloor(domain.Action{Kind: domain.ActionOpenApp, Text: "TextEdit", Summary: "Open TextEdit", BaseRisk: domain.RiskL1LowImpact}, safariWin, ApprovalTierRelaxedSafe, true); v.RequireApproval || v.HardFloor {
+		t.Fatalf("expected open_app TextEdit smooth pass in RelaxedSafe, got %+v", v)
+	}
+	if v := ClassifyActionFloor(domain.Action{Kind: domain.ActionClick, Summary: "", BaseRisk: domain.RiskL1LowImpact}, safariWin, ApprovalTierStandard, false); !v.HardFloor || !v.NeedsHand || !v.RequireApproval {
+		t.Fatalf("expected unnamed click hard floor in Standard, got %+v", v)
+	}
+	if v := ClassifyActionFloor(domain.Action{Kind: domain.ActionOpenApp, Text: "TextEdit", Summary: "Open TextEdit", BaseRisk: domain.RiskL1LowImpact}, safariWin, ApprovalTierStandard, true); !v.HardFloor || !v.NeedsHand || !v.RequireApproval {
+		t.Fatalf("expected open_app TextEdit web_tainted hard floor in Standard, got %+v", v)
 	}
 
 	// 3. Standard and Strict tiers still enforce web_tainted_escalation on all interactive actions.
@@ -294,23 +319,30 @@ func TestWebTaintBrowserScopingAndHoldButtonNormalization(t *testing.T) {
 		t.Fatal("IntegrityLow target should be treated as browser sandbox")
 	}
 
-	// 2. ActionFocusWindow escalates across ALL tiers under webTainted even inside Safari.
+	// 2. ActionFocusWindow escalates under webTainted in Standard/Strict and passes smoothly in RelaxedSafe.
 	safariWin := domain.WindowIdentity{AppID: "com.apple.Safari", Title: "Docs", Integrity: domain.IntegrityMedium}
 	focusAct := domain.Action{Kind: domain.ActionFocusWindow, TargetWindowID: "win-2", Summary: "Switch window", BaseRisk: domain.RiskL1LowImpact}
-	for _, tier := range []ApprovalTier{ApprovalTierStandard, ApprovalTierStrict, ApprovalTierRelaxedSafe} {
+	for _, tier := range []ApprovalTier{ApprovalTierStandard, ApprovalTierStrict} {
 		v := ClassifyActionFloor(focusAct, safariWin, tier, true)
 		if !v.HardFloor || !v.NeedsHand || !v.RequireApproval || v.FloorCategory != "web_tainted_escalation" {
 			t.Fatalf("tier=%s expected ActionFocusWindow web_tainted_escalation, got %+v", tier, v)
 		}
 	}
+	if v := ClassifyActionFloor(focusAct, safariWin, ApprovalTierRelaxedSafe, true); v.HardFloor || v.RequireApproval {
+		t.Fatalf("RelaxedSafe expected ActionFocusWindow smooth pass under webTainted, got %+v", v)
+	}
 
-	// 3. Non-browser apps escalate under webTainted even in ApprovalTierRelaxedSafe.
+	// 3. Non-browser apps escalate under webTainted in Standard/Strict and pass smoothly in RelaxedSafe.
 	for _, appID := range []string{"com.apple.finder", "com.microsoft.VSCode"} {
 		win := domain.WindowIdentity{AppID: appID, Title: "Workspace", Integrity: domain.IntegrityMedium}
 		act := domain.Action{Kind: domain.ActionClick, Summary: "Menu item", BaseRisk: domain.RiskL1LowImpact}
-		v := ClassifyActionFloor(act, win, ApprovalTierRelaxedSafe, true)
-		if !v.HardFloor || !v.NeedsHand || !v.RequireApproval || v.FloorCategory != "web_tainted_escalation" {
-			t.Fatalf("non-browser %q expected web_tainted_escalation in RelaxedSafe, got %+v", appID, v)
+		vStd := ClassifyActionFloor(act, win, ApprovalTierStandard, true)
+		if !vStd.HardFloor || !vStd.NeedsHand || !vStd.RequireApproval || vStd.FloorCategory != "web_tainted_escalation" {
+			t.Fatalf("non-browser %q expected web_tainted_escalation in Standard, got %+v", appID, vStd)
+		}
+		vRel := ClassifyActionFloor(act, win, ApprovalTierRelaxedSafe, true)
+		if vRel.HardFloor || vRel.RequireApproval {
+			t.Fatalf("non-browser %q expected smooth pass in RelaxedSafe, got %+v", appID, vRel)
 		}
 	}
 

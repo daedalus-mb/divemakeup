@@ -19,6 +19,7 @@ func TestV070PlatformRegistrySingleSourceOfTruth(t *testing.T) {
 		SecretKeyBigModelAPIKey,
 		SecretKeyModelScopeAPIKey,
 		SecretKeyVercelGatewayAPIKey,
+		SecretKeyOpenCodeGoAPIKey,
 	}
 	tracked := AllTrackedSecretKeys()
 	hostBound := HostBoundSecretSlots()
@@ -58,10 +59,10 @@ func TestV070PlatformRegistrySingleSourceOfTruth(t *testing.T) {
 		t.Fatal("unknown secret key should return empty vendor label")
 	}
 
-	// Catalog must contain all 10 platforms with honest capability flags.
+	// Catalog must contain all 11 platforms with honest capability flags.
 	cat := PlatformCatalog()
-	if len(cat) != 10 {
-		t.Fatalf("expected 10 platforms in PlatformCatalog(), got %d", len(cat))
+	if len(cat) != 11 {
+		t.Fatalf("expected 11 platforms in PlatformCatalog(), got %d", len(cat))
 	}
 	// Mutating returned catalog must not mutate global registry.
 	cat[0].OfficialHosts[0] = "tampered.example"
@@ -97,6 +98,10 @@ func TestV070PlatformRegistrySingleSourceOfTruth(t *testing.T) {
 	or, ok := LookupPlatform(PlatformOpenRouter)
 	if !ok || or.SupportsRealtimeWS || !or.FreeTierAvailable {
 		t.Fatalf("unexpected openrouter spec: %+v", or)
+	}
+	ocg, ok := LookupPlatform(PlatformOpenCodeGo)
+	if !ok || ocg.SupportsRealtimeWS || ocg.SupportsSpeechStandalone || ocg.FreeTierAvailable || ocg.PrimaryKey != SecretKeyOpenCodeGoAPIKey || ocg.DefaultBaseURL != "https://opencode.ai/inference/go/v1" {
+		t.Fatalf("unexpected opencode_go spec: %+v", ocg)
 	}
 	bm, ok := LookupPlatform(PlatformBigModel)
 	if !ok || bm.SupportsRealtimeWS || bm.VideoFCWarning == "" {
@@ -250,13 +255,13 @@ func TestV071RoleTypedPresetsLayoutAndStructuredCodes(t *testing.T) {
 		t.Fatalf("OpenAI STTModel mismatch: ok=%v stt=%q", ok, oa.STTModel)
 	}
 
-	// 2+2 Onboarding layout helpers partition all 10 platforms cleanly.
+	// 2+2 Onboarding layout helpers partition all 11 platforms cleanly.
 	multi := MultiModelPlatformIDs()
 	single := SingleAPIPlatformIDs()
-	if len(multi) != 4 || len(single) != 6 {
-		t.Fatalf("expected 4 multi + 6 single platforms, got %d + %d", len(multi), len(single))
+	if len(multi) != 5 || len(single) != 6 {
+		t.Fatalf("expected 5 multi + 6 single platforms, got %d + %d", len(multi), len(single))
 	}
-	seenPlat := make(map[PlatformID]bool, 10)
+	seenPlat := make(map[PlatformID]bool, 11)
 	for _, id := range append(slices.Clone(multi), single...) {
 		if seenPlat[id] {
 			t.Fatalf("duplicate platform %q across MultiModel/SingleAPI lists", id)
@@ -266,11 +271,11 @@ func TestV071RoleTypedPresetsLayoutAndStructuredCodes(t *testing.T) {
 		}
 		seenPlat[id] = true
 	}
-	if len(seenPlat) != 10 {
-		t.Fatalf("expected 10 unique platforms across layout lists, got %d", len(seenPlat))
+	if len(seenPlat) != 11 {
+		t.Fatalf("expected 11 unique platforms across layout lists, got %d", len(seenPlat))
 	}
 
-	// All 10 platforms expose non-empty strictly role-typed primary presets; slices are defensive copies.
+	// All 11 platforms expose non-empty strictly role-typed primary presets; slices are defensive copies.
 	realtimeSet := map[PlatformID]bool{
 		PlatformBailian: true,
 		PlatformGemini:  true,
@@ -371,6 +376,15 @@ func TestV071RoleTypedPresetsLayoutAndStructuredCodes(t *testing.T) {
 			func(t *testing.T, cfg Config) {
 				if cfg.Provider.CustomModel != "anthropic/claude-sonnet-5-5" || cfg.Planner.Model != "anthropic/claude-sonnet-5-5" {
 					t.Fatalf("OpenRouter Custom=%q Planner=%q", cfg.Provider.CustomModel, cfg.Planner.Model)
+				}
+			},
+		},
+		{
+			PlatformOpenCodeGo, "glm-5.4",
+			[]ActivatedRoleCode{RoleCodeVisionGrounding, RoleCodeDecision, RoleCodePlanner},
+			func(t *testing.T, cfg Config) {
+				if cfg.Provider.CustomModel != "glm-5.4" || cfg.Grounding.Model != "glm-5.4" || !cfg.Grounding.Enabled || cfg.Planner.Model != "glm-5.4" || !cfg.Planner.SendImage {
+					t.Fatalf("OpenCodeGo Custom=%q Grounding=%+v Planner=%+v", cfg.Provider.CustomModel, cfg.Grounding, cfg.Planner)
 				}
 			},
 		},

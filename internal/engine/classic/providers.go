@@ -23,7 +23,8 @@ import (
 )
 
 const (
-	defaultClassicHTTPTimeout = 20 * time.Second
+	defaultClassicHTTPTimeout = 45 * time.Second
+	defaultClassicMaxTokens   = 2048
 	maxClassicResponseBytes   = 256 * 1024
 	defaultAnthropicVersion   = "2023-06-01"
 	classicSystemPrompt       = `You are Dive Makeup's bounded desktop planning model. Given the user's goal, active window metadata, interactive AX controls, and recent step transcript, choose the next desktop action (or a short deterministic micro-batch of 1 to 4 actions), request a read-only 2x zoom inspection of a dense UI region, ask a brief clarification question when blocked by ambiguity, or finish the task.
@@ -328,6 +329,109 @@ func stripMarkdownFence(s string) string {
 	return strings.TrimSpace(s)
 }
 
+func cloneNoRedirectClient(override *http.Client, timeout time.Duration) *http.Client {
+	if override == nil {
+		return newHardenedHTTPClient(timeout)
+	}
+	cp := *override
+	if cp.CheckRedirect == nil {
+		cp.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
+	return &cp
+}
+
+func extractBalancedJSONObject(s string) string {
+	for offset := 0; offset < len(s); {
+		rel := strings.IndexByte(s[offset:], '{')
+		if rel < 0 {
+			return ""
+		}
+		start := offset + rel
+		depth := 0
+		inStr := false
+		escaped := false
+		matchedEnd := -1
+		for i := start; i < len(s); i++ {
+			ch := s[i]
+			if inStr {
+				if escaped {
+					escaped = false
+					continue
+				}
+				if ch == '\\' {
+					escaped = true
+				} else if ch == '"' {
+					inStr = false
+				}
+				continue
+			}
+			switch ch {
+			case '"':
+				inStr = true
+			case '{':
+				depth++
+			case '}':
+				depth--
+				if depth == 0 {
+					matchedEnd = i + 1
+				}
+			}
+			if matchedEnd > 0 {
+				break
+			}
+		}
+		if matchedEnd < 0 {
+			return ""
+		}
+		cand := s[start:matchedEnd]
+		if json.Valid([]byte(cand)) {
+			return cand
+		}
+		offset = start + 1
+	}
+	return ""
+}
+
+// extractPlannerJSON strips reasoning <think> blocks outside JSON string literals and markdown
+// code fences, then extracts the balanced top-level JSON object when prose wraps the model output.
+func extractPlannerJSON(raw string) string {
+	s := strings.TrimSpace(stripMarkdownFence(strings.TrimSpace(config.StripThinkBlocksOutsideQuotes(raw))))
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "{") && json.Valid([]byte(s)) {
+		return s
+	}
+	if obj := extractBalancedJSONObject(s); obj != "" {
+		return obj
+	}
+	return s
+}
+
+func clonePlannerBody(src map[string]any) map[string]any {
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		if k == "messages" {
+			if msgs, ok := v.([]map[string]any); ok {
+				cp := make([]map[string]any, len(msgs))
+				for i, m := range msgs {
+					mc := make(map[string]any, len(m))
+					for mk, mv := range m {
+						mc[mk] = mv
+					}
+					cp[i] = mc
+				}
+				dst[k] = cp
+				continue
+			}
+		}
+		dst[k] = v
+	}
+	return dst
+}
+
 // OpenAICompatConfig configures an OpenAI-compatible Classic planner (OpenCode Go DeepSeek V4.1 Flash,
 // OpenAI GPT, Ollama, or LM Studio).
 type OpenAICompatConfig struct {
@@ -338,20 +442,24 @@ type OpenAICompatConfig struct {
 	APIKeyBytes           []byte // Optional byte-slice secret avoiding immutable Go string copies (Astra P2-6).
 	ExtraHeaders          map[string]string
 	SendImage             bool
+	MaxTokens             int
+	DisableThinking       *bool // Defaults to true for structured Classic desktop JSON planning when nil.
 	Timeout               time.Duration
 	HTTPClient            *http.Client
 }
 
 // OpenAICompatPlanner implements Planner over OpenAI-compatible Chat Completions endpoints.
 type OpenAICompatPlanner struct {
-	mu           sync.Mutex
-	closed       bool
-	endpoint     string
-	model        string
-	apiKey       []byte
-	extraHeaders map[string]string
-	sendImage    bool
-	client       *http.Client
+	mu              sync.Mutex
+	closed          bool
+	endpoint        string
+	model           string
+	apiKey          []byte
+	extraHeaders    map[string]string
+	sendImage       bool
+	maxTokens       int
+	disableThinking bool
+	client          *http.Client
 }
 
 // NewOpenAICompatPlanner validates endpoint TLS/loopback rules and initializes a hardened OpenAI-compatible planner.
@@ -364,10 +472,7 @@ func NewOpenAICompatPlanner(cfg OpenAICompatConfig) (*OpenAICompatPlanner, error
 	if model == "" {
 		return nil, errors.New("classic openai: model is required")
 	}
-	cli := cfg.HTTPClient
-	if cli == nil {
-		cli = newHardenedHTTPClient(cfg.Timeout)
-	}
+	cli := cloneNoRedirectClient(cfg.HTTPClient, cfg.Timeout)
 	hdrs := make(map[string]string, len(cfg.ExtraHeaders))
 	for k, v := range cfg.ExtraHeaders {
 		// Never allow ExtraHeaders to override Authorization or Content-Type (ZCode P2-6).
@@ -382,13 +487,23 @@ func NewOpenAICompatPlanner(cfg OpenAICompatConfig) (*OpenAICompatPlanner, error
 	} else if s := strings.TrimSpace(cfg.APIKey); s != "" {
 		keyBuf = []byte(s)
 	}
+	maxTok := cfg.MaxTokens
+	if maxTok <= 0 {
+		maxTok = defaultClassicMaxTokens
+	}
+	disableThinking := true
+	if cfg.DisableThinking != nil {
+		disableThinking = *cfg.DisableThinking
+	}
 	return &OpenAICompatPlanner{
-		endpoint:     ep,
-		model:        model,
-		apiKey:       keyBuf,
-		extraHeaders: hdrs,
-		sendImage:    cfg.SendImage,
-		client:       cli,
+		endpoint:        ep,
+		model:           model,
+		apiKey:          keyBuf,
+		extraHeaders:    hdrs,
+		sendImage:       cfg.SendImage,
+		maxTokens:       maxTok,
+		disableThinking: disableThinking,
+		client:          cli,
 	}, nil
 }
 
@@ -414,7 +529,9 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 	defer clear(keyCopy)
 	userText := buildUserPromptText(req)
 	var userContent any = userText
-	if imgBytes := selectPlannerImageJPEG(req); p.sendImage && len(imgBytes) > 0 {
+	sentImage := false
+	if imgBytes := selectPlannerImageJPEG(req); p.sendImage && len(imgBytes) > 0 && !config.IsKnownTextOnlyModel(p.model) {
+		sentImage = true
 		userContent = []map[string]any{
 			{"type": "text", "text": userText},
 			{
@@ -429,7 +546,7 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 	bodyObj := map[string]any{
 		"model":       p.model,
 		"temperature": 0,
-		"max_tokens":  512,
+		"max_tokens":  p.maxTokens,
 		"response_format": map[string]string{
 			"type": "json_object",
 		},
@@ -443,43 +560,110 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 			bodyObj["prompt_cache_key"] = key
 		}
 	}
-	rawReq, err := json.Marshal(bodyObj)
+	thinkingInjected := false
+	if p.disableThinking {
+		thinkingInjected = config.ApplyDisableThinkingForModel(bodyObj, p.endpoint, p.model, config.LocalLLMConfig{})
+	}
+
+	sendOnce := func(payload map[string]any) (int, []byte, error) {
+		rawReq, err := json.Marshal(payload)
+		if err != nil {
+			return 0, nil, err
+		}
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(rawReq))
+		if err != nil {
+			return 0, nil, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		if len(keyCopy) > 0 {
+			httpReq.Header.Set("Authorization", "Bearer "+string(keyCopy))
+		}
+		for k, v := range p.extraHeaders {
+			httpReq.Header.Set(k, v)
+		}
+		if hk, hv, ok := config.OpenCodeSessionHeader(p.endpoint, "plan", req.TaskID); ok && httpReq.Header.Get(hk) == "" {
+			httpReq.Header.Set(hk, hv)
+		}
+		resp, err := p.client.Do(httpReq)
+		if err != nil {
+			return 0, nil, fmt.Errorf("classic openai: request failed: %w", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxClassicResponseBytes+1))
+		if err != nil {
+			return resp.StatusCode, nil, fmt.Errorf("classic openai: read body: %w", err)
+		}
+		if len(rawResp) > maxClassicResponseBytes {
+			return resp.StatusCode, nil, errors.New("classic openai: response exceeds 256 KiB cap")
+		}
+		return resp.StatusCode, rawResp, nil
+	}
+
+	statusCode, rawResp, err := sendOnce(bodyObj)
 	if err != nil {
 		return PlanDecision{}, err
 	}
+	// Bounded single HTTP 400/422 compatibility retry for strict reasoning gateways or text-only models.
+	if (statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity) && ctx.Err() == nil {
+		errLower := strings.ToLower(string(rawResp))
+		retryObj := clonePlannerBody(bodyObj)
+		changed := false
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(rawReq))
-	if err != nil {
-		return PlanDecision{}, err
+		if sentImage && (strings.Contains(errLower, "image_url") ||
+			strings.Contains(errLower, "vision") ||
+			strings.Contains(errLower, "multimodal") ||
+			strings.Contains(errLower, "image") ||
+			strings.Contains(errLower, "modality")) {
+			if msgs, ok := retryObj["messages"].([]map[string]any); ok && len(msgs) > 1 {
+				msgs[1]["content"] = userText
+				changed = true
+			}
+		}
+		if thinkingInjected {
+			config.StripDisableThinkingPayload(retryObj)
+			changed = true
+			if config.IsOpenCodeEndpoint(p.endpoint) {
+				if _, hasTemp := retryObj["temperature"]; hasTemp {
+					delete(retryObj, "temperature")
+					changed = true
+				}
+				if _, hasRF := retryObj["response_format"]; hasRF {
+					delete(retryObj, "response_format")
+					changed = true
+				}
+				if !strings.Contains(errLower, "reasoning_effort") {
+					retryObj["reasoning_effort"] = "low"
+					changed = true
+				}
+			}
+		}
+		if strings.Contains(errLower, "response_format") || strings.Contains(errLower, "json_object") {
+			if _, hasRF := retryObj["response_format"]; hasRF {
+				delete(retryObj, "response_format")
+				changed = true
+			}
+		}
+		if strings.Contains(errLower, "temperature") {
+			if _, hasTemp := retryObj["temperature"]; hasTemp {
+				delete(retryObj, "temperature")
+				changed = true
+			}
+		}
+		if changed {
+			statusCode, rawResp, err = sendOnce(retryObj)
+			if err != nil {
+				return PlanDecision{}, err
+			}
+		}
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if len(keyCopy) > 0 {
-		httpReq.Header.Set("Authorization", "Bearer "+string(keyCopy))
-	}
-	for k, v := range p.extraHeaders {
-		httpReq.Header.Set(k, v)
-	}
-
-	resp, err := p.client.Do(httpReq)
-	if err != nil {
-		return PlanDecision{}, fmt.Errorf("classic openai: request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxClassicResponseBytes+1))
-	if err != nil {
-		return PlanDecision{}, fmt.Errorf("classic openai: read body: %w", err)
-	}
-	if len(rawResp) > maxClassicResponseBytes {
-		return PlanDecision{}, errors.New("classic openai: response exceeds 256 KiB cap")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return PlanDecision{}, fmt.Errorf("classic openai: HTTP %d", resp.StatusCode)
+	if statusCode < 200 || statusCode >= 300 {
+		return PlanDecision{}, fmt.Errorf("classic openai: HTTP %d", statusCode)
 	}
 
 	var parsed struct {
 		Choices []struct {
-			Message OpenAIMessageWire `json:"message"`
+			FinishReason string            `json:"finish_reason"`
+			Message      OpenAIMessageWire `json:"message"`
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(rawResp, &parsed); err != nil {
@@ -498,11 +682,14 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 		}
 	}
 	if rawPlan == "" {
+		if strings.EqualFold(strings.TrimSpace(parsed.Choices[0].FinishReason), "length") {
+			return PlanDecision{}, errors.New("classic openai: completion truncated by max_tokens during reasoning (finish_reason=length)")
+		}
 		return PlanDecision{}, errors.New("classic openai: empty completion content")
 	}
 
 	var wire jsonPlanWire
-	if err := json.Unmarshal([]byte(stripMarkdownFence(rawPlan)), &wire); err != nil {
+	if err := json.Unmarshal([]byte(extractPlannerJSON(rawPlan)), &wire); err != nil {
 		return PlanDecision{}, fmt.Errorf("classic openai: decode plan JSON: %w", err)
 	}
 	dec, err := wire.toDecision()
@@ -524,6 +711,8 @@ type AnthropicCompatConfig struct {
 	APIKeyBytes           []byte // Optional byte-slice secret avoiding immutable Go string copies (Astra P2-6).
 	AnthropicVersion      string
 	SendImage             bool
+	MaxTokens             int
+	DisableThinking       *bool
 	Timeout               time.Duration
 	HTTPClient            *http.Client
 }
@@ -537,6 +726,8 @@ type AnthropicCompatPlanner struct {
 	apiKey           []byte
 	anthropicVersion string
 	sendImage        bool
+	maxTokens        int
+	disableThinking  bool
 	client           *http.Client
 }
 
@@ -569,9 +760,14 @@ func NewAnthropicCompatPlanner(cfg AnthropicCompatConfig) (*AnthropicCompatPlann
 	if ver == "" {
 		ver = defaultAnthropicVersion
 	}
-	cli := cfg.HTTPClient
-	if cli == nil {
-		cli = newHardenedHTTPClient(cfg.Timeout)
+	cli := cloneNoRedirectClient(cfg.HTTPClient, cfg.Timeout)
+	maxTok := cfg.MaxTokens
+	if maxTok <= 0 {
+		maxTok = defaultClassicMaxTokens
+	}
+	disableThinking := true
+	if cfg.DisableThinking != nil {
+		disableThinking = *cfg.DisableThinking
 	}
 	return &AnthropicCompatPlanner{
 		endpoint:         ep,
@@ -579,6 +775,8 @@ func NewAnthropicCompatPlanner(cfg AnthropicCompatConfig) (*AnthropicCompatPlann
 		apiKey:           keyBuf,
 		anthropicVersion: ver,
 		sendImage:        cfg.SendImage,
+		maxTokens:        maxTok,
+		disableThinking:  disableThinking,
 		client:           cli,
 	}, nil
 }
@@ -630,7 +828,7 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 	}
 	bodyObj := map[string]any{
 		"model":       p.model,
-		"max_tokens":  512,
+		"max_tokens":  p.maxTokens,
 		"temperature": 0,
 		"system":      systemField,
 		"tool_choice": map[string]string{"type": "any"},
@@ -703,6 +901,9 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 		httpReq.Header.Set("x-api-key", string(keyCopy))
 	}
 	httpReq.Header.Set("anthropic-version", p.anthropicVersion)
+	if hk, hv, ok := config.OpenCodeSessionHeader(p.endpoint, "plan", req.TaskID); ok && httpReq.Header.Get(hk) == "" {
+		httpReq.Header.Set(hk, hv)
+	}
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
@@ -792,14 +993,16 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 // "store": false, typed input_text/input_image items, strict refusal/incomplete/failed handling,
 // and in-memory key zeroing on Close (v0.5.1 Batch 3.3).
 type OpenAIResponsesPlanner struct {
-	mu           sync.Mutex
-	closed       bool
-	endpoint     string
-	model        string
-	apiKey       []byte
-	extraHeaders map[string]string
-	sendImage    bool
-	client       *http.Client
+	mu              sync.Mutex
+	closed          bool
+	endpoint        string
+	model           string
+	apiKey          []byte
+	extraHeaders    map[string]string
+	sendImage       bool
+	maxTokens       int
+	disableThinking bool
+	client          *http.Client
 }
 
 // NewOpenAIResponsesPlanner validates endpoint TLS/loopback rules and initializes an OpenAI Responses planner.
@@ -812,10 +1015,7 @@ func NewOpenAIResponsesPlanner(cfg OpenAICompatConfig) (*OpenAIResponsesPlanner,
 	if model == "" {
 		return nil, errors.New("classic openai_responses: model is required")
 	}
-	cli := cfg.HTTPClient
-	if cli == nil {
-		cli = newHardenedHTTPClient(cfg.Timeout)
-	}
+	cli := cloneNoRedirectClient(cfg.HTTPClient, cfg.Timeout)
 	hdrs := make(map[string]string, len(cfg.ExtraHeaders))
 	for k, v := range cfg.ExtraHeaders {
 		if strings.EqualFold(strings.TrimSpace(k), "Authorization") || strings.EqualFold(strings.TrimSpace(k), "Content-Type") {
@@ -829,13 +1029,23 @@ func NewOpenAIResponsesPlanner(cfg OpenAICompatConfig) (*OpenAIResponsesPlanner,
 	} else if s := strings.TrimSpace(cfg.APIKey); s != "" {
 		keyBuf = []byte(s)
 	}
+	maxTok := cfg.MaxTokens
+	if maxTok <= 0 {
+		maxTok = defaultClassicMaxTokens
+	}
+	disableThinking := true
+	if cfg.DisableThinking != nil {
+		disableThinking = *cfg.DisableThinking
+	}
 	return &OpenAIResponsesPlanner{
-		endpoint:     ep,
-		model:        model,
-		apiKey:       keyBuf,
-		extraHeaders: hdrs,
-		sendImage:    cfg.SendImage,
-		client:       cli,
+		endpoint:        ep,
+		model:           model,
+		apiKey:          keyBuf,
+		extraHeaders:    hdrs,
+		sendImage:       cfg.SendImage,
+		maxTokens:       maxTok,
+		disableThinking: disableThinking,
+		client:          cli,
 	}, nil
 }
 
@@ -874,7 +1084,7 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 		"model":             p.model,
 		"store":             false,
 		"temperature":       0,
-		"max_output_tokens": 512,
+		"max_output_tokens": p.maxTokens,
 		"instructions":      classicSystemPrompt,
 		"text": map[string]any{
 			"format": map[string]string{"type": "json_object"},
@@ -903,6 +1113,9 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 	}
 	for k, v := range p.extraHeaders {
 		httpReq.Header.Set(k, v)
+	}
+	if hk, hv, ok := config.OpenCodeSessionHeader(p.endpoint, "plan", req.TaskID); ok && httpReq.Header.Get(hk) == "" {
+		httpReq.Header.Set(hk, hv)
 	}
 
 	resp, err := p.client.Do(httpReq)
@@ -966,7 +1179,7 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 	}
 
 	var wire jsonPlanWire
-	if err := json.Unmarshal([]byte(stripMarkdownFence(txt)), &wire); err != nil {
+	if err := json.Unmarshal([]byte(extractPlannerJSON(txt)), &wire); err != nil {
 		return PlanDecision{}, fmt.Errorf("classic openai_responses: decode plan JSON: %w", err)
 	}
 	return wire.toDecision()

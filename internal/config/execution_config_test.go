@@ -62,6 +62,8 @@ func TestExecutionConfigDefaultsAndChannelBehavior(t *testing.T) {
 		{ExecutionConfig{StartupMode: ExecutionModeApproval, ApprovalTier: " STRICT "}, ExecutionModeApproval, ApprovalPolicyStrict},
 		{ExecutionConfig{StartupMode: ExecutionModeAuto, ApprovalTier: "standard"}, ExecutionModeAuto, ApprovalPolicyStandard},
 		{ExecutionConfig{StartupMode: ExecutionModeApproval, ApprovalTier: "relaxed_safe"}, ExecutionModeApproval, ApprovalPolicyRelaxedSafe},
+		{ExecutionConfig{StartupMode: ExecutionModeAuto, ApprovalTier: "full_auto"}, ExecutionModeAuto, ApprovalPolicyFullAuto},
+		{ExecutionConfig{StartupMode: ExecutionModeAuto, ApprovalTier: " FULL_AUTO "}, ExecutionModeAuto, ApprovalPolicyFullAuto},
 		{ExecutionConfig{StartupMode: "unknown_mode"}, ExecutionModeReadOnly, ApprovalPolicyRelaxedSafe},
 		{ExecutionConfig{StartupMode: "turbo", ApprovalTier: "never"}, ExecutionModeReadOnly, ApprovalPolicyStandard},
 		{ExecutionConfig{StartupMode: ExecutionModeAuto, ApprovalTier: "never"}, ExecutionModeAuto, ApprovalPolicyStandard},
@@ -78,7 +80,7 @@ func TestExecutionConfigDefaultsAndChannelBehavior(t *testing.T) {
 
 func TestExecutionConfigValidationAndMigration(t *testing.T) {
 	for _, mode := range []ExecutionStartupMode{"", ExecutionModeAuto, ExecutionModeApproval, ExecutionModeReadOnly} {
-		for _, tier := range []ApprovalPolicyTier{"", ApprovalPolicyRelaxedSafe, ApprovalPolicyStandard, ApprovalPolicyStrict} {
+		for _, tier := range []ApprovalPolicyTier{"", ApprovalPolicyFullAuto, ApprovalPolicyRelaxedSafe, ApprovalPolicyStandard, ApprovalPolicyStrict} {
 			cfg := DefaultConfig()
 			cfg.Execution = ExecutionConfig{StartupMode: mode, ApprovalTier: tier}
 			if err := cfg.Validate(); err != nil {
@@ -177,6 +179,8 @@ func TestClassifyRemoteAIProviderID(t *testing.T) {
 		{"https://deepseek.com/v1", "deepseek"},
 		{"https://API.ANTHROPIC.COM./v1", "anthropic"},
 		{"https://openrouter.ai/api/v1", "openrouter"},
+		{"https://opencode.ai/inference/go/v1", "opencode"},
+		{"https://api.opencode.ai./zen/go/v1", "opencode"},
 		{"https://api.groq.com/openai/v1", "groq"},
 		{"https://api.siliconflow.cn/v1", "siliconflow"},
 		{"https://api.siliconflow.com/v1", "siliconflow"},

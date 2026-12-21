@@ -1,0 +1,16 @@
+post_install() {
+  cat <<'MSG'
+==> Dive Makeup installed to /opt/divemakeup (launcher: /usr/bin/divemakeup)
+==> Optional: For evdev physical keyboard/mouse takeover monitoring
+    (/dev/input/event*), add your user to the 'input' group and re-login:
+      sudo usermod -aG input "$USER"
+==> Wayland users: ensure xdg-desktop-portal and your compositor backend
+    (e.g., xdg-desktop-portal-hyprland, -wlr, -gtk, or -kde) are installed.
+==> Check runtime readiness at any time with:
+      divemakeup --doctor
+MSG
+}
+
+post_upgrade() {
+  post_install
+}

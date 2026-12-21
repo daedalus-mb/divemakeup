@@ -13,7 +13,7 @@ import (
 // snapshot -> mutate -> save -> rollback cannot interleave and clobber newly committed credentials.
 var platformBundleTxMu sync.Mutex
 
-// PlatformID identifies one of Dive Makeup's 10 canonical BYOK API Key platforms.
+// PlatformID identifies one of Dive Makeup's 11 canonical BYOK API Key platforms.
 type PlatformID string
 
 const (
@@ -24,6 +24,7 @@ const (
 	PlatformSiliconFlow   PlatformID = "siliconflow"
 	PlatformDeepSeek      PlatformID = "deepseek"
 	PlatformOpenRouter    PlatformID = "openrouter"
+	PlatformOpenCodeGo    PlatformID = "opencode_go"
 	PlatformBigModel      PlatformID = "bigmodel"
 	PlatformModelScope    PlatformID = "modelscope"
 	PlatformCustomGateway PlatformID = "custom_gateway"
@@ -230,6 +231,24 @@ var platformRegistry = []PlatformSpec{
 		KeyPrefixHints:           []string{"sk-or-"},
 	},
 	{
+		ID:                       PlatformOpenCodeGo,
+		DisplayName:              "OpenCode Go",
+		PrimaryKey:               SecretKeyOpenCodeGoAPIKey,
+		OfficialHosts:            []string{"opencode.ai", "api.opencode.ai"},
+		DefaultBaseURL:           "https://opencode.ai/inference/go/v1",
+		DecisionModel:            "deepseek-v4.1-flash",
+		DecisionBackend:          DecisionBackendStructured,
+		DecisionBaseURL:          "https://opencode.ai/inference/go/v1",
+		VisionModel:              "deepseek-v4.1-flash",
+		VisionModels:             []string{"deepseek-v4.1-flash", "deepseek-v4.1-flash-fast", "glm-5.4", "kimi-k3.1-pro", "minimax-m4", "qwen3.8-flash", "subq-savant-1.4-free"},
+		PlannerModel:             "deepseek-v4.1-flash",
+		PlannerProtocol:          CustomProtocolOpenAI,
+		SupportsRealtimeWS:       false,
+		SupportsSpeechStandalone: false,
+		FreeTierAvailable:        false,
+		Caveat:                   "OpenCode Go subscription gateway (opencode.ai/inference/go/v1); Dive Makeup automatically attaches anonymous per-session x-opencode-session routing headers and reasoning controls.",
+	},
+	{
 		ID:                       PlatformBigModel,
 		DisplayName:              "Zhipu BigModel (GLM)",
 		PrimaryKey:               SecretKeyBigModelAPIKey,
@@ -293,7 +312,7 @@ func clonePlatformSpec(s PlatformSpec) PlatformSpec {
 	return out
 }
 
-// PlatformCatalog returns deep clones of all 10 canonical BYOK API Key platforms in display order.
+// PlatformCatalog returns deep clones of all 11 canonical BYOK API Key platforms in display order.
 func PlatformCatalog() []PlatformSpec {
 	out := make([]PlatformSpec, len(platformRegistry))
 	for i, spec := range platformRegistry {
@@ -319,6 +338,7 @@ func MultiModelPlatformIDs() []PlatformID {
 	return []PlatformID{
 		PlatformBailian,
 		PlatformOpenRouter,
+		PlatformOpenCodeGo,
 		PlatformSiliconFlow,
 		PlatformModelScope,
 	}
@@ -353,6 +373,8 @@ func PlatformPrimaryModelPresets(id PlatformID) (PlatformModelRole, []string) {
 		return PlatformModelRoleRealtime, []string{"1.3.0.0", "Doubao-Seed-Realtime-1.0"}
 	case PlatformOpenRouter:
 		return PlatformModelRoleVisionPlanner, []string{"openrouter/free", "google/gemini-3.5-flash", "anthropic/claude-sonnet-5-5", "openai/gpt-6.2-sol", "google/gemini-2.5-flash", "openai/gpt-4o"}
+	case PlatformOpenCodeGo:
+		return PlatformModelRoleVisionPlanner, []string{"deepseek-v4.1-flash", "deepseek-v4.1-flash-fast", "glm-5.4", "kimi-k3.1-pro", "minimax-m4", "qwen3.8-flash", "subq-savant-1.4-free"}
 	case PlatformSiliconFlow:
 		return PlatformModelRoleVisionPlanner, []string{"Qwen/Qwen3-VL-8B-Instruct", "Qwen/Qwen3-VL-32B-Instruct"}
 	case PlatformDeepSeek:
@@ -476,6 +498,7 @@ var allTrackedSecretKeys = []SecretKey{
 	SecretKeyDeepSeekAPIKey,
 	SecretKeyAnthropicAPIKey,
 	SecretKeyOpenRouterAPIKey,
+	SecretKeyOpenCodeGoAPIKey,
 	SecretKeyGroqAPIKey,
 	SecretKeyBigModelAPIKey,
 	SecretKeyModelScopeAPIKey,
@@ -504,6 +527,7 @@ var hostBoundSecretSlots = []SecretKey{
 	SecretKeyDeepSeekAPIKey,
 	SecretKeyAnthropicAPIKey,
 	SecretKeyOpenRouterAPIKey,
+	SecretKeyOpenCodeGoAPIKey,
 	SecretKeyGroqAPIKey,
 	SecretKeyBigModelAPIKey,
 	SecretKeyModelScopeAPIKey,
@@ -546,6 +570,8 @@ func TargetVendorLabelForSecretKey(k SecretKey) string {
 		return "Anthropic"
 	case SecretKeyOpenRouterAPIKey:
 		return "OpenRouter"
+	case SecretKeyOpenCodeGoAPIKey:
+		return "OpenCode Go"
 	case SecretKeyGroqAPIKey:
 		return "Groq"
 	case SecretKeyBigModelAPIKey:
@@ -615,7 +641,7 @@ func CheckAPIKeyPrefixAdvisory(slot SecretKey, key []byte) string {
 		checkVendor = "groq"
 	case SecretKeySiliconFlowAPIKey:
 		checkVendor = "siliconflow"
-	case SecretKeyBigModelAPIKey, SecretKeyModelScopeAPIKey, SecretKeyDoubaoAPIKey, SecretKeyVolcArkAPIKey, SecretKeyVercelGatewayAPIKey:
+	case SecretKeyBigModelAPIKey, SecretKeyModelScopeAPIKey, SecretKeyOpenCodeGoAPIKey, SecretKeyDoubaoAPIKey, SecretKeyVolcArkAPIKey, SecretKeyVercelGatewayAPIKey:
 		if detected := detectPublicKeyVendor(trimmed); detected != "" {
 			return fmt.Sprintf("Notice: key prefix resembles %s rather than %s; double-check before saving.", detected, TargetVendorLabelForSecretKey(slot))
 		}
@@ -924,6 +950,58 @@ func buildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 			fmt.Sprintf("L3 Planner (OpenAI-compat HTTP): %s", plannerModel),
 		}
 
+	case PlatformOpenCodeGo:
+		visionModel := spec.VisionModel
+		plannerModel := spec.PlannerModel
+		if selected != "" {
+			visionModel = selected
+			plannerModel = selected
+		}
+		isTextOnly := IsKnownTextOnlyModel(visionModel)
+		cfg.Provider.Active = ProviderCustom
+		cfg.Provider.CustomProtocol = CustomProtocolOpenAI
+		cfg.Provider.CustomBaseURL = spec.DefaultBaseURL
+		cfg.Provider.CustomModel = visionModel
+		cfg.Decision.Strategy = DecisionStrategyLocalFirst
+		cfg.Decision.Backend = spec.DecisionBackend
+		cfg.Decision.StructuredURL = spec.DecisionBaseURL
+		cfg.Decision.StructuredModel = spec.DecisionModel
+		if !isTextOnly {
+			cfg.Grounding.Enabled = true
+			cfg.Grounding.Mode = GroundingModeVLMOnly
+			cfg.Grounding.Protocol = CustomProtocolOpenAI
+			cfg.Grounding.BaseURL = spec.DefaultBaseURL
+			cfg.Grounding.Model = visionModel
+		}
+		cfg.Planner.Enabled = true
+		cfg.Planner.SendImage = !IsKnownTextOnlyModel(plannerModel)
+		cfg.Planner.Protocol = spec.PlannerProtocol
+		cfg.Planner.BaseURL = spec.DefaultBaseURL
+		cfg.Planner.Model = plannerModel
+		if !isTextOnly {
+			roleCodes = []ActivatedRoleCode{
+				RoleCodeVisionGrounding,
+				RoleCodeDecision,
+				RoleCodePlanner,
+			}
+			roles = []string{
+				fmt.Sprintf("Primary Vision/Chat (OpenAI-compat HTTP): %s", visionModel),
+				fmt.Sprintf("L1 Fast Decision (Structured HTTP): %s", spec.DecisionModel),
+				fmt.Sprintf("L2 Visual Grounding (OpenAI-compat HTTP): %s", visionModel),
+				fmt.Sprintf("L3 Planner (OpenAI-compat HTTP): %s", plannerModel),
+			}
+		} else {
+			roleCodes = []ActivatedRoleCode{
+				RoleCodeDecision,
+				RoleCodePlanner,
+			}
+			roles = []string{
+				fmt.Sprintf("Primary Text/Chat (OpenAI-compat HTTP): %s", visionModel),
+				fmt.Sprintf("L1 Fast Decision (Structured HTTP): %s", spec.DecisionModel),
+				fmt.Sprintf("L3 Planner (OpenAI-compat HTTP, text+AX): %s", plannerModel),
+			}
+		}
+
 	case PlatformBigModel:
 		primaryModel := spec.VisionModel
 		plannerModel := spec.PlannerModel
@@ -1005,6 +1083,33 @@ func buildPlatformConfigPatch(base Config, platform PlatformID, region string, c
 		return base, nil, nil, err
 	}
 	return cfg, roleCodes, roles, nil
+}
+
+// IsKnownTextOnlyModel reports whether model matches a known text-only model slug that should
+// not receive image_url inputs or be wired as a VLM grounder.
+func IsKnownTextOnlyModel(model string) bool {
+	slug := strings.ToLower(strings.TrimSpace(model))
+	if slug == "" {
+		return false
+	}
+	if idx := strings.LastIndexByte(slug, '/'); idx >= 0 && idx+1 < len(slug) {
+		slug = slug[idx+1:]
+	}
+	switch slug {
+	case "deepseek-v4-pro",
+		"deepseek-chat",
+		"deepseek-reasoner",
+		"deepseek-coder",
+		"glm-5.3",
+		"glm-5.3-fast",
+		"iceman-contributor-free",
+		"beam-contributor",
+		"qwen3-coder-plus",
+		"qwen-coder-plus":
+		return true
+	default:
+		return false
+	}
 }
 
 func isPresetModelFromOtherPlatform(model string, exclude PlatformID) bool {

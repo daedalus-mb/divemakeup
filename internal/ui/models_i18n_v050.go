@@ -300,6 +300,18 @@ var v050Dict = map[string]locale8{
 		de: "Primär · Jev-Entscheidung · Planer", ko: "기본 · Jev 결정 · 계획",
 		es: "Principal · Decisión Jev · Plan", fr: "Principal · Décision Jev · Plan",
 	},
+	"vendor_opencode_go": {
+		zh: "OpenCode Go（多模型订阅网关）", tw: "OpenCode Go（多模型訂閱閘道）",
+		en: "OpenCode Go (Multi-model subscription)", ja: "OpenCode Go（マルチモデル定額ゲートウェイ）",
+		de: "OpenCode Go (Multi-Modell-Abo-Gateway)", ko: "OpenCode Go (멀티모델 구독 게이트웨이)",
+		es: "OpenCode Go (Pasarela multimodelo por suscripción)", fr: "OpenCode Go (Passerelle multimodèle par abonnement)",
+	},
+	"roles_opencode_go": {
+		zh: "主视觉模型 · 快速决策 · 复杂规划", tw: "主視覺模型 · 快速決策 · 複雜規劃",
+		en: "Vision Primary · Decision · Planner", ja: "視覚メイン・判定・計画",
+		de: "Vision · Entscheidung · Planer", ko: "시각 기본 · 결정 · 계획",
+		es: "Visión · Decisión · Planificador", fr: "Vision · Décision · Planificateur",
+	},
 	"vendor_groq": {
 		zh: "Groq（免费超低延迟 / Whisper）", tw: "Groq（免費超低延遲 / Whisper）", en: "Groq (Free fast LPU / Whisper)", ja: "Groq（無料高速 / Whisper）",
 		de: "Groq (Gratis LPU / Whisper)", ko: "Groq (무료 초저지연 / Whisper)", es: "Groq (Gratis / Whisper)", fr: "Groq (Gratuit / Whisper)",
@@ -1083,6 +1095,10 @@ var v050Dict = map[string]locale8{
 	"vendor_short_qwen": {
 		zh: "通义千问", tw: "通義千問", en: "Qwen", ja: "Qwen",
 		de: "Qwen", ko: "Qwen", es: "Qwen", fr: "Qwen",
+	},
+	"vendor_short_opencode_go": {
+		zh: "OpenCode Go", tw: "OpenCode Go", en: "OpenCode Go", ja: "OpenCode Go",
+		de: "OpenCode Go", ko: "OpenCode Go", es: "OpenCode Go", fr: "OpenCode Go",
 	},
 	"vendor_short_siliconflow": {
 		zh: "硅基流动", tw: "矽基流動", en: "SiliconFlow", ja: "SiliconFlow",

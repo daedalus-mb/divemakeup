@@ -59,3 +59,10 @@
 
 ## 5. Verification Command
 Run `./scripts/check_gates.sh` before finishing any milestone step.
+
+## 6. Mandatory Release Feature Verification Gates (End-to-End Real-OS DoD)
+Unit tests (`check_gates.sh`) and static reviews (Codex / Pi) verify safety invariants and concurrency, NOT user-perceived product completeness. Before tagging or publishing ANY release, ALL 4 release feature verification gates MUST be completed and checked off:
+1. **Explicit User-Visible Feature DoD Matrix**: Write an explicit checklist of every user-facing feature or bugfix promised in the release (with observable runtime acceptance criteria) before tagging; zero items may be assumed working from component mocks alone.
+2. **Packaged Multi-Process Default-Config E2E Verification**: Test the real packaged application bundle (`.app` / portable / `.deb`) launched via `dive-launcher` across all cooperating OS processes (`dive`, `dive-broker`, `dive-approval`, `dive-runtime`, `dive-mcp`) under default out-of-the-box configuration (no hidden test flags or single-process stubs substituting for cross-process IPC).
+3. **Multi-Frame Real-OS Screenshot Audit (Motion + Localization + Layout)**: On real OS targets (e.g., `ovh-pve` macOS VM), capture sequential multi-frame screenshots across dynamic user flows (idle -> summon/thinking -> cursor movement/action execution -> approval/settings -> completion) and visually inspect EVERY screenshot in the main session for: (a) visible rendering of new motion/UI features, (b) 100% localization completeness with zero untranslated English/enum leaks or text clipping, and (c) proper window z-order and focus handoff.
+4. **Black-Box Subprocess Regression Tests in CI**: Every cross-process bug (IPC, multi-instance `--mcp-stdio`, state locking, revision sync, env/locale propagation) MUST include an automated subprocess/black-box regression test so single-process mock blind spots cannot recur.

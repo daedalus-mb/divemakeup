@@ -20,6 +20,8 @@ func TestVendorFallbackSecretKeyForURLStrictHostMatching(t *testing.T) {
 		{"https://api.deepseek.com/v1", SecretKeyDeepSeekAPIKey},
 		{"https://api.anthropic.com/v1", SecretKeyAnthropicAPIKey},
 		{"https://openrouter.ai/api/v1", SecretKeyOpenRouterAPIKey},
+		{"https://opencode.ai/inference/go/v1", SecretKeyOpenCodeGoAPIKey},
+		{"https://opencode.ai/zen/go/v1/chat/completions", SecretKeyOpenCodeGoAPIKey},
 		{"https://api.groq.com/openai/v1", SecretKeyGroqAPIKey},
 		{"https://api.siliconflow.cn/v1", SecretKeySiliconFlowAPIKey},
 		// Strictly rejected: plain HTTP, userinfo, non-443 explicit port, trailing dot, query/fragment, subdomain spoofs, third-party & loopback hosts.

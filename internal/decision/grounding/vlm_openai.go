@@ -91,6 +91,14 @@ func NewOpenAICompatVLMResolver(opts OpenAICompatVLMOptions) (*OpenAICompatVLMRe
 				IdleConnTimeout: 30 * time.Second,
 			},
 		}
+	} else {
+		cp := *cli
+		if cp.CheckRedirect == nil {
+			cp.CheckRedirect = func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			}
+		}
+		cli = &cp
 	}
 	return &OpenAICompatVLMResolver{
 		endpoint: ep,
@@ -180,12 +188,13 @@ func (r *OpenAICompatVLMResolver) Resolve(ctx context.Context, target string, fr
 	)
 
 	var payload map[string]any
+	thinkingInjected := false
 	if r.protocol == config.CustomProtocolOpenAIResponses {
 		payload = map[string]any{
 			"model":             r.model,
 			"store":             false,
 			"temperature":       0,
-			"max_output_tokens": 512,
+			"max_output_tokens": 1024,
 			"instructions":      "You are a precise UI visual grounding engine. Reply with strict JSON only, no markdown or commentary.",
 			"input": []map[string]any{
 				{
@@ -202,7 +211,7 @@ func (r *OpenAICompatVLMResolver) Resolve(ctx context.Context, target string, fr
 		payload = map[string]any{
 			"model":       r.model,
 			"temperature": 0,
-			"max_tokens":  512,
+			"max_tokens":  1024,
 			"messages": []map[string]any{
 				{
 					"role":    "system",
@@ -217,39 +226,54 @@ func (r *OpenAICompatVLMResolver) Resolve(ctx context.Context, target string, fr
 				},
 			},
 		}
-	}
-	bodyBytes, err := json.Marshal(payload)
-	if err != nil {
-		return domain.Point{}, 0, fmt.Errorf("grounding vlm: marshal request: %w", err)
+		thinkingInjected = config.ApplyDisableThinkingForModel(payload, r.endpoint, r.model, config.LocalLLMConfig{})
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.endpoint, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return domain.Point{}, 0, fmt.Errorf("grounding vlm: create request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if len(apiKey) > 0 {
-		req.Header.Set("Authorization", "Bearer "+string(apiKey))
+	sendOnce := func(bodyObj map[string]any) (int, []byte, error) {
+		bodyBytes, err := json.Marshal(bodyObj)
+		if err != nil {
+			return 0, nil, fmt.Errorf("grounding vlm: marshal request: %w", err)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.endpoint, bytes.NewReader(bodyBytes))
+		if err != nil {
+			return 0, nil, fmt.Errorf("grounding vlm: create request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if len(apiKey) > 0 {
+			req.Header.Set("Authorization", "Bearer "+string(apiKey))
+		}
+		if hk, hv, ok := config.OpenCodeSessionHeader(r.endpoint, "grounding", ""); ok {
+			req.Header.Set(hk, hv)
+		}
+		resp, err := r.client.Do(req)
+		if err != nil {
+			return 0, nil, fmt.Errorf("grounding vlm: request failed: %w", sanitizeTransportError(err, apiKey))
+		}
+		defer func() { _ = resp.Body.Close() }()
+		rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxVLMGroundingRespBytes+1))
+		if err != nil {
+			return resp.StatusCode, nil, fmt.Errorf("grounding vlm: read response: %w", err)
+		}
+		if len(rawResp) > maxVLMGroundingRespBytes {
+			return resp.StatusCode, nil, errors.New("grounding vlm: response exceeded size limit")
+		}
+		return resp.StatusCode, rawResp, nil
 	}
 
-	resp, err := r.client.Do(req)
+	statusCode, rawResp, err := sendOnce(payload)
+	if err == nil && (statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity) && thinkingInjected && ctx.Err() == nil {
+		config.StripDisableThinkingPayload(payload)
+		delete(payload, "temperature")
+		statusCode, rawResp, err = sendOnce(payload)
+	}
 	if err != nil {
-		return domain.Point{}, 0, fmt.Errorf("grounding vlm: request failed: %w", sanitizeTransportError(err, apiKey))
+		return domain.Point{}, 0, err
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxVLMGroundingRespBytes+1))
-	if err != nil {
-		return domain.Point{}, 0, fmt.Errorf("grounding vlm: read response: %w", err)
+	if statusCode >= 300 && statusCode < 400 {
+		return domain.Point{}, 0, fmt.Errorf("grounding vlm: HTTP redirect rejected (status %d)", statusCode)
 	}
-	if len(rawResp) > maxVLMGroundingRespBytes {
-		return domain.Point{}, 0, errors.New("grounding vlm: response exceeded size limit")
-	}
-	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return domain.Point{}, 0, fmt.Errorf("grounding vlm: HTTP redirect rejected (status %d)", resp.StatusCode)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return domain.Point{}, 0, fmt.Errorf("grounding vlm: HTTP status %d", resp.StatusCode)
+	if statusCode < 200 || statusCode >= 300 {
+		return domain.Point{}, 0, fmt.Errorf("grounding vlm: HTTP status %d", statusCode)
 	}
 
 	var content string
@@ -389,7 +413,7 @@ func extractOpenAIChatContent(raw []byte) (string, error) {
 //   - {"bbox_2d":[x1,y1,x2,y2]} / {"bbox":[x1,y1,x2,y2]}
 //   - Bare array [500, 250] or [x1, y1, x2, y2] (Qwen-VL / UI-TARS style)
 func parseVLMGroundingContent(content string, frameW, frameH int) (domain.Point, float64, error) {
-	cleaned := stripJSONCodeFence(content)
+	cleaned := stripJSONCodeFence(config.StripThinkBlocksOutsideQuotes(content))
 	if cleaned == "" {
 		return domain.Point{}, 0, ErrVLMTargetNotFound
 	}

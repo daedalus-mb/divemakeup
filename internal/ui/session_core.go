@@ -782,6 +782,49 @@ func (c *SessionCore) Config() config.Config {
 	return c.cfg.Clone()
 }
 
+// ConfigStorePath returns the persisted config.json path, or "" if running in-memory only.
+func (c *SessionCore) ConfigStorePath() string {
+	if c == nil || c.cfgStore == nil {
+		return ""
+	}
+	return c.cfgStore.Path()
+}
+
+// ApplyExternalExecutionConfig reconciles an externally persisted ExecutionConfig (e.g. written
+// by dive-broker from the isolated cmd/dive-approval popup) into SessionCore's in-memory snapshot
+// without touching config.json or unrelated settings. It returns true when effective startup mode
+// or approval tier changed.
+func (c *SessionCore) ApplyExternalExecutionConfig(execCfg config.ExecutionConfig) (config.ExecutionConfig, bool) {
+	applied, changed, _ := c.TryApplyExternalExecutionConfig(execCfg)
+	return applied, changed
+}
+
+// TryApplyExternalExecutionConfig reconciles execCfg into SessionCore and sets retryLater=true
+// when a transient SessionCore operation (c.transitioning) prevented immediate application so
+// callers do not advance their file-watcher baseline prematurely.
+func (c *SessionCore) TryApplyExternalExecutionConfig(execCfg config.ExecutionConfig) (applied config.ExecutionConfig, changed bool, retryLater bool) {
+	if c == nil {
+		return config.ExecutionConfig{}, false, false
+	}
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+	if c.closed {
+		return c.cfg.Execution, false, false
+	}
+	if c.transitioning {
+		return c.cfg.Execution, false, true
+	}
+	prevMode := c.cfg.Execution.EffectiveStartupMode()
+	prevTier := c.cfg.Execution.EffectiveApprovalTier()
+	nextMode := execCfg.EffectiveStartupMode()
+	nextTier := execCfg.EffectiveApprovalTier()
+	if prevMode == nextMode && prevTier == nextTier {
+		return c.cfg.Execution, false, false
+	}
+	c.cfg.Execution = execCfg
+	return c.cfg.Execution, true, false
+}
+
 // ApplyEphemeralConfig updates in-memory configuration WITHOUT writing to config.json
 // (used strictly by CLI overrides such as --smoke-exit / --provider so user configs are never clobbered; Pi P1-4).
 func (c *SessionCore) ApplyEphemeralConfig(cfg config.Config) error {

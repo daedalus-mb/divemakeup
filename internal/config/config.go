@@ -4,6 +4,8 @@
 package config
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -12,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -735,6 +738,7 @@ const (
 type ApprovalPolicyTier string
 
 const (
+	ApprovalPolicyFullAuto    ApprovalPolicyTier = "full_auto"
 	ApprovalPolicyRelaxedSafe ApprovalPolicyTier = "relaxed_safe"
 	ApprovalPolicyStandard    ApprovalPolicyTier = "standard"
 	ApprovalPolicyStrict      ApprovalPolicyTier = "strict"
@@ -775,6 +779,8 @@ func (e ExecutionConfig) EffectiveApprovalTier() ApprovalPolicyTier {
 		return ApprovalPolicyStandard
 	}
 	switch ApprovalPolicyTier(strings.ToLower(strings.TrimSpace(string(e.ApprovalTier)))) {
+	case ApprovalPolicyFullAuto:
+		return ApprovalPolicyFullAuto
 	case ApprovalPolicyRelaxedSafe:
 		return ApprovalPolicyRelaxedSafe
 	case ApprovalPolicyStandard:
@@ -1232,7 +1238,7 @@ func (c Config) Validate() error {
 		return fmt.Errorf("%w: unsupported execution.startup_mode %q", ErrInvalidConfig, c.Execution.StartupMode)
 	}
 	switch ApprovalPolicyTier(strings.ToLower(strings.TrimSpace(string(c.Execution.ApprovalTier)))) {
-	case "", ApprovalPolicyRelaxedSafe, ApprovalPolicyStandard, ApprovalPolicyStrict:
+	case "", ApprovalPolicyFullAuto, ApprovalPolicyRelaxedSafe, ApprovalPolicyStandard, ApprovalPolicyStrict:
 	default:
 		return fmt.Errorf("%w: unsupported execution.approval_tier %q", ErrInvalidConfig, c.Execution.ApprovalTier)
 	}
@@ -1657,6 +1663,176 @@ func IsLoopbackEndpoint(raw string) bool {
 	return (u.Scheme == "http" || u.Scheme == "https") && IsLoopbackHost(u.Hostname())
 }
 
+var (
+	openCodeSessionSeedOnce sync.Once
+	openCodeSessionSeedVal  string
+)
+
+func processOpenCodeSessionSeed() string {
+	openCodeSessionSeedOnce.Do(func() {
+		var buf [16]byte
+		_, _ = rand.Read(buf[:])
+		openCodeSessionSeedVal = hex.EncodeToString(buf[:])
+	})
+	return openCodeSessionSeedVal
+}
+
+// IsOpenCodeEndpoint reports whether rawURL targets OpenCode Go (opencode.ai / *.opencode.ai)
+// or a loopback proxy path containing "/inference/go/" or "/zen/go/".
+func IsOpenCodeEndpoint(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if host == "opencode.ai" || strings.HasSuffix(host, ".opencode.ai") {
+		return true
+	}
+	if !IsLoopbackHost(host) {
+		return false
+	}
+	p := strings.TrimRight(strings.ToLower(u.Path), "/") + "/"
+	return strings.Contains(p, "/inference/go/") || strings.Contains(p, "/zen/go/")
+}
+
+func hasPrefixFoldASCII(s, prefix string) bool {
+	if len(s) < len(prefix) {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		a, b := s[i], prefix[i]
+		if a >= 'A' && a <= 'Z' {
+			a += 'a' - 'A'
+		}
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		if a != b {
+			return false
+		}
+	}
+	return true
+}
+
+func indexFoldASCII(s, target string) int {
+	n, m := len(s), len(target)
+	if m == 0 || m > n {
+		return -1
+	}
+	for i := 0; i <= n-m; i++ {
+		if hasPrefixFoldASCII(s[i:], target) {
+			return i
+		}
+	}
+	return -1
+}
+
+// StripThinkBlocksOutsideQuotes removes <think>...</think> reasoning blocks (ASCII
+// case-insensitive) in a single O(n) pass strictly outside JSON double-quoted string literals.
+// Trailing unclosed <think> blocks outside quotes are truncated cleanly.
+func StripThinkBlocksOutsideQuotes(raw string) string {
+	const openTag = "<think>"
+	const closeTag = "</think>"
+	if indexFoldASCII(raw, openTag) < 0 {
+		return raw
+	}
+	var b strings.Builder
+	inString := false
+	escaped := false
+	modified := false
+	jsonDepth := 0
+	for i := 0; i < len(raw); {
+		ch := raw[i]
+		if inString {
+			if modified {
+				b.WriteByte(ch)
+			}
+			if escaped {
+				escaped = false
+			} else if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inString = false
+			}
+			i++
+			continue
+		}
+		switch ch {
+		case '{', '[':
+			jsonDepth++
+		case '}', ']':
+			if jsonDepth > 0 {
+				jsonDepth--
+			}
+		case '"':
+			if jsonDepth > 0 {
+				inString = true
+				if modified {
+					b.WriteByte(ch)
+				}
+				i++
+				continue
+			}
+		}
+		if ch == '<' && hasPrefixFoldASCII(raw[i:], openTag) {
+			if !modified {
+				b.Grow(len(raw))
+				b.WriteString(raw[:i])
+				modified = true
+			}
+			after := raw[i+len(openTag):]
+			endRel := indexFoldASCII(after, closeTag)
+			if endRel < 0 {
+				return strings.TrimSpace(b.String())
+			}
+			i += len(openTag) + endRel + len(closeTag)
+			continue
+		}
+		if modified {
+			b.WriteByte(ch)
+		}
+		i++
+	}
+	if !modified {
+		return raw
+	}
+	return b.String()
+}
+
+func sanitizeOpenCodeScope(scope string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(scope)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "session"
+	}
+	return b.String()
+}
+
+// OpenCodeSessionHeader returns the anonymous per-session routing header ("x-opencode-session",
+// "dive-...", true) when rawURL targets an OpenCode Go endpoint, and ("", "", false) otherwise.
+// When seed is empty, a process-lifetime random 16-byte hex seed is reused for session stickiness.
+func OpenCodeSessionHeader(rawURL, scope, seed string) (name, value string, ok bool) {
+	if !IsOpenCodeEndpoint(rawURL) {
+		return "", "", false
+	}
+	s := strings.TrimSpace(seed)
+	if s == "" {
+		s = processOpenCodeSessionSeed()
+	}
+	key := StableAnonymousCacheKey(sanitizeOpenCodeScope(scope), s)
+	if !strings.HasPrefix(key, "dive-") {
+		key = "dive-" + key
+	}
+	return "x-opencode-session", key, true
+}
+
 // ClassifyRemoteAIProviderID maps a remote AI endpoint URL to its canonical consent provider ID
 // (e.g. "openai", "deepseek", "qwen", or "custom:<host>"). Returns "" for empty, invalid,
 // or loopback URLs.
@@ -1680,6 +1856,8 @@ func ClassifyRemoteAIProviderID(rawURL string) string {
 		return "anthropic"
 	case host == "openrouter.ai" || strings.HasSuffix(host, ".openrouter.ai"):
 		return "openrouter"
+	case host == "opencode.ai" || strings.HasSuffix(host, ".opencode.ai"):
+		return "opencode"
 	case host == "groq.com" || strings.HasSuffix(host, ".groq.com"):
 		return "groq"
 	case host == "siliconflow.cn" || strings.HasSuffix(host, ".siliconflow.cn") ||

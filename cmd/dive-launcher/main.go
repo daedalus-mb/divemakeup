@@ -48,6 +48,7 @@ func run() int {
 	fs := flag.NewFlagSet("dive-launcher", flag.ContinueOnError)
 	langFlag := fs.String("lang", "", "Optional UI language override: zh or en (empty follows saved config)")
 	configFlag := fs.String("config", "", "Optional path to config.json")
+	dataDirFlag := fs.String("data-dir", "", "Optional per-instance state directory override (defaults to DIVE_DATA_DIR or OS user config dir)")
 	afterTCCFlag := fs.Bool("after-tcc-restart", false, "Resume macOS onboarding after Screen Recording TCC relaunch")
 	providerFlag := fs.String("provider", "", "Optional provider override: mock, qwen, or gemini")
 	sandboxFlag := fs.String("sandbox", "", "Optional startup offline sandbox: flyer_annotate, guide_finder, or mock_form")
@@ -237,10 +238,16 @@ func run() int {
 		return 1
 	}
 
+	stateDir := strings.TrimSpace(*dataDirFlag)
+	if stateDir == "" {
+		stateDir = strings.TrimSpace(os.Getenv("DIVE_DATA_DIR"))
+	}
 	orch, err := launcher.New(launcher.Config{
-		ConfigPath:             *configFlag,
-		RequireHealthyTakeover: true,
-		Logger:                 logger,
+		ConfigPath:               *configFlag,
+		StateDir:                 stateDir,
+		IsolateStateInRuntimeDir: *mcpStdio && stateDir == "",
+		RequireHealthyTakeover:   true,
+		Logger:                   logger,
 	})
 	if err != nil {
 		logger.Error("failed to initialize dive-launcher orchestrator", "err", err)

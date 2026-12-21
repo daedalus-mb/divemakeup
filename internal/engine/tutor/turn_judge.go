@@ -105,6 +105,14 @@ func NewOpenAICompatTurnJudge(opts OpenAICompatTurnJudgeOptions) (*OpenAICompatT
 				IdleConnTimeout: 30 * time.Second,
 			},
 		}
+	} else {
+		cp := *cli
+		if cp.CheckRedirect == nil {
+			cp.CheckRedirect = func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			}
+		}
+		cli = &cp
 	}
 	nowFn := opts.NowFn
 	if nowFn == nil {
@@ -247,7 +255,7 @@ func (j *OpenAICompatTurnJudge) callClassifier(ctx context.Context, apiKey []byt
 		}
 		injected := false
 		if withDisableThinking {
-			injected = config.ApplyDisableThinkingPayload(payload, j.endpoint, j.localLLM)
+			injected = config.ApplyDisableThinkingForModel(payload, j.endpoint, j.model, j.localLLM)
 		}
 		if injected {
 			payload["max_tokens"] = 128
@@ -264,6 +272,9 @@ func (j *OpenAICompatTurnJudge) callClassifier(ctx context.Context, apiKey []byt
 		if trimmed := bytes.TrimSpace(apiKey); len(trimmed) > 0 && !bytes.ContainsAny(trimmed, "\r\n") {
 			req.Header.Set("Authorization", "Bearer "+string(trimmed))
 		}
+		if hk, hv, ok := config.OpenCodeSessionHeader(j.endpoint, "turnjudge", ""); ok {
+			req.Header.Set(hk, hv)
+		}
 		resp, err := j.client.Do(req)
 		if err != nil {
 			return 0, nil, injected, err
@@ -277,7 +288,7 @@ func (j *OpenAICompatTurnJudge) callClassifier(ctx context.Context, apiKey []byt
 	}
 
 	status, raw, injected, err := doOnce(sendThinkFalse)
-	if err == nil && status == http.StatusBadRequest && injected && ctx.Err() == nil {
+	if err == nil && (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && injected && ctx.Err() == nil {
 		// At most ONE bounded compatibility retry without non-standard thinking params within same <=800ms deadline (Codex P1-8, Issue #10).
 		status, raw, _, err = doOnce(false)
 	}
@@ -299,11 +310,7 @@ func (j *OpenAICompatTurnJudge) callClassifier(ctx context.Context, apiKey []byt
 	if err := json.Unmarshal(raw, &env); err != nil || len(env.Choices) == 0 {
 		return TurnDecision{}, 0, 0, false
 	}
-	content := strings.TrimSpace(env.Choices[0].Message.Content)
-	content = strings.TrimPrefix(content, "```json")
-	content = strings.TrimPrefix(content, "```")
-	content = strings.TrimSuffix(content, "```")
-	content = strings.TrimSpace(content)
+	content := extractTurnJudgeJSON(env.Choices[0].Message.Content)
 
 	var verdict struct {
 		Action     string  `json:"action"`
@@ -329,6 +336,21 @@ func (j *OpenAICompatTurnJudge) callClassifier(ctx context.Context, apiKey []byt
 		dec.HoldMillis = 600
 	}
 	return dec, env.Usage.PromptTokens, env.Usage.CompletionTokens, true
+}
+
+func extractTurnJudgeJSON(raw string) string {
+	s := strings.TrimSpace(config.StripThinkBlocksOutsideQuotes(raw))
+	s = strings.TrimPrefix(s, "```json")
+	s = strings.TrimPrefix(s, "```JSON")
+	s = strings.TrimPrefix(s, "```")
+	s = strings.TrimSuffix(s, "```")
+	s = strings.TrimSpace(s)
+	start := strings.IndexByte(s, '{')
+	end := strings.LastIndexByte(s, '}')
+	if start >= 0 && end > start {
+		return s[start : end+1]
+	}
+	return s
 }
 
 func validateTurnJudgeAction(raw string, moment DialogueMoment) (TurnDecisionAction, bool) {

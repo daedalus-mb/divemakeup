@@ -1490,7 +1490,7 @@ func renderChooseAIAPIKeySubviewFor(state *OnboardingUIState, lang Language, ctx
 		}
 	})
 
-	// Grouped selectable platform pills (4 multi-model or 6 single-vendor) with toggle to show all 10.
+	// Grouped selectable platform pills (5 multi-model or 6 single-vendor) with toggle to show all 11.
 	// Hidden when forcedPlatform is set (e.g. Store-channel custom gateway redirect).
 	if forcedPlatform == "" {
 		ui.Dynamic(func() {

@@ -194,8 +194,10 @@ type SettingsState struct {
 	ExecMode             *ui.Signal[bool]
 	ExecStartupMode      *ui.Signal[config.ExecutionStartupMode]
 	ExecApprovalTier     *ui.Signal[config.ApprovalPolicyTier]
+	ConfirmingFullAuto   *ui.Signal[bool]
 	MouseTakeoverMode    *ui.Signal[string]
 	ExecPermNeeded       *ui.Signal[string]
+	fullAutoGesture      fullAutoConfirmGesture
 	OutputRoute          *ui.Signal[string]
 	ToggleMaxSecs        *ui.Signal[string]
 	ProtectTerminal      *ui.Signal[bool]
@@ -430,6 +432,7 @@ func NewSettingsState(langSig *ui.Signal[Language], initialCfg config.Config, ke
 		ExecMode:                      ui.NewSignal(false),
 		ExecStartupMode:               ui.NewSignal(execStartupMode),
 		ExecApprovalTier:              ui.NewSignal(execApprovalTier),
+		ConfirmingFullAuto:            ui.NewSignal(false),
 		MouseTakeoverMode:             ui.NewSignal(cfg.UI.EffectiveMouseTakeoverMode()),
 		ExecPermNeeded:                ui.NewSignal(""),
 		OutputRoute:                   ui.NewSignal(route),
@@ -2119,23 +2122,42 @@ func RenderSettings(state *SettingsState) {
 			ui.Dynamic(func() {
 				c := copyFor(state.Lang.Get())
 				v76 := v076For(state.Lang.Get())
+				v78 := v078For(state.Lang.Get())
 				execOn := !buildflags.DisableControlledExecution && state.ExecMode != nil && state.ExecMode.Get()
 				if execOn {
 					canDisable := state.OnRequestDisableExec != nil
+					isFullAuto := state.ExecApprovalTier != nil && state.ExecApprovalTier.Get() == config.ApprovalPolicyFullAuto
+					pillBg := tokStatusWarnBg
+					pillFg := tokStatusWarnFg
+					pillHoverBorder := tokStatusWarnFg
+					pillBorder := s.Transparent
+					pillText := v76.SidebarAuto
+					if isFullAuto {
+						spec := execModeBadgeVisual(state.Lang.Get(), true, string(config.ApprovalPolicyFullAuto))
+						pillBg = spec.bg
+						pillFg = spec.fg
+						pillBorder = spec.border
+						pillHoverBorder = spec.border
+						pillText = v78.ModeBadgeFullAuto
+					} else if state.ExecApprovalTier != nil {
+						if tier := state.ExecApprovalTier.Get(); tier != "" && tier != config.ApprovalPolicyRelaxedSafe {
+							pillText = v76.SidebarApproval
+						}
+					}
 					pillStyle := s.Of(
 						s.Padding(s.Pad(8, 12)),
 						s.Gap(8),
 						s.Align(s.Center),
 						s.Radius(999),
-						s.Background(tokStatusWarnBg),
+						s.Background(pillBg),
 						s.BorderWidth(1),
-						s.BorderColor(s.Transparent),
+						s.BorderColor(pillBorder),
 					)
 					if canDisable {
 						pillStyle = s.Of(
 							pillStyle,
 							s.Cursor(s.CursorPointer),
-							s.Hover(s.BorderColor(tokStatusWarnFg)),
+							s.Hover(s.BorderColor(pillHoverBorder)),
 						)
 					}
 					row := ui.Row().Style(pillStyle).Label(c.ModeSwitchTooltipToTutor)
@@ -2146,15 +2168,9 @@ func RenderSettings(state *SettingsState) {
 							}
 						})
 					}
-					pillText := v76.SidebarAuto
-					if state.ExecApprovalTier != nil {
-						if tier := state.ExecApprovalTier.Get(); tier != "" && tier != config.ApprovalPolicyRelaxedSafe {
-							pillText = v76.SidebarApproval
-						}
-					}
 					row.Children(func() {
-						ui.Icon(iconZap).Style(s.Width(15), s.Height(15), s.TextColor(tokStatusWarnFg))
-						ui.Text(pillText).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(tokStatusWarnFg))
+						ui.Icon(iconZap).Style(s.Width(15), s.Height(15), s.TextColor(pillFg))
+						ui.Text(pillText).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(pillFg))
 					})
 					return
 				}
@@ -3175,6 +3191,7 @@ func renderExecutionSafetyCard(state *SettingsState) {
 				return
 			}
 
+			v78 := v078For(curLang)
 			curMode := config.ExecutionModeAuto
 			if state.ExecStartupMode != nil {
 				if m := state.ExecStartupMode.Get(); m != "" {
@@ -3189,22 +3206,28 @@ func renderExecutionSafetyCard(state *SettingsState) {
 			} else if curMode == config.ExecutionModeApproval {
 				curTier = config.ApprovalPolicyStandard
 			}
+			curFullAuto := curMode != config.ExecutionModeReadOnly && curTier == config.ApprovalPolicyFullAuto
+			confirmingFullAuto := state.ConfirmingFullAuto != nil && state.ConfirmingFullAuto.Get()
 
-			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 				ui.Text(v76.ExecModeLabel).Style(styleBodySub)
-				modeOptions := []struct {
-					Mode  config.ExecutionStartupMode
-					Title string
-					Desc  string
-				}{
-					{config.ExecutionModeAuto, v76.ExecModeAuto, v76.ExecModeAutoDesc},
-					{config.ExecutionModeApproval, v76.ExecModeApproval, v76.ExecModeApprovalDesc},
-					{config.ExecutionModeReadOnly, v76.ExecModeReadOnly, v76.ExecModeReadOnlyDesc},
+				type execCardOption struct {
+					ID       string
+					Mode     config.ExecutionStartupMode
+					Title    string
+					Desc     string
+					Selected bool
+					FullAuto bool
+				}
+				modeOptions := []execCardOption{
+					{ID: "full_auto", Mode: config.ExecutionModeAuto, Title: v78.ModeBadgeFullAuto, Desc: v78.SafetySummaryFullAuto, Selected: curFullAuto, FullAuto: true},
+					{ID: "auto", Mode: config.ExecutionModeAuto, Title: v76.ExecModeAuto, Desc: v76.ExecModeAutoDesc, Selected: curMode == config.ExecutionModeAuto && !curFullAuto},
+					{ID: "approval", Mode: config.ExecutionModeApproval, Title: v76.ExecModeApproval, Desc: v76.ExecModeApprovalDesc, Selected: curMode == config.ExecutionModeApproval && !curFullAuto},
+					{ID: "readonly", Mode: config.ExecutionModeReadOnly, Title: v76.ExecModeReadOnly, Desc: v76.ExecModeReadOnlyDesc, Selected: curMode == config.ExecutionModeReadOnly},
 				}
 				ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 					for _, opt := range modeOptions {
 						o := opt
-						selected := o.Mode == curMode
 						optStyle := s.Of(
 							s.Grow(1),
 							s.MinWidth(0),
@@ -3219,29 +3242,49 @@ func renderExecutionSafetyCard(state *SettingsState) {
 						titleCol := tokInkPrimary
 						titleWt := s.Medium
 						descCol := tokInkMuted
-						if selected {
-							optStyle = s.Of(optStyle, s.Background(tokAccentSoft), s.BorderColor(tokAccent))
-							titleCol = tokAccentInk
+						if o.Selected {
+							if o.FullAuto {
+								spec := execModeBadgeVisual(curLang, true, string(config.ApprovalPolicyFullAuto))
+								optStyle = s.Of(optStyle, s.Background(spec.bg), s.BorderColor(spec.border))
+								titleCol = spec.fg
+							} else {
+								optStyle = s.Of(optStyle, s.Background(tokAccentSoft), s.BorderColor(tokAccent))
+								titleCol = tokAccentInk
+							}
 							titleWt = s.Semibold
 							descCol = tokInkSecondary
 						} else {
 							optStyle = s.Of(optStyle, s.Background(tokSurface), s.BorderColor(tokBorder), s.Hover(s.Background(tokSurfaceHover)))
 						}
 						ui.Column().Style(optStyle).Label(o.Title).OnClick(func() {
+							if o.FullAuto {
+								if curFullAuto {
+									return
+								}
+								state.fullAutoGesture.reset()
+								if state.ConfirmingFullAuto != nil {
+									state.ConfirmingFullAuto.Set(true)
+								}
+								return
+							}
+							if state.ConfirmingFullAuto != nil {
+								state.ConfirmingFullAuto.Set(false)
+							}
+							state.fullAutoGesture.reset()
 							nextMode := o.Mode
 							nextTier := curTier
-							if nextMode != curMode {
-								switch nextMode {
-								case config.ExecutionModeAuto:
-									nextTier = config.ApprovalPolicyRelaxedSafe
-								case config.ExecutionModeApproval:
+							switch nextMode {
+							case config.ExecutionModeAuto:
+								nextTier = config.ApprovalPolicyRelaxedSafe
+							case config.ExecutionModeApproval:
+								if curMode != config.ExecutionModeApproval || curTier == config.ApprovalPolicyFullAuto || curTier == config.ApprovalPolicyRelaxedSafe {
 									nextTier = config.ApprovalPolicyStandard
 								}
 							}
 							if state.ExecStartupMode != nil {
 								state.ExecStartupMode.Set(nextMode)
 							}
-							if nextMode != curMode && (nextMode == config.ExecutionModeAuto || nextMode == config.ExecutionModeApproval) {
+							if nextMode == config.ExecutionModeAuto || nextMode == config.ExecutionModeApproval {
 								if state.ExecApprovalTier != nil {
 									state.ExecApprovalTier.Set(nextTier)
 								}
@@ -3255,6 +3298,26 @@ func renderExecutionSafetyCard(state *SettingsState) {
 						})
 					}
 				})
+				if confirmingFullAuto {
+					renderFullAutoConfirmBanner(curLang, ActiveRadiusSpec(), &state.fullAutoGesture, func() {
+						if state.ConfirmingFullAuto != nil {
+							state.ConfirmingFullAuto.Set(false)
+						}
+					}, func() {
+						if state.ConfirmingFullAuto != nil {
+							state.ConfirmingFullAuto.Set(false)
+						}
+						if state.ExecStartupMode != nil {
+							state.ExecStartupMode.Set(config.ExecutionModeAuto)
+						}
+						if state.ExecApprovalTier != nil {
+							state.ExecApprovalTier.Set(config.ApprovalPolicyFullAuto)
+						}
+						if state.OnApplyExecSettings != nil {
+							state.OnApplyExecSettings(config.ExecutionModeAuto, config.ApprovalPolicyFullAuto)
+						}
+					})
+				}
 			})
 
 			if curMode != config.ExecutionModeReadOnly {
@@ -3262,12 +3325,27 @@ func renderExecutionSafetyCard(state *SettingsState) {
 					ui.Text(v76.ApprovalTierLabel).Style(styleBodySub)
 					ui.Spacer()
 					tierOptions := []struct{ Value, Label string }{
+						{string(config.ApprovalPolicyFullAuto), v78.ModeBadgeFullAuto},
 						{string(config.ApprovalPolicyRelaxedSafe), v76.TierRelaxedSafe},
 						{string(config.ApprovalPolicyStandard), v76.TierStandard},
 						{string(config.ApprovalPolicyStrict), v76.TierStrict},
 					}
 					renderCompactSegmentedControl(tierOptions, string(curTier), func(val string) {
 						nextTier := config.ApprovalPolicyTier(val)
+						if nextTier == config.ApprovalPolicyFullAuto {
+							if curFullAuto {
+								return
+							}
+							state.fullAutoGesture.reset()
+							if state.ConfirmingFullAuto != nil {
+								state.ConfirmingFullAuto.Set(true)
+							}
+							return
+						}
+						if state.ConfirmingFullAuto != nil {
+							state.ConfirmingFullAuto.Set(false)
+						}
+						state.fullAutoGesture.reset()
 						if state.ExecApprovalTier != nil {
 							state.ExecApprovalTier.Set(nextTier)
 						}
@@ -3277,7 +3355,6 @@ func renderExecutionSafetyCard(state *SettingsState) {
 					})
 				})
 
-				v78 := v078For(curLang)
 				curTakeover := "coexist"
 				if state.MouseTakeoverMode != nil {
 					if m := strings.ToLower(strings.TrimSpace(state.MouseTakeoverMode.Get())); m == "strict" || m == "coexist" {

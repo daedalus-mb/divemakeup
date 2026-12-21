@@ -107,6 +107,7 @@ var canonicalVendorVaultEntries = []vendorVaultEntry{
 	{Key: config.SecretKeyDeepSeekAPIKey, Icon: iconLayers, Tint: tokAccentSoft, Fg: tokAccent, ID: "vendor_deepseek", Roles: "roles_deepseek"},
 	{Key: config.SecretKeyAnthropicAPIKey, Icon: iconSparkles, Tint: tokAccentSoft, Fg: tokAccentStrong, ID: "vendor_anthropic", Roles: "roles_anthropic"},
 	{Key: config.SecretKeyOpenRouterAPIKey, Icon: iconGlobe, Tint: tokAccentSoft, Fg: tokAccent, ID: "vendor_openrouter", Roles: "roles_openrouter", FreeTier: true},
+	{Key: config.SecretKeyOpenCodeGoAPIKey, Icon: iconGlobe, Tint: tokAccentSoft, Fg: tokAccent, ID: "vendor_opencode_go", Roles: "roles_opencode_go"},
 	{Key: config.SecretKeyDecisionClefAPIKey, Icon: iconZap, Tint: tokStatusOKBg, Fg: tokStatusOKFg, ID: "vendor_clef", Roles: "roles_clef", FreeTier: true},
 	{Key: config.SecretKeyGroqAPIKey, Icon: iconZap, Tint: tokStatusOKBg, Fg: tokStatusOKFg, ID: "vendor_groq", Roles: "roles_groq", FreeTier: true},
 	{Key: config.SecretKeySiliconFlowAPIKey, Icon: iconGlobe, Tint: tokStatusOKBg, Fg: tokStatusOKFg, ID: "vendor_siliconflow", Roles: "roles_siliconflow", FreeTier: true},
@@ -1065,6 +1066,8 @@ func vendorDisplayName(lang Language, sk config.SecretKey) string {
 		return "Anthropic"
 	case config.SecretKeyOpenRouterAPIKey:
 		return "OpenRouter"
+	case config.SecretKeyOpenCodeGoAPIKey:
+		return v050Label(lang, "vendor_short_opencode_go")
 	case config.SecretKeyGroqAPIKey:
 		return "Groq"
 	case config.SecretKeySiliconFlowAPIKey:

@@ -131,10 +131,37 @@ func TestComputeSnapshotTargetDigestLocalPatchAndFallback(t *testing.T) {
 	if got := computeSnapshotTargetDigest(textProp, winChanged); got == structBase {
 		t.Fatalf("ActionText digest failed to change when WindowID changed: %q", got)
 	}
+	// TargetRevision bounce alone (from approval dialog focus bounce) must NOT invalidate
+	// the structural window digest, while DisplayRevision/PID/ProcStart/AppID/Bounds MUST.
 	revChanged := snapBase
 	revChanged.TargetRevision = 2
-	if got := computeSnapshotTargetDigest(textProp, revChanged); got == structBase {
-		t.Fatalf("ActionText digest failed to change when TargetRevision changed: %q", got)
+	if got := computeSnapshotTargetDigest(textProp, revChanged); got != structBase {
+		t.Fatalf("ActionText structural digest drifted on TargetRevision-only bounce: got %q want %q", got, structBase)
+	}
+	dispChanged := snapBase
+	dispChanged.DisplayRevision = 2
+	if got := computeSnapshotTargetDigest(textProp, dispChanged); got == structBase {
+		t.Fatalf("ActionText digest failed to change when DisplayRevision changed: %q", got)
+	}
+	boundsChanged := snapBase
+	boundsChanged.ActiveWindow.Bounds = domain.Rect{X: 10, Y: 20, Width: 800, Height: 600}
+	if got := computeSnapshotTargetDigest(textProp, boundsChanged); got == structBase {
+		t.Fatalf("ActionText digest failed to change when Bounds changed: %q", got)
+	}
+	pidChanged := snapBase
+	pidChanged.ActiveWindow.PID = 456
+	if got := computeSnapshotTargetDigest(textProp, pidChanged); got == structBase {
+		t.Fatalf("ActionText digest failed to change when PID changed: %q", got)
+	}
+	pstartChanged := snapBase
+	pstartChanged.ActiveWindow.ProcessStartUnixNano = 1000
+	if got := computeSnapshotTargetDigest(textProp, pstartChanged); got == structBase {
+		t.Fatalf("ActionText digest failed to change when ProcessStartUnixNano changed: %q", got)
+	}
+	appChanged := snapBase
+	appChanged.ActiveWindow.AppID = "com.example.other"
+	if got := computeSnapshotTargetDigest(textProp, appChanged); got == structBase {
+		t.Fatalf("ActionText digest failed to change when AppID changed: %q", got)
 	}
 	scrollNoCoord := domain.ActionProposal{Action: domain.Action{Kind: domain.ActionScroll, CoordinateLess: true}}
 	if got := computeSnapshotTargetDigest(scrollNoCoord, snapBase); got != structBase {

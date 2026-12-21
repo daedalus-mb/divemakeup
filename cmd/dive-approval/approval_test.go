@@ -632,6 +632,7 @@ func TestBlurDisarmsAndFocusRearmsFreshTimer(t *testing.T) {
 }
 
 func TestSensitiveRedactedAlwaysOverridesEcho(t *testing.T) {
+	useEnglishLocale(t)
 	now := time.Now()
 	m := NewApprovalModel(ApprovalPrompt{
 		ChallengeID:       "ch-secret",
@@ -751,13 +752,20 @@ func TestPersistentDecisionDeliveryRetryErrorAndExpiry(t *testing.T) {
 
 		var calls atomic.Int32
 		var hidden atomic.Bool
+		var hiddenDuringSend atomic.Bool
+		var reshown atomic.Int32
 		coord := &persistentApprovalCoordinator{
 			model: m,
 			send: func(_ context.Context, _ ipc.ApprovalDecisionPayload) error {
 				calls.Add(1)
+				hiddenDuringSend.Store(hidden.Load())
 				return errors.New("ipc: connection refused secret-nonce")
 			},
-			runOnUI:       func(fn func()) { fn() },
+			runOnUI: func(fn func()) { fn() },
+			showWindow: func() {
+				reshown.Add(1)
+				hidden.Store(false)
+			},
 			hideWindow:    func() { hidden.Store(true) },
 			callTimeout:   time.Second,
 			retryDelay:    5 * time.Millisecond,
@@ -769,8 +777,11 @@ func TestPersistentDecisionDeliveryRetryErrorAndExpiry(t *testing.T) {
 		if calls.Load() != 2 {
 			t.Fatalf("expected 2 attempts, got %d", calls.Load())
 		}
-		if hidden.Load() || !coord.hasActive() {
-			t.Fatalf("must NOT hide or clear activeChallenge on transient delivery failure; hidden=%v active=%v", hidden.Load(), coord.hasActive())
+		if !hiddenDuringSend.Load() {
+			t.Fatal("expected window to be hidden before blocking MsgApprovalDecision RPC")
+		}
+		if hidden.Load() || reshown.Load() != 1 || !coord.hasActive() {
+			t.Fatalf("must re-show and retain activeChallenge on transient delivery failure; hidden=%v reshown=%d active=%v", hidden.Load(), reshown.Load(), coord.hasActive())
 		}
 		if m.Decided.Get() != "pending" {
 			t.Fatalf("expected model reopened to pending for retry/reject, got %q", m.Decided.Get())
@@ -916,7 +927,8 @@ func TestPersistentDecisionDeliveryRetryErrorAndExpiry(t *testing.T) {
 		var payloads []ipc.ApprovalDecisionPayload
 		hiddenCh := make(chan struct{}, 1)
 		calls := 0
-		coord := &persistentApprovalCoordinator{
+		var coord *persistentApprovalCoordinator
+		coord = &persistentApprovalCoordinator{
 			model: m,
 			send: func(_ context.Context, p ipc.ApprovalDecisionPayload) error {
 				mu.Lock()
@@ -933,9 +945,11 @@ func TestPersistentDecisionDeliveryRetryErrorAndExpiry(t *testing.T) {
 			},
 			runOnUI: func(fn func()) { fn() },
 			hideWindow: func() {
-				select {
-				case hiddenCh <- struct{}{}:
-				default:
+				if m.Decided.Get() == "expired" && !coord.hasActive() {
+					select {
+					case hiddenCh <- struct{}{}:
+					default:
+					}
 				}
 			},
 			callTimeout:   time.Second,
@@ -1040,8 +1054,16 @@ func TestReopenForRetryRestartsArmDelay(t *testing.T) {
 	if m.Decided.Get() != "pending" {
 		t.Fatalf("expected pending after ReopenForRetry, got %q", m.Decided.Get())
 	}
+	if !m.ShownAt.IsZero() {
+		t.Fatal("ReopenForRetry MUST NOT call MarkShown before the hidden window actually shows")
+	}
 	if m.ApproveArmed() {
 		t.Fatal("ReopenForRetry MUST restart ArmDelay so instantaneous Approve click is blocked")
+	}
+	// Simulate w.OnShow firing once the reopened window is shown.
+	m.MarkShown()
+	if m.ApproveArmed() {
+		t.Fatal("ReopenForRetry + MarkShown MUST still block instantaneous Approve click until ArmDelay elapses")
 	}
 	if err := tt.Click("Approve Action"); err != nil {
 		t.Fatalf("click Approve immediately after ReopenForRetry: %v", err)
@@ -1152,4 +1174,183 @@ func TestIsTerminalApprovalErrorTightMatching(t *testing.T) {
 	if isTerminalApprovalError(nil) {
 		t.Error("isTerminalApprovalError(nil) = true, want false")
 	}
+}
+
+func TestPersistentApprovalHidesBeforeBlockingSend(t *testing.T) {
+	t.Run("sync_hides_before_send_completes", func(t *testing.T) {
+		now := time.Now()
+		m := NewApprovalModel(ApprovalPrompt{ChallengeID: "ch-hide-sync", Epoch: 1}, func() time.Time { return now })
+		m.Decided.Set("approved")
+
+		var events []string
+		var mu sync.Mutex
+		record := func(ev string) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+		}
+
+		coord := &persistentApprovalCoordinator{
+			model: m,
+			send: func(_ context.Context, _ ipc.ApprovalDecisionPayload) error {
+				record("send")
+				return nil
+			},
+			runOnUI:       func(fn func()) { fn() },
+			hideWindow:    func() { record("hide") },
+			callTimeout:   time.Second,
+			retryDelay:    5 * time.Millisecond,
+			expiryTimeout: time.Second,
+		}
+		coord.setActive(ipc.ApprovalChallengePayload{ChallengeID: "ch-hide-sync", ChallengeNonce: "n-1", Epoch: 1})
+		coord.submitDecision(context.Background(), true, false)
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(events) < 2 || events[0] != "hide" || events[1] != "send" {
+			t.Fatalf("expected hide strictly before send, got events=%v", events)
+		}
+	})
+
+	t.Run("async_waits_for_ui_hide_before_send_and_reshows_on_transient_error", func(t *testing.T) {
+		now := time.Now()
+		m := NewApprovalModel(ApprovalPrompt{ChallengeID: "ch-hide-async", Epoch: 2, ArmDelay: 200 * time.Millisecond}, func() time.Time { return now })
+		m.Decided.Set("approved")
+
+		uiCh := make(chan func(), 8)
+		doneUI := make(chan struct{})
+		go func() {
+			defer close(doneUI)
+			for fn := range uiCh {
+				fn()
+			}
+		}()
+		defer func() {
+			close(uiCh)
+			<-doneUI
+		}()
+
+		var mu sync.Mutex
+		var visible = true
+		var visibleAtFirstSend bool
+		var attempts int
+		reshownCh := make(chan struct{}, 1)
+		sendStarted := make(chan struct{}, 1)
+		releaseSend := make(chan struct{})
+
+		coord := &persistentApprovalCoordinator{
+			model: m,
+			send: func(_ context.Context, _ ipc.ApprovalDecisionPayload) error {
+				mu.Lock()
+				attempts++
+				attempt := attempts
+				if attempt == 1 {
+					visibleAtFirstSend = visible
+					mu.Unlock()
+					select {
+					case sendStarted <- struct{}{}:
+					default:
+					}
+					<-releaseSend
+					return errors.New("ipc: temporary transport failure")
+				}
+				mu.Unlock()
+				return errors.New("ipc: temporary transport failure")
+			},
+			runOnUI: func(fn func()) { uiCh <- fn },
+			showWindow: func() {
+				mu.Lock()
+				visible = true
+				mu.Unlock()
+				select {
+				case reshownCh <- struct{}{}:
+				default:
+				}
+			},
+			hideWindow: func() {
+				mu.Lock()
+				visible = false
+				mu.Unlock()
+			},
+			callTimeout:   time.Second,
+			retryDelay:    5 * time.Millisecond,
+			expiryTimeout: time.Second,
+		}
+		coord.setActive(ipc.ApprovalChallengePayload{ChallengeID: "ch-hide-async", ChallengeNonce: "n-2", Epoch: 2})
+		coord.submitDecision(context.Background(), true, true)
+
+		select {
+		case <-sendStarted:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for async send to start")
+		}
+		mu.Lock()
+		visDuringSend := visibleAtFirstSend
+		mu.Unlock()
+		if visDuringSend {
+			t.Fatal("window MUST be hidden before blocking async MsgApprovalDecision RPC starts")
+		}
+
+		close(releaseSend)
+		select {
+		case <-reshownCh:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for window to re-show on transient retryable failure")
+		}
+		mu.Lock()
+		stillVisible := visible
+		mu.Unlock()
+		if !stillVisible {
+			t.Fatal("expected window visible after retryable failure re-show")
+		}
+	})
+
+	t.Run("async_does_not_deadlock_when_ui_loop_is_stalled", func(t *testing.T) {
+		now := time.Now()
+		m := NewApprovalModel(ApprovalPrompt{ChallengeID: "ch-hide-stall", Epoch: 3}, func() time.Time { return now })
+		m.Decided.Set("approved")
+
+		sent := make(chan struct{}, 1)
+		reopenQueued := make(chan struct{}, 1)
+		var uiCalls atomic.Int32
+		coord := &persistentApprovalCoordinator{
+			model: m,
+			send: func(_ context.Context, _ ipc.ApprovalDecisionPayload) error {
+				select {
+				case sent <- struct{}{}:
+				default:
+				}
+				return nil
+			},
+			runOnUI: func(func()) {
+				// Simulates UI loop shutting down / never running hide callback.
+				if uiCalls.Add(1) >= 2 {
+					select {
+					case reopenQueued <- struct{}{}:
+					default:
+					}
+				}
+			},
+			hideWindow:    func() {},
+			callTimeout:   time.Second,
+			retryDelay:    5 * time.Millisecond,
+			expiryTimeout: time.Second,
+		}
+		coord.setActive(ipc.ApprovalChallengePayload{ChallengeID: "ch-hide-stall", ChallengeNonce: "n-3", Epoch: 3})
+		start := time.Now()
+		coord.submitDecision(context.Background(), true, true)
+		select {
+		case <-reopenQueued:
+		case <-time.After(time.Second):
+			t.Fatal("async deliverDecision deadlocked when UI callback never fired")
+		}
+		if elapsed := time.Since(start); elapsed < 350*time.Millisecond {
+			t.Fatalf("expected bounded ~400ms wait when UI hide callback stalls, got %v", elapsed)
+		}
+		select {
+		case <-sent:
+			t.Fatal("Approved:true MUST NOT be sent when UI hideWindow confirmation timed out")
+		default:
+		}
+	})
 }

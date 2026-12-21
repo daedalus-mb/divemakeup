@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -246,12 +247,12 @@ func resolveImageTargetPointForSpace(p domain.ActionProposal, snap domain.Observ
 }
 
 // computeStructuralWindowDigest hashes immutable window/topology identity metadata so
-// non-pointer actions fail closed on window/PID/bounds/display/target drift without false
-// rejections from 1s menu-bar clock ticks or blinking carets.
+// non-pointer actions fail closed on window/PID/bounds/display drift without false
+// rejections from 1s menu-bar clock ticks, blinking carets, or approval focus bounces.
 func computeStructuralWindowDigest(snap domain.ObservationSnapshot) string {
 	w := snap.ActiveWindow
-	raw := fmt.Sprintf("win-struct:v1|disp=%d|tget=%d|wid=%s|pid=%d|pstart=%d|app=%s|bounds=%v",
-		snap.DisplayRevision, snap.TargetRevision,
+	raw := fmt.Sprintf("win-struct:v1|disp=%d|wid=%s|pid=%d|pstart=%d|app=%s|bounds=%v",
+		snap.DisplayRevision,
 		w.WindowID, w.PID, w.ProcessStartUnixNano, w.AppID, w.Bounds)
 	sum := sha256.Sum256([]byte(raw))
 	return "sha256:" + hex.EncodeToString(sum[:])
@@ -516,8 +517,55 @@ func parseApprovalTierFlag(raw string) (broker.ApprovalTier, error) {
 		return broker.ApprovalTierStrict, nil
 	case broker.ApprovalTierRelaxedSafe:
 		return broker.ApprovalTierRelaxedSafe, nil
+	case broker.ApprovalTierFullAuto:
+		return broker.ApprovalTierFullAuto, nil
 	default:
 		return "", broker.ErrInvalidApprovalTier
+	}
+}
+
+func isPrivilegedApprovalTier(tier broker.ApprovalTier) bool {
+	return tier == broker.ApprovalTierRelaxedSafe || tier == broker.ApprovalTierFullAuto
+}
+
+func safetyModeFromTier(tier broker.ApprovalTier) string {
+	switch tier {
+	case broker.ApprovalTierFullAuto:
+		return "full_auto"
+	case broker.ApprovalTierRelaxedSafe:
+		return "relaxed_safe"
+	default:
+		return "standard"
+	}
+}
+
+func safetyModeFromConfig(cfg config.Config) string {
+	if cfg.Execution.EffectiveStartupMode() == config.ExecutionModeReadOnly {
+		return "read_only"
+	}
+	switch cfg.Execution.EffectiveApprovalTier() {
+	case config.ApprovalPolicyFullAuto:
+		return "full_auto"
+	case config.ApprovalPolicyRelaxedSafe:
+		return "relaxed_safe"
+	default:
+		return "standard"
+	}
+}
+
+func brokerTierFromConfig(cfg config.Config) broker.ApprovalTier {
+	if cfg.Execution.EffectiveStartupMode() == config.ExecutionModeReadOnly {
+		return broker.ApprovalTierStandard
+	}
+	switch cfg.Execution.EffectiveApprovalTier() {
+	case config.ApprovalPolicyFullAuto:
+		return broker.ApprovalTierFullAuto
+	case config.ApprovalPolicyRelaxedSafe:
+		return broker.ApprovalTierRelaxedSafe
+	case config.ApprovalPolicyStrict:
+		return broker.ApprovalTierStrict
+	default:
+		return broker.ApprovalTierStandard
 	}
 }
 
@@ -526,8 +574,8 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 		logger.Error("fail-closed: invalid approval tier", "tier", approvalTier, "err", err)
 		return 1
 	}
-	if approvalTier == broker.ApprovalTierRelaxedSafe && !stdinBootstrap {
-		logger.Error("fail-closed: -approval-tier=relaxed_safe is permitted only with -serve and -launcher-stdin-bootstrap=true")
+	if isPrivilegedApprovalTier(approvalTier) && !stdinBootstrap {
+		logger.Error("fail-closed: -approval-tier=relaxed_safe|full_auto is permitted only with -serve and -launcher-stdin-bootstrap=true")
 		return 1
 	}
 	binDir, err := resolveBrokerBinDir()
@@ -621,7 +669,30 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 	ledger := broker.NewInputLedger(sessionID, epochs.Current(), ledgerPath)
 	rec := telemetry.NewRecorder(1024)
 	obs := observe.New(observe.Options{})
+	obs.SetAllowSensitiveCapture(approvalTier == broker.ApprovalTierFullAuto)
 	defer obs.Close()
+
+	var (
+		liveLang       atomic.Value
+		liveSafetyMode atomic.Value
+		liveDaemon     atomic.Pointer[broker.Daemon]
+		cfgModMu       sync.Mutex
+		lastCfgMod     time.Time
+		cfgStore       *config.Store
+	)
+	liveLang.Store("")
+	liveSafetyMode.Store(safetyModeFromTier(approvalTier))
+	if cs, csErr := config.NewStore(configPath); csErr == nil {
+		cfgStore = cs
+		if loadRes, loadErr := cs.Load(); loadErr == nil {
+			if norm := config.NormalizeLanguageCode(loadRes.Config.UI.Language); norm != "" {
+				liveLang.Store(norm)
+			}
+		}
+		if fi, stErr := os.Stat(cs.Path()); stErr == nil {
+			lastCfgMod = fi.ModTime()
+		}
+	}
 
 	var excludeTracker brokerExcludeTracker
 	if stdinBootstrap {
@@ -644,6 +715,16 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 	})
 
 	liveVerifier := func(ctx context.Context, p domain.ActionProposal) (domain.ObservationSnapshot, error) {
+		if d := liveDaemon.Load(); d != nil {
+			if d.Broker().IsReadOnlyLocked() {
+				obs.SetAllowSensitiveCapture(false)
+				liveSafetyMode.Store("read_only")
+			} else {
+				t := d.Broker().ApprovalTier()
+				obs.SetAllowSensitiveCapture(t == broker.ApprovalTierFullAuto)
+				liveSafetyMode.Store(safetyModeFromTier(t))
+			}
+		}
 		capReq := ports.CaptureRequest{
 			SessionID: p.SessionID,
 			Epoch:     p.Epoch,
@@ -692,7 +773,67 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 			PreDispatchSettleDelay: 35 * time.Millisecond, // Pi Shard 1 P1-1: single-capture JPEG patch verification active in production.
 			PostApprovalFocusWait:  broker.DefaultPostApprovalFocusWait,
 			Telemetry:              rec,
-			RelaxedApproval:        approvalTier == broker.ApprovalTierRelaxedSafe,
+			RelaxedApproval:        approvalTier == broker.ApprovalTierRelaxedSafe || approvalTier == broker.ApprovalTierFullAuto,
+			CurrentLangFn: func() string {
+				if v, ok := liveLang.Load().(string); ok {
+					return v
+				}
+				return ""
+			},
+			CurrentSafetyModeFn: func() string {
+				if v, ok := liveSafetyMode.Load().(string); ok && v != "" {
+					return v
+				}
+				return safetyModeFromTier(approvalTier)
+			},
+			OnSafetyModeChange: func(mode string) error {
+				norm := strings.ToLower(strings.TrimSpace(mode))
+				switch norm {
+				case "full_auto", "relaxed_safe", "standard", "read_only":
+				default:
+					return broker.ErrInvalidApprovalTier
+				}
+				if cfgStore != nil {
+					loadRes, loadErr := cfgStore.Load()
+					if loadErr != nil {
+						logger.Warn("safety mode change: load config failed", "mode", norm, "err", loadErr)
+						return loadErr
+					}
+					cfg := loadRes.Config
+					switch norm {
+					case "full_auto":
+						cfg.Execution.StartupMode = config.ExecutionModeAuto
+						cfg.Execution.ApprovalTier = config.ApprovalPolicyFullAuto
+					case "relaxed_safe":
+						cfg.Execution.StartupMode = config.ExecutionModeAuto
+						cfg.Execution.ApprovalTier = config.ApprovalPolicyRelaxedSafe
+					case "standard":
+						cfg.Execution.StartupMode = config.ExecutionModeApproval
+						cfg.Execution.ApprovalTier = config.ApprovalPolicyStandard
+					case "read_only":
+						cfg.Execution.StartupMode = config.ExecutionModeReadOnly
+						if cfg.Execution.ApprovalTier == config.ApprovalPolicyFullAuto {
+							cfg.Execution.ApprovalTier = config.ApprovalPolicyRelaxedSafe
+						}
+					}
+					if saveErr := cfgStore.Save(cfg); saveErr != nil {
+						logger.Warn("safety mode change: save config failed", "mode", norm, "err", saveErr)
+						if norm == "read_only" {
+							obs.SetAllowSensitiveCapture(false)
+							liveSafetyMode.Store(norm)
+						}
+						return saveErr
+					}
+					if fi, stErr := os.Stat(cfgStore.Path()); stErr == nil {
+						cfgModMu.Lock()
+						lastCfgMod = fi.ModTime()
+						cfgModMu.Unlock()
+					}
+				}
+				obs.SetAllowSensitiveCapture(norm == "full_auto")
+				liveSafetyMode.Store(norm)
+				return nil
+			},
 		},
 		OnApprovalStart: func(ttl time.Duration) {
 			if watcher != nil {
@@ -753,6 +894,7 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 		logger.Error("failed to start broker daemon", "err", err)
 		return 1
 	}
+	liveDaemon.Store(daemon)
 	defer func() { _ = daemon.Close() }()
 	if err := daemon.Broker().SetApprovalTier(approvalTier); err != nil {
 		logger.Error("fail-closed: apply approval tier failed", "tier", approvalTier, "err", err)
@@ -793,10 +935,10 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 		},
 	})
 	// Default to Opensky-style mouse coexistence mode in production daemon, then sync user config
-	// (including GentleMouseDeadZonePx and live MouseTakeoverMode toggles from Settings).
+	// (including GentleMouseDeadZonePx, live MouseTakeoverMode, language, and execution tier changes).
 	watcher.SetMouseMode(takeover.MouseModeCoexist)
-	if cfgStore, err := config.NewStore(configPath); err == nil {
-		applyBrokerTakeoverCfg := func() bool {
+	if cfgStore != nil {
+		applyBrokerCfg := func(syncTier bool) bool {
 			loadRes, loadErr := cfgStore.Load()
 			if loadErr != nil {
 				logger.Warn("broker config reload failed; retrying on next poll", "err", loadErr)
@@ -808,15 +950,32 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 			} else {
 				watcher.SetGentleMouseDeadZone(0, 0)
 			}
+			if norm := config.NormalizeLanguageCode(loadRes.Config.UI.Language); norm != "" {
+				liveLang.Store(norm)
+			}
+			if syncTier {
+				nextMode := safetyModeFromConfig(loadRes.Config)
+				nextTier := brokerTierFromConfig(loadRes.Config)
+				liveSafetyMode.Store(nextMode)
+				obs.SetAllowSensitiveCapture(nextMode == "full_auto")
+				if nextTier != daemon.Broker().ApprovalTier() {
+					if err := daemon.Broker().SetApprovalTier(nextTier); err != nil {
+						logger.Warn("broker config reload: update approval tier failed", "tier", nextTier, "err", err)
+						return false
+					}
+				}
+				daemon.Broker().SetReadOnlyLocked(nextMode == "read_only")
+			}
 			return true
 		}
-		var lastCfgMod time.Time
 		if fi, stErr := os.Stat(cfgStore.Path()); stErr == nil {
-			if applyBrokerTakeoverCfg() {
+			if applyBrokerCfg(false) {
+				cfgModMu.Lock()
 				lastCfgMod = fi.ModTime()
+				cfgModMu.Unlock()
 			}
 		} else {
-			_ = applyBrokerTakeoverCfg()
+			_ = applyBrokerCfg(false)
 		}
 		go func() {
 			ticker := time.NewTicker(1500 * time.Millisecond)
@@ -827,11 +986,19 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 					return
 				case <-ticker.C:
 					fi, stErr := os.Stat(cfgStore.Path())
-					if stErr != nil || fi.ModTime().Equal(lastCfgMod) {
+					if stErr != nil {
 						continue
 					}
-					if applyBrokerTakeoverCfg() {
+					cfgModMu.Lock()
+					unchanged := fi.ModTime().Equal(lastCfgMod)
+					cfgModMu.Unlock()
+					if unchanged {
+						continue
+					}
+					if applyBrokerCfg(true) {
+						cfgModMu.Lock()
 						lastCfgMod = fi.ModTime()
+						cfgModMu.Unlock()
 					}
 				}
 			}
@@ -899,7 +1066,7 @@ func main() {
 	dbPath := flag.String("db", "", "Owner-only SQLite WAL database path for -serve mode")
 	sessionID := flag.String("session", "", "Explicit broker session ID for -serve mode")
 	stdinBootstrap := flag.Bool("launcher-stdin-bootstrap", false, "Read sole RoleLauncher bootstrap secret once from inherited stdin pipe")
-	approvalTier := flag.String("approval-tier", string(broker.ApprovalTierStandard), "Initial approval tier for -serve mode (standard, strict, or relaxed_safe with -launcher-stdin-bootstrap)")
+	approvalTier := flag.String("approval-tier", string(broker.ApprovalTierStandard), "Initial approval tier for -serve mode (standard, strict, or relaxed_safe/full_auto with -launcher-stdin-bootstrap)")
 	excludePID := flag.Int("exclude-pid", 0, "Optional external GUI PID to exclude during -probe capture self-pollution verification")
 	probeFrames := flag.Int("probe-frames", 1, "Number of captures (1..10) to run within one warm Observer during -probe")
 	ledgerPath := flag.String("ledger-snapshot", "", "Optional path to persist InputLedger crash-recovery snapshot")
@@ -912,8 +1079,8 @@ func main() {
 		logger.Error("fail-closed: invalid -approval-tier value", "tier", *approvalTier, "err", tierErr)
 		os.Exit(1)
 	}
-	if parsedTier == broker.ApprovalTierRelaxedSafe && (!*serve || !*stdinBootstrap) {
-		logger.Error("fail-closed: -approval-tier=relaxed_safe is permitted only with -serve and -launcher-stdin-bootstrap=true")
+	if isPrivilegedApprovalTier(parsedTier) && (!*serve || !*stdinBootstrap) {
+		logger.Error("fail-closed: -approval-tier=relaxed_safe|full_auto is permitted only with -serve and -launcher-stdin-bootstrap=true")
 		os.Exit(1)
 	}
 	if *probe {

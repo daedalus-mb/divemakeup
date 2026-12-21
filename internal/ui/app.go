@@ -692,51 +692,81 @@ type DesktopApp struct {
 	execVisualWg             sync.WaitGroup
 	// v0.7.5 controlled-execution task poller (launcher -> sanitized uiclient -> LiveBar/QuickInput).
 	// execTaskLifeMu serializes start/stop/close transitions so wg.Add(1) never races wg.Wait().
-	execModeActive                     atomic.Bool
-	execTierAtomic                     atomic.Value // string: normalized active/configured approval tier
-	execPermAtomic                     atomic.Value // string: "", "accessibility", "input_monitoring", or "both"
-	execPolicySeq                      atomic.Uint64
-	execPolicyMu                       sync.Mutex
-	execTaskLifeMu                     sync.Mutex
-	execTaskClosed                     bool
-	execTaskMu                         sync.Mutex
-	execTaskGen                        uint64
-	execTaskSubmitting                 bool
-	execTaskSubmitCancel               context.CancelFunc
-	execTaskCancel                     context.CancelFunc
-	execTaskDone                       chan struct{}
-	execTaskJobID                      string
-	execTaskLastPrompt                 string
-	execTaskWg                         sync.WaitGroup
-	execTaskClientOverride             execTaskClient
-	execThinkingToken                  atomic.Uint64
-	execCancelWasVoice                 atomic.Bool
-	execCancelVoiceGen                 atomic.Uint64
-	execClarifyMu                      sync.Mutex
-	execClarifyGoal                    string
-	execClarifyQuestion                string
-	execClarifyAt                      time.Time
-	pendingConsentMu                   sync.Mutex
-	pendingConsentExec                 string
-	execTaskStatusMu                   sync.Mutex
-	execTaskRunning                    bool
-	execTaskStartedAt                  time.Time
-	execTaskLastStatus                 uiclient.ExecTaskStatus
-	execTaskTrayLabel                  string
-	execTaskTickCancel                 context.CancelFunc
-	execTaskDoneClearSeq               uint64
-	execTaskDoneTimer                  *time.Timer
-	execVoiceMu                        sync.Mutex
-	execVoiceEpoch                     uint64
-	execVoiceTurnID                    string
-	execVoiceText                      string
-	execVoiceTimer                     *time.Timer
-	execVoiceGen                       uint64
-	execVoiceCancelGen                 uint64
-	execVoiceThinkingToken             uint64
-	execVoiceSettleDelay               time.Duration
-	systemFluidMu                      sync.Mutex
-	systemFluidCtrl                    *SystemFluidCursorController
+	execModeActive         atomic.Bool
+	execTierAtomic         atomic.Value // string: normalized active/configured approval tier
+	execPermAtomic         atomic.Value // string: "", "accessibility", "input_monitoring", or "both"
+	execPolicySeq          atomic.Uint64
+	execPolicyMu           sync.Mutex
+	configSyncMu           sync.Mutex
+	configSyncCancel       context.CancelFunc
+	configSyncWg           sync.WaitGroup
+	configSyncModTime      time.Time
+	configSyncSize         int64
+	configSyncHasBaseline  bool
+	execTaskLifeMu         sync.Mutex
+	execTaskClosed         bool
+	execTaskMu             sync.Mutex
+	execTaskGen            uint64
+	execTaskSubmitting     bool
+	execTaskSubmitCancel   context.CancelFunc
+	execTaskCancel         context.CancelFunc
+	execTaskDone           chan struct{}
+	execTaskJobID          string
+	execTaskLastPrompt     string
+	execTaskWg             sync.WaitGroup
+	execTaskClientOverride execTaskClient
+	execThinkingToken      atomic.Uint64
+	execCancelWasVoice     atomic.Bool
+	execCancelVoiceGen     atomic.Uint64
+	execClarifyMu          sync.Mutex
+	execClarifyGoal        string
+	execClarifyQuestion    string
+	execClarifyAt          time.Time
+	pendingConsentMu       sync.Mutex
+	pendingConsentExec     string
+	execTaskStatusMu       sync.Mutex
+	execTaskRunning        bool
+	execTaskStartedAt      time.Time
+	execTaskLastStatus     uiclient.ExecTaskStatus
+	execTaskTrayLabel      string
+	execTaskTickCancel     context.CancelFunc
+	execTaskDoneClearSeq   uint64
+	execTaskDoneTimer      *time.Timer
+	execVoiceMu            sync.Mutex
+	execVoiceEpoch         uint64
+	execVoiceTurnID        string
+	execVoiceText          string
+	execVoiceTimer         *time.Timer
+	execVoiceGen           uint64
+	execVoiceCancelGen     uint64
+	execVoiceThinkingToken uint64
+	execVoiceSettleDelay   time.Duration
+	systemFluidMu          sync.Mutex
+	systemFluidCtrl        *SystemFluidCursorController
+	// v0.7.9 Opensky/Freefall 60fps task-active mouse-following AI cursor companion (Option 1A).
+	cursorPointMu                      sync.RWMutex
+	cursorPointFn                      func() (domain.Point, bool)
+	execVisualLastExecEp               uint64
+	execVisualLastExecSeq              uint64
+	execVisualLastExecKind             string
+	execVisualLastExecPt               domain.Point
+	execVisualSynthTimer               *time.Timer
+	companionQuitting                  atomic.Bool
+	execCompanionLifeMu                sync.Mutex
+	execCompanionClosed                bool
+	execCompanionMu                    sync.Mutex
+	execCompanionCancel                context.CancelFunc
+	execCompanionGen                   uint64
+	execCompanionKeepGen               uint64
+	execCompanionHoldUntil             time.Time
+	execCompanionTrail                 []fluidTrailSample
+	execCompanionLastPt                domain.Point
+	execCompanionLastDisp              string
+	execCompanionHasLast               bool
+	execCompanionLastMove              time.Time
+	execCompanionSpinDeg               float64
+	execCompanionLastTick              time.Time
+	execCompanionWg                    sync.WaitGroup
 	liveBarGlideSeq                    atomic.Uint64
 	startSkillWithCB                   func(skillName string, onStarted func(err error))
 	lastProgrammaticMoveNs             atomic.Int64
@@ -1661,6 +1691,9 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 			app.broadcastTheme(NormalizeThemeMode(cfg.UI.Theme))
 			if app.OverlayManager != nil {
 				app.OverlayManager.SetActionMotionMode(cfg.UI.EffectiveActionFeedbackMotion())
+			}
+			if resolveEffectiveActionMotion(cfg.UI.EffectiveActionFeedbackMotion(), cfg.UI.ReduceMotion) == "off" {
+				app.cancelCursorCompanionAsync()
 			}
 			app.broadcastReduceMotion(cfg.UI.ReduceMotion)
 			app.hideFromScreenShare.Store(cfg.Privacy.HideWindowsFromScreenShare)
@@ -3082,7 +3115,10 @@ func (a *DesktopApp) Close() {
 		a.clearPendingClarification()
 		a.clearPendingConsentExec()
 		a.stopExecTrayTimer("")
+		a.companionQuitting.Store(true)
+		a.closeCursorCompanion()
 		a.stopSystemFluidCursor()
+		a.stopConfigSyncWatcher()
 		a.cancelLiveBarGlide()
 		a.stopSkillRunLoop()
 		a.stopSkillRecordingLoop()
@@ -3471,13 +3507,22 @@ func (a *DesktopApp) stopExecutionVisualPollerLocked() {
 	a.execVisualCancel = nil
 	timer := a.execVisualClearTimer
 	a.execVisualClearTimer = nil
+	synthTimer := a.execVisualSynthTimer
+	a.execVisualSynthTimer = nil
 	a.execVisualClearGen++
 	a.execVisualBrokerEpoch = 0
 	a.execVisualSeq = 0
+	a.execVisualLastExecEp = 0
+	a.execVisualLastExecSeq = 0
+	a.execVisualLastExecKind = ""
+	a.execVisualLastExecPt = domain.Point{}
 	a.execVisualConsecFailures = 0
 	a.execVisualMu.Unlock()
 	if timer != nil {
 		timer.Stop()
+	}
+	if synthTimer != nil {
+		synthTimer.Stop()
 	}
 	if cancel != nil {
 		cancel()
@@ -3589,6 +3634,8 @@ func (a *DesktopApp) syncExecFlagsToSettings(launcherConnected, execMode *bool) 
 
 func normalizeKnownApprovalTier(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(config.ApprovalPolicyFullAuto):
+		return string(config.ApprovalPolicyFullAuto)
 	case string(config.ApprovalPolicyRelaxedSafe):
 		return string(config.ApprovalPolicyRelaxedSafe)
 	case string(config.ApprovalPolicyStandard):
@@ -3788,6 +3835,206 @@ func resolveRestoreExecPolicy(execCfg config.ExecutionConfig) (config.ExecutionS
 	return config.ExecutionModeAuto, config.ApprovalPolicyRelaxedSafe
 }
 
+// nextQuickToggleExecPolicy decides the target (mode, tier) when clicking the floating bar mode pill.
+// Clicking an active Full Auto badge always steps safely down to AI Auto; toggling from Read-Only
+// never silently enters Full Auto without explicit confirmation.
+func nextQuickToggleExecPolicy(execActive bool, currentTier string, execCfg config.ExecutionConfig) (config.ExecutionStartupMode, config.ApprovalPolicyTier) {
+	curTier := config.ApprovalPolicyTier(normalizeKnownApprovalTier(currentTier))
+	if curTier == "" {
+		curTier = execCfg.EffectiveApprovalTier()
+	}
+	if execActive {
+		if curTier == config.ApprovalPolicyFullAuto {
+			return config.ExecutionModeAuto, config.ApprovalPolicyRelaxedSafe
+		}
+		return config.ExecutionModeReadOnly, curTier
+	}
+	return resolveRestoreExecPolicy(execCfg)
+}
+
+const (
+	defaultConfigSyncInterval = 1500 * time.Millisecond
+	maxExternalConfigBytes    = 1 << 20
+)
+
+func (a *DesktopApp) startConfigSyncWatcher(interval time.Duration) {
+	if a == nil || a.Core == nil || buildflags.DisableControlledExecution {
+		return
+	}
+	cfgPath := a.Core.ConfigStorePath()
+	if cfgPath == "" {
+		return
+	}
+	if interval <= 0 {
+		interval = defaultConfigSyncInterval
+	}
+	// Record baseline stat so tick 1 only reacts to subsequent external writes.
+	a.configSyncMu.Lock()
+	if a.configSyncCancel != nil {
+		a.configSyncMu.Unlock()
+		return
+	}
+	if info, err := os.Stat(cfgPath); err == nil {
+		a.configSyncModTime = info.ModTime()
+		a.configSyncSize = info.Size()
+		a.configSyncHasBaseline = true
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.configSyncCancel = cancel
+	a.configSyncWg.Add(1)
+	a.configSyncMu.Unlock()
+
+	go func() {
+		defer a.configSyncWg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-a.done:
+				return
+			case <-ticker.C:
+				a.syncExternalExecutionConfigOnce()
+			}
+		}
+	}()
+}
+
+func (a *DesktopApp) stopConfigSyncWatcher() {
+	if a == nil {
+		return
+	}
+	a.configSyncMu.Lock()
+	cancel := a.configSyncCancel
+	a.configSyncCancel = nil
+	a.configSyncMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	a.configSyncWg.Wait()
+}
+
+func (a *DesktopApp) syncExternalExecutionConfigOnce() bool {
+	if a == nil || a.Core == nil || buildflags.DisableControlledExecution {
+		return false
+	}
+	cfgPath := a.Core.ConfigStorePath()
+	if cfgPath == "" {
+		return false
+	}
+	info, err := os.Stat(cfgPath)
+	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxExternalConfigBytes {
+		return false
+	}
+	modTime := info.ModTime()
+	size := info.Size()
+
+	a.configSyncMu.Lock()
+	if a.configSyncHasBaseline && modTime.Equal(a.configSyncModTime) && size == a.configSyncSize {
+		a.configSyncMu.Unlock()
+		return false
+	}
+	a.configSyncMu.Unlock()
+
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil || len(raw) == 0 || len(raw) > maxExternalConfigBytes {
+		return false
+	}
+	loaded, err := config.ParseStrictJSON(raw)
+	if err != nil {
+		return false
+	}
+
+	// Serialize with applyExecutionPolicy so we never overwrite an in-flight local save.
+	if !a.execPolicyMu.TryLock() {
+		// Retry on next tick without advancing the modTime baseline.
+		return false
+	}
+	defer a.execPolicyMu.Unlock()
+
+	// Re-check latest on-disk content once execPolicyMu is held to avoid stale pre-lock snapshots.
+	if latestInfo, stErr := os.Stat(cfgPath); stErr == nil && !latestInfo.IsDir() && latestInfo.Size() > 0 && latestInfo.Size() <= maxExternalConfigBytes {
+		if latestRaw, rErr := os.ReadFile(cfgPath); rErr == nil && len(latestRaw) > 0 && len(latestRaw) <= maxExternalConfigBytes {
+			if latestCfg, pErr := config.ParseStrictJSON(latestRaw); pErr == nil {
+				loaded = latestCfg
+				modTime = latestInfo.ModTime()
+				size = latestInfo.Size()
+			}
+		}
+	}
+
+	applied, changed, retryLater := a.Core.TryApplyExternalExecutionConfig(loaded.Execution)
+	if retryLater {
+		// SessionCore is mid-transition; leave baseline uncommitted so the next tick retries.
+		return false
+	}
+	a.configSyncMu.Lock()
+	a.configSyncModTime = modTime
+	a.configSyncSize = size
+	a.configSyncHasBaseline = true
+	a.configSyncMu.Unlock()
+	if !changed {
+		return false
+	}
+	nextMode := applied.EffectiveStartupMode()
+	nextTier := applied.EffectiveApprovalTier()
+	seq := a.execPolicySeq.Add(1)
+	isCurrent := func() bool { return a.execPolicySeq.Load() == seq }
+
+	if a.Dispatcher != nil && a.Settings != nil {
+		a.Dispatcher.Post(WindowRoleSettings, func() {
+			if !isCurrent() || a.Settings == nil {
+				return
+			}
+			if a.Settings.ExecStartupMode != nil {
+				a.Settings.ExecStartupMode.Set(nextMode)
+			}
+			if a.Settings.ExecApprovalTier != nil {
+				a.Settings.ExecApprovalTier.Set(nextTier)
+			}
+			if a.Settings.ConfirmingFullAuto != nil && a.Settings.ConfirmingFullAuto.Peek() {
+				a.Settings.ConfirmingFullAuto.Set(false)
+			}
+		})
+	}
+	if a.Dispatcher != nil && a.QuickInput != nil {
+		a.Dispatcher.Post(WindowRoleQuickInput, func() {
+			if !isCurrent() || a.QuickInput == nil || a.QuickInput.QuickSettings == nil {
+				return
+			}
+			if a.QuickInput.QuickSettings.ConfirmingFullAuto != nil && a.QuickInput.QuickSettings.ConfirmingFullAuto.Peek() {
+				a.QuickInput.QuickSettings.ConfirmingFullAuto.Set(false)
+			}
+		})
+	}
+
+	if nextMode == config.ExecutionModeReadOnly {
+		a.execTierAtomic.Store(string(nextTier))
+		a.cancelControlledExecTaskIfActive()
+		if a.isExecModeActive() || a.launcherClientRef() != nil {
+			_ = a.disableExecutionNow(string(nextTier), isCurrent)
+		} else {
+			a.setExecStatus(false, string(nextTier), "", "")
+		}
+	} else {
+		a.execTierAtomic.Store(string(nextTier))
+		a.setExecStatus(a.isExecModeActive(), string(nextTier), a.currentExecPermNeeded(), "")
+	}
+	a.triggerQuickSettingsSync()
+	a.triggerTrayRefresh()
+	return true
+}
+
+func (a *DesktopApp) launcherClientRef() *uiclient.LauncherClient {
+	if a == nil {
+		return nil
+	}
+	a.ipcMu.Lock()
+	defer a.ipcMu.Unlock()
+	return a.launcherClient
+}
+
 func (a *DesktopApp) rollbackExecution(client *uiclient.LauncherClient, reason string) error {
 	if client == nil {
 		return errors.New("launcher client unavailable")
@@ -3897,6 +4144,11 @@ func (a *DesktopApp) applyExecutionPolicy(mode config.ExecutionStartupMode, tier
 			return
 		}
 		normTier = config.ApprovalPolicyTier(known)
+	}
+	if normMode == config.ExecutionModeReadOnly && normTier == config.ApprovalPolicyFullAuto {
+		// Leaving Full Auto into Read-Only always clears persisted full_auto so re-enabling
+		// later cannot silently re-enter Full Auto without a fresh physical-pointer confirmation.
+		normTier = config.ApprovalPolicyRelaxedSafe
 	}
 
 	seq := a.execPolicySeq.Add(1)
@@ -4186,7 +4438,7 @@ func formatExecTaskStage(lang Language, st uiclient.ExecTaskStatus) string {
 		if q := sanitizeDiagDetail(st.ClarifyQuestion); q != "" {
 			return c.ExecStagePaused + ": " + q
 		}
-		if det := sanitizeDiagDetail(st.Detail); det != "" {
+		if det := cleanSlogErrorDetail(sanitizeDiagDetail(st.Detail)); det != "" {
 			return c.ExecStagePaused + ": " + det
 		}
 		if sum := sanitizeDiagDetail(st.Summary); sum != "" {
@@ -4196,13 +4448,58 @@ func formatExecTaskStage(lang Language, st uiclient.ExecTaskStatus) string {
 	case "cancelled":
 		return c.ExecStageCancelled
 	case "failed":
-		if det := sanitizeDiagDetail(st.Detail); det != "" {
+		if det := cleanSlogErrorDetail(sanitizeDiagDetail(st.Detail)); det != "" {
 			return c.ExecStageFailed + ": " + det
 		}
 		return c.ExecStageFailed
 	default:
 		return ""
 	}
+}
+
+// cleanSlogErrorDetail strips raw Go slog key-value envelopes (`time=... level=ERROR msg="..." err="..."`)
+// from subprocess failure lines so user-facing error pills show concise human-readable text.
+func cleanSlogErrorDetail(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if !strings.Contains(s, "level=") && !strings.HasPrefix(s, "time=") {
+		return s
+	}
+	extractQuoted := func(key string) string {
+		idx := strings.Index(s, key+`="`)
+		if idx < 0 {
+			return ""
+		}
+		rest := s[idx+len(key)+2:]
+		var out strings.Builder
+		escaped := false
+		for i := 0; i < len(rest); i++ {
+			ch := rest[i]
+			if escaped {
+				out.WriteByte(ch)
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == '"' {
+				return strings.TrimSpace(out.String())
+			}
+			out.WriteByte(ch)
+		}
+		return strings.TrimSpace(out.String())
+	}
+	if errVal := extractQuoted("err"); errVal != "" {
+		return errVal
+	}
+	if msgVal := extractQuoted("msg"); msgVal != "" {
+		return msgVal
+	}
+	return s
 }
 
 func (a *DesktopApp) isExecTaskActiveOrSubmitting() bool {
@@ -4324,11 +4621,18 @@ func (a *DesktopApp) applyExecTaskStatusForGen(gen uint64, st uiclient.ExecTaskS
 		}
 	}
 	if terminal && a.isExecTaskGenCurrent(gen, stJobID) {
+		var pollerCancel context.CancelFunc
 		a.execTaskMu.Lock()
 		if a.execTaskGen == gen && (stJobID == "" || a.execTaskJobID == stJobID) {
 			a.execTaskJobID = ""
+			pollerCancel = a.execTaskCancel
+			a.execTaskCancel = nil
+			a.execTaskDone = nil
 		}
 		a.execTaskMu.Unlock()
+		if pollerCancel != nil {
+			pollerCancel()
+		}
 		a.islandBusy.Store(false)
 		a.clearPreExecutionThinkingVisual()
 		stateLower := strings.ToLower(strings.TrimSpace(st.State))
@@ -4906,7 +5210,7 @@ func (a *DesktopApp) startExecutionVisualPollerWithFetch(done <-chan struct{}, f
 	a.execVisualWg.Add(1)
 	go func() {
 		defer a.execVisualWg.Done()
-		ticker := time.NewTicker(120 * time.Millisecond)
+		ticker := time.NewTicker(execVisualPollInterval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -4937,6 +5241,7 @@ func (a *DesktopApp) startExecutionVisualPollerWithFetch(done <-chan struct{}, f
 func (a *DesktopApp) recordExecutionVisualFetchError() {
 	var (
 		prevTimer   *time.Timer
+		prevSynth   *time.Timer
 		shouldClear bool
 	)
 	a.execVisualMu.Lock()
@@ -4945,14 +5250,22 @@ func (a *DesktopApp) recordExecutionVisualFetchError() {
 		a.execVisualClearGen++
 		prevTimer = a.execVisualClearTimer
 		a.execVisualClearTimer = nil
+		prevSynth = a.execVisualSynthTimer
+		a.execVisualSynthTimer = nil
 		shouldClear = true
 	}
 	a.execVisualMu.Unlock()
 	if prevTimer != nil {
 		prevTimer.Stop()
 	}
-	if shouldClear && a.OverlayManager != nil {
-		a.OverlayManager.ClearExecutionVisual()
+	if prevSynth != nil {
+		prevSynth.Stop()
+	}
+	if shouldClear {
+		a.cancelCursorCompanionAsync()
+		if a.OverlayManager != nil {
+			a.OverlayManager.ClearExecutionVisual()
+		}
 	}
 }
 
@@ -4977,13 +5290,467 @@ func (a *DesktopApp) pollExecutionVisualOnce(ctx context.Context, bc *uiclient.B
 }
 
 const (
-	takeoverToastTopY           = 76.0
-	preExecThinkingTopY         = 82.0
-	defaultExecVoiceSettleDelay = 650 * time.Millisecond
-	execClarifyExpiry           = 3 * time.Minute
-	execTrayDoneHoldDuration    = 2500 * time.Millisecond
-	maxVoiceStopRunes           = 24
+	takeoverToastTopY               = 76.0
+	preExecThinkingTopY             = 82.0
+	defaultExecVoiceSettleDelay     = 650 * time.Millisecond
+	execClarifyExpiry               = 3 * time.Minute
+	execTrayDoneHoldDuration        = 2500 * time.Millisecond
+	maxVoiceStopRunes               = 24
+	execVisualPollInterval          = 28 * time.Millisecond
+	cursorCompanionActiveInterval   = 16 * time.Millisecond
+	cursorCompanionIdleInterval     = 45 * time.Millisecond
+	fastActionSynthExecutingHold    = 200 * time.Millisecond
+	pointerActionTargetHold         = 400 * time.Millisecond
+	fastActionTargetHold            = 440 * time.Millisecond
+	cursorCompanionActionSameDistPx = 8.0
 )
+
+func isPointerActionKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "click", "double_click", "right_click", "drag", "move":
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *DesktopApp) companionMotionMode() string {
+	if a == nil {
+		return "off"
+	}
+	if a.Core != nil {
+		cfg := a.Core.Config()
+		return resolveEffectiveActionMotion(cfg.UI.EffectiveActionFeedbackMotion(), cfg.UI.ReduceMotion)
+	}
+	if a.OverlayManager != nil {
+		return a.OverlayManager.EffectiveActionMotion()
+	}
+	return "full"
+}
+
+func (a *DesktopApp) hasLiveCursorSource() bool {
+	if a == nil || a.companionQuitting.Load() {
+		return false
+	}
+	a.cursorPointMu.RLock()
+	fn := a.cursorPointFn
+	a.cursorPointMu.RUnlock()
+	return fn != nil
+}
+
+func (a *DesktopApp) sampleLiveCursorPoint() (domain.Point, bool) {
+	if a == nil || a.companionQuitting.Load() {
+		return domain.Point{}, false
+	}
+	a.cursorPointMu.RLock()
+	fn := a.cursorPointFn
+	a.cursorPointMu.RUnlock()
+	if fn == nil {
+		return domain.Point{}, false
+	}
+	pt, ok := fn()
+	if !ok || !pt.Valid() {
+		return domain.Point{}, false
+	}
+	return pt, true
+}
+
+func (a *DesktopApp) setCursorPointFn(fn func() (domain.Point, bool)) {
+	if a == nil {
+		return
+	}
+	a.cursorPointMu.Lock()
+	a.cursorPointFn = fn
+	a.cursorPointMu.Unlock()
+}
+
+func (a *DesktopApp) resolveLogicalDisplayForPoint(pt domain.Point) (targetDispID string, geom tutor.OverlayGeometry, meta overlayDisplayMeta, bound bool) {
+	if a == nil || a.OverlayManager == nil {
+		return "", tutor.OverlayGeometry{}, overlayDisplayMeta{}, false
+	}
+	a.sandboxMu.RLock()
+	metas := a.displayMetas
+	primaryID := a.primaryDisplayID
+	a.sandboxMu.RUnlock()
+
+	boundIDs := a.OverlayManager.BoundDisplayIDs()
+	if len(boundIDs) == 0 {
+		return "", tutor.OverlayGeometry{}, overlayDisplayMeta{}, false
+	}
+	if pt.Valid() {
+		for _, id := range boundIDs {
+			g, ok := a.OverlayManager.DisplayOverlayGeometry(id)
+			if !ok {
+				continue
+			}
+			m := lookupDisplayMeta(metas, id, g)
+			logicalBounds := domain.Rect{
+				X:      m.Origin.X,
+				Y:      m.Origin.Y,
+				Width:  g.LogicalSize.Width,
+				Height: g.LogicalSize.Height,
+			}
+			if logicalBounds.Contains(pt) {
+				return id, g, m, true
+			}
+		}
+	}
+	if primaryID != "" {
+		if g, ok := a.OverlayManager.DisplayOverlayGeometry(primaryID); ok {
+			return primaryID, g, lookupDisplayMeta(metas, primaryID, g), true
+		}
+	}
+	firstID := boundIDs[0]
+	if g, ok := a.OverlayManager.DisplayOverlayGeometry(firstID); ok {
+		return firstID, g, lookupDisplayMeta(metas, firstID, g), true
+	}
+	return "", tutor.OverlayGeometry{}, overlayDisplayMeta{}, false
+}
+
+func projectLogicalPointToOverlay(pt domain.Point, geom tutor.OverlayGeometry, meta overlayDisplayMeta) domain.Point {
+	return domain.Point{
+		X: pt.X - meta.Origin.X - geom.OverlayInset.X,
+		Y: pt.Y - meta.Origin.Y - geom.OverlayInset.Y,
+	}
+}
+
+func (a *DesktopApp) noteCursorCompanionTargetHold(dur time.Duration) {
+	if a == nil || dur <= 0 {
+		return
+	}
+	until := time.Now().Add(dur)
+	a.execCompanionMu.Lock()
+	if until.After(a.execCompanionHoldUntil) {
+		a.execCompanionHoldUntil = until
+	}
+	a.execCompanionMu.Unlock()
+}
+
+func (a *DesktopApp) startCursorCompanion(seedDispID string, seedPt domain.Point) {
+	if a == nil || a.OverlayManager == nil || !a.hasLiveCursorSource() || a.companionMotionMode() == "off" {
+		return
+	}
+	a.execCompanionLifeMu.Lock()
+	defer a.execCompanionLifeMu.Unlock()
+	if a.execCompanionClosed || a.companionQuitting.Load() {
+		return
+	}
+	now := time.Now()
+	a.execCompanionMu.Lock()
+	a.execCompanionKeepGen++
+	if seedPt.Valid() {
+		if !a.execCompanionHasLast || seedDispID != a.execCompanionLastDisp {
+			a.execCompanionTrail = []fluidTrailSample{{pos: seedPt, at: now}}
+		}
+		a.execCompanionLastPt = seedPt
+		a.execCompanionLastDisp = seedDispID
+		a.execCompanionHasLast = true
+		a.execCompanionLastMove = now
+	}
+	if a.execCompanionCancel != nil {
+		a.execCompanionMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.execCompanionGen++
+	myGen := a.execCompanionGen
+	myKeepGen := a.execCompanionKeepGen
+	a.execCompanionCancel = cancel
+	a.execCompanionLastTick = now
+	a.execCompanionWg.Add(1)
+	a.execCompanionMu.Unlock()
+
+	go func(runCtx context.Context, gen uint64, initialKeep uint64) {
+		defer a.execCompanionWg.Done()
+		seenKeep := initialKeep
+		// Wait one active frame interval before the first background tick so the freshly
+		// painted seed sample and the next cursor sample are spaced >= 16ms apart.
+		firstTimer := time.NewTimer(cursorCompanionActiveInterval)
+		select {
+		case <-runCtx.Done():
+			firstTimer.Stop()
+			return
+		case <-firstTimer.C:
+		}
+		for {
+			keep, delay := a.stepCursorCompanionOnce(time.Now())
+			if !keep {
+				a.execCompanionMu.Lock()
+				if a.execCompanionGen != gen {
+					a.execCompanionMu.Unlock()
+					return
+				}
+				if a.execCompanionKeepGen != seenKeep {
+					seenKeep = a.execCompanionKeepGen
+					a.execCompanionMu.Unlock()
+					continue
+				}
+				cancelFn := a.execCompanionCancel
+				a.execCompanionCancel = nil
+				a.execCompanionTrail = nil
+				a.execCompanionHasLast = false
+				a.execCompanionLastDisp = ""
+				a.execCompanionHoldUntil = time.Time{}
+				a.execCompanionLastTick = time.Time{}
+				a.execCompanionMu.Unlock()
+				if cancelFn != nil {
+					cancelFn()
+				}
+				return
+			}
+			a.execCompanionMu.Lock()
+			seenKeep = a.execCompanionKeepGen
+			a.execCompanionMu.Unlock()
+			if delay <= 0 {
+				delay = cursorCompanionIdleInterval
+			}
+			timer := time.NewTimer(delay)
+			select {
+			case <-runCtx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+	}(ctx, myGen, myKeepGen)
+}
+
+func (a *DesktopApp) cancelCursorCompanionAsync() {
+	if a == nil {
+		return
+	}
+	a.execCompanionMu.Lock()
+	a.execCompanionGen++
+	cancel := a.execCompanionCancel
+	a.execCompanionCancel = nil
+	a.execCompanionTrail = nil
+	a.execCompanionHasLast = false
+	a.execCompanionLastDisp = ""
+	a.execCompanionHoldUntil = time.Time{}
+	a.execCompanionLastTick = time.Time{}
+	a.execCompanionMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (a *DesktopApp) stopCursorCompanion() {
+	if a == nil {
+		return
+	}
+	a.execCompanionLifeMu.Lock()
+	a.cancelCursorCompanionAsync()
+	a.execCompanionWg.Wait()
+	a.execCompanionLifeMu.Unlock()
+}
+
+func (a *DesktopApp) closeCursorCompanion() {
+	if a == nil {
+		return
+	}
+	a.execCompanionLifeMu.Lock()
+	a.execCompanionClosed = true
+	a.cancelCursorCompanionAsync()
+	a.execCompanionWg.Wait()
+	a.execCompanionLifeMu.Unlock()
+}
+
+func (a *DesktopApp) stepCursorCompanionOnce(now time.Time) (keepRunning bool, nextDelay time.Duration) {
+	if a == nil || a.OverlayManager == nil || a.companionQuitting.Load() {
+		return false, 0
+	}
+	if a.companionMotionMode() == "off" {
+		return false, 0
+	}
+	_, curFB, curToken := a.OverlayManager.CurrentExecutionVisual()
+	taskActive := a.isExecTaskActiveOrSubmitting()
+
+	a.execCompanionMu.Lock()
+	holdUntil := a.execCompanionHoldUntil
+	a.execCompanionMu.Unlock()
+
+	var (
+		effPhase    string
+		effKind     string
+		effBadge    string
+		expectedTok uint64
+	)
+	if curFB != nil {
+		switch curFB.Phase {
+		case "takeover", "denied":
+			// Never overwrite calm takeover toast or denied highlight with cursor follower.
+			return taskActive, cursorCompanionIdleInterval
+		case "pending_approval":
+			if !curFB.CursorFollow {
+				// Preserve concrete amber approval target highlight without moving it.
+				return true, cursorCompanionIdleInterval
+			}
+			effPhase = curFB.Phase
+			effKind = curFB.ActionKind
+			effBadge = curFB.BadgeText
+			expectedTok = curToken
+		case "executing":
+			if isPointerActionKind(curFB.ActionKind) && !curFB.CursorFollow {
+				// Hold concrete pointer glide + click ripple at target until holdUntil elapses.
+				if now.Before(holdUntil) {
+					return true, cursorCompanionActiveInterval
+				}
+				if !taskActive {
+					return false, 0
+				}
+				effPhase = "thinking"
+				effBadge = v078For(a.currentLangSnapshot()).ThinkingOverlayBadge
+				expectedTok = curToken
+			} else {
+				effPhase = curFB.Phase
+				effKind = curFB.ActionKind
+				effBadge = curFB.BadgeText
+				expectedTok = curToken
+			}
+		case "completed":
+			if !curFB.CursorFollow {
+				if now.Before(holdUntil) {
+					return true, cursorCompanionActiveInterval
+				}
+				if !taskActive {
+					return false, 0
+				}
+				effPhase = "thinking"
+				effBadge = v078For(a.currentLangSnapshot()).ThinkingOverlayBadge
+				expectedTok = curToken
+			} else {
+				effPhase = curFB.Phase
+				effKind = curFB.ActionKind
+				effBadge = curFB.BadgeText
+				expectedTok = curToken
+			}
+		case "thinking":
+			if !taskActive && a.execThinkingToken.Load() == 0 {
+				a.OverlayManager.ClearExecutionVisualIfToken(curToken)
+				return false, 0
+			}
+			effPhase = curFB.Phase
+			effKind = ""
+			effBadge = curFB.BadgeText
+			expectedTok = curToken
+		default:
+			if !taskActive {
+				return false, 0
+			}
+			effPhase = "thinking"
+			effBadge = v078For(a.currentLangSnapshot()).ThinkingOverlayBadge
+			expectedTok = curToken
+		}
+	} else {
+		if !taskActive {
+			return false, 0
+		}
+		effPhase = "thinking"
+		effBadge = v078For(a.currentLangSnapshot()).ThinkingOverlayBadge
+		expectedTok = curToken
+	}
+
+	curPt, ok := a.sampleLiveCursorPoint()
+	if !ok {
+		return taskActive || curFB != nil, cursorCompanionIdleInterval
+	}
+	dispID, geom, meta, bound := a.resolveLogicalDisplayForPoint(curPt)
+	if !bound {
+		return taskActive || curFB != nil, cursorCompanionIdleInterval
+	}
+	overlayPt := projectLogicalPointToOverlay(curPt, geom, meta)
+
+	a.execCompanionMu.Lock()
+	moved := !a.execCompanionHasLast || dispID != a.execCompanionLastDisp ||
+		math.Hypot(overlayPt.X-a.execCompanionLastPt.X, overlayPt.Y-a.execCompanionLastPt.Y) > fluidStationaryEpsilonPx
+	if dispID != a.execCompanionLastDisp {
+		a.execCompanionTrail = nil
+	}
+	if moved || len(a.execCompanionTrail) == 0 {
+		a.execCompanionTrail = append(a.execCompanionTrail, fluidTrailSample{pos: overlayPt, at: now})
+		a.execCompanionLastPt = overlayPt
+		a.execCompanionLastDisp = dispID
+		a.execCompanionHasLast = true
+		if moved {
+			a.execCompanionLastMove = now
+		}
+	}
+	// Prune trail older than 175ms.
+	cutoff := now.Add(-defaultFluidTrailDuration)
+	keep := 0
+	for keep < len(a.execCompanionTrail) && a.execCompanionTrail[keep].at.Before(cutoff) {
+		keep++
+	}
+	if keep > 0 {
+		remaining := len(a.execCompanionTrail) - keep
+		copy(a.execCompanionTrail, a.execCompanionTrail[keep:])
+		a.execCompanionTrail = a.execCompanionTrail[:remaining]
+	}
+	if len(a.execCompanionTrail) > fluidMaxTrailSamples {
+		a.execCompanionTrail = append([]fluidTrailSample(nil), a.execCompanionTrail[len(a.execCompanionTrail)-fluidMaxTrailSamples:]...)
+	}
+	trailPts := make([]domain.Point, len(a.execCompanionTrail))
+	for i, s := range a.execCompanionTrail {
+		trailPts[i] = s.pos
+	}
+	speed := computeTrailSpeedPxSec(a.execCompanionTrail)
+	if !a.execCompanionLastTick.IsZero() && effPhase == "thinking" {
+		dt := now.Sub(a.execCompanionLastTick).Seconds()
+		if dt > 0 {
+			if dt > 0.1 {
+				dt = 0.1
+			}
+			a.execCompanionSpinDeg = math.Mod(a.execCompanionSpinDeg+dt*thinkingSpinDegPerSec, 360.0)
+		}
+	}
+	spinDeg := a.execCompanionSpinDeg
+	a.execCompanionLastTick = now
+	trailLen := len(a.execCompanionTrail)
+	a.execCompanionMu.Unlock()
+
+	a.execVisualMu.Lock()
+	ep := a.execVisualBrokerEpoch
+	a.execVisualMu.Unlock()
+	if ep == 0 {
+		ep = 1
+	}
+	prog := math.Mod(float64(now.UnixMilli()%1000)/1000.0, 1.0)
+	pillAlpha := 1.0
+	if curFB != nil && curFB.Phase == "completed" && curFB.PillAlpha > 0 {
+		pillAlpha = curFB.PillAlpha
+	}
+	tok := a.OverlayManager.UpdateCursorFollowFrame(ep, expectedTok, dispID, &ActionFeedbackVisual{
+		Phase:        effPhase,
+		ActionKind:   effKind,
+		Target:       overlayPt,
+		Progress:     prog,
+		PillAlpha:    pillAlpha,
+		BadgeText:    effBadge,
+		Lang:         a.currentLangSnapshot(),
+		SpinAngleDeg: spinDeg,
+		CursorFollow: true,
+		Trail:        trailPts,
+		SpeedPxSec:   speed,
+	})
+	if tok == 0 {
+		if !a.isExecTaskActiveOrSubmitting() {
+			return false, 0
+		}
+		return true, cursorCompanionIdleInterval
+	}
+	if effPhase == "thinking" {
+		for {
+			cur := a.execThinkingToken.Load()
+			if tok <= cur || a.execThinkingToken.CompareAndSwap(cur, tok) {
+				break
+			}
+		}
+	}
+	if moved || trailLen > 1 {
+		return true, cursorCompanionActiveInterval
+	}
+	return true, cursorCompanionIdleInterval
+}
 
 var voiceEmergencyStopPhrases = map[string]struct{}{
 	// Simplified & Traditional Chinese
@@ -5173,6 +5940,46 @@ func (a *DesktopApp) showPreExecutionThinkingVisual(_ string) uint64 {
 	if a == nil || a.OverlayManager == nil {
 		return 0
 	}
+	// Pass max(1, current broker epoch) so real broker ActionVisual events (Epoch >= 1) ALWAYS
+	// preempt this thinking indicator and glide smoothly into the target coordinate.
+	a.execVisualMu.Lock()
+	ep := a.execVisualBrokerEpoch
+	a.execVisualMu.Unlock()
+	if ep == 0 {
+		ep = 1
+	}
+	lang := a.currentLangSnapshot()
+	badge := v078For(lang).ThinkingOverlayBadge
+
+	// Option 1A: When a live cursor source is available and action motion isn't "off", anchor the
+	// glowing Dive logo-arrow + comet ribbon + thinking pill directly on the live mouse cursor.
+	if a.companionMotionMode() != "off" {
+		if curPt, ok := a.sampleLiveCursorPoint(); ok {
+			if dispID, geom, meta, bound := a.resolveLogicalDisplayForPoint(curPt); bound {
+				overlayPt := projectLogicalPointToOverlay(curPt, geom, meta)
+				tok := a.OverlayManager.UpdateCursorFollowFrame(ep, 0, dispID, &ActionFeedbackVisual{
+					Phase:        "thinking",
+					Target:       overlayPt,
+					PillAlpha:    1.0,
+					BadgeText:    badge,
+					Lang:         lang,
+					CursorFollow: true,
+					Trail:        []domain.Point{overlayPt},
+				})
+				if tok != 0 {
+					for {
+						cur := a.execThinkingToken.Load()
+						if tok <= cur || a.execThinkingToken.CompareAndSwap(cur, tok) {
+							break
+						}
+					}
+					a.startCursorCompanion(dispID, overlayPt)
+				}
+				return tok
+			}
+		}
+	}
+
 	dispID, geom, _, bound := a.resolveExecutionDisplay(&uiclient.ActionVisualFeedback{})
 	if !bound {
 		return 0
@@ -5197,20 +6004,11 @@ func (a *DesktopApp) showPreExecutionThinkingVisual(_ string) uint64 {
 		}
 	}
 	anchor := domain.Point{X: geom.LogicalSize.Width / 2, Y: y}
-	// Pass max(1, current broker epoch) so real broker ActionVisual events (Epoch >= 1) ALWAYS
-	// preempt this thinking indicator and glide smoothly into the target coordinate.
-	a.execVisualMu.Lock()
-	ep := a.execVisualBrokerEpoch
-	a.execVisualMu.Unlock()
-	if ep == 0 {
-		ep = 1
-	}
-	lang := a.currentLangSnapshot()
 	tok := a.OverlayManager.ApplyExecutionVisual(ep, dispID, &ActionFeedbackVisual{
 		Phase:     "thinking",
 		Target:    anchor,
 		PillAlpha: 1.0,
-		BadgeText: v078For(lang).ThinkingOverlayBadge,
+		BadgeText: badge,
 		Lang:      lang,
 	})
 	if tok != 0 {
@@ -5231,6 +6029,12 @@ func (a *DesktopApp) clearPreExecutionThinkingVisual() {
 	if tok := a.execThinkingToken.Swap(0); tok != 0 {
 		a.OverlayManager.ClearExecutionVisualIfToken(tok)
 	}
+	if _, curFB, curTok := a.OverlayManager.CurrentExecutionVisual(); curFB != nil && curFB.Phase == "thinking" && curTok != 0 {
+		a.OverlayManager.ClearExecutionVisualIfToken(curTok)
+	}
+	if !a.isExecTaskActiveOrSubmitting() {
+		a.cancelCursorCompanionAsync()
+	}
 }
 
 func (a *DesktopApp) clearPreExecutionThinkingVisualIfToken(tok uint64) {
@@ -5238,8 +6042,8 @@ func (a *DesktopApp) clearPreExecutionThinkingVisualIfToken(tok uint64) {
 		return
 	}
 	a.execThinkingToken.CompareAndSwap(tok, 0)
-	if a.OverlayManager != nil {
-		a.OverlayManager.ClearExecutionVisualIfToken(tok)
+	if a.OverlayManager != nil && a.OverlayManager.ClearExecutionVisualIfToken(tok) && !a.isExecTaskActiveOrSubmitting() {
+		a.cancelCursorCompanionAsync()
 	}
 }
 
@@ -5950,6 +6754,35 @@ func (a *DesktopApp) dispatchRealtimeVoicePrompt(prompt string, epoch, cancelGen
 	}(finalPrompt, epoch, cancelGen, dispatchTok)
 }
 
+func (a *DesktopApp) scheduleExecutionVisualTerminalTTL(ctx context.Context, clearGen uint64, phase string, token uint64) {
+	ttl := executionVisualTerminalTTL(phase)
+	if ttl <= 0 || token == 0 {
+		return
+	}
+	tok := token
+	timer := time.AfterFunc(ttl, func() {
+		if ctx.Err() != nil {
+			return
+		}
+		a.execVisualMu.Lock()
+		stillCurrent := a.execVisualClearGen == clearGen
+		if stillCurrent {
+			a.execVisualClearTimer = nil
+		}
+		a.execVisualMu.Unlock()
+		if stillCurrent && a.OverlayManager != nil {
+			a.OverlayManager.ClearExecutionVisualIfToken(tok)
+		}
+	})
+	a.execVisualMu.Lock()
+	if a.execVisualClearGen == clearGen && ctx.Err() == nil {
+		a.execVisualClearTimer = timer
+	} else {
+		timer.Stop()
+	}
+	a.execVisualMu.Unlock()
+}
+
 func (a *DesktopApp) applyExecutionVisualStatus(ctx context.Context, st uiclient.BrokerStatus) bool {
 	if a.OverlayManager == nil || ctx.Err() != nil {
 		return false
@@ -5966,6 +6799,10 @@ func (a *DesktopApp) applyExecutionVisualStatus(ctx context.Context, st uiclient
 	if av.Epoch > a.execVisualBrokerEpoch {
 		a.execVisualBrokerEpoch = av.Epoch
 		a.execVisualSeq = 0
+		a.execVisualLastExecEp = 0
+		a.execVisualLastExecSeq = 0
+		a.execVisualLastExecKind = ""
+		a.execVisualLastExecPt = domain.Point{}
 	}
 	if av.Seq <= a.execVisualSeq {
 		a.execVisualMu.Unlock()
@@ -5974,13 +6811,31 @@ func (a *DesktopApp) applyExecutionVisualStatus(ctx context.Context, st uiclient
 	a.execVisualSeq = av.Seq
 	prevTimer := a.execVisualClearTimer
 	a.execVisualClearTimer = nil
+	prevSynth := a.execVisualSynthTimer
+	a.execVisualSynthTimer = nil
 	a.execVisualClearGen++
 	clearGen := a.execVisualClearGen
+
+	sawMatchingExec := a.execVisualLastExecEp == av.Epoch &&
+		a.execVisualLastExecSeq > 0 &&
+		av.Seq == a.execVisualLastExecSeq+1 &&
+		a.execVisualLastExecKind == av.ActionKind &&
+		math.Hypot(av.TargetX-a.execVisualLastExecPt.X, av.TargetY-a.execVisualLastExecPt.Y) <= cursorCompanionActionSameDistPx
+	if av.Phase == "executing" {
+		a.execVisualLastExecEp = av.Epoch
+		a.execVisualLastExecSeq = av.Seq
+		a.execVisualLastExecKind = av.ActionKind
+		a.execVisualLastExecPt = domain.Point{X: av.TargetX, Y: av.TargetY}
+	}
 	a.execVisualMu.Unlock()
 	if prevTimer != nil {
 		prevTimer.Stop()
 	}
+	if prevSynth != nil {
+		prevSynth.Stop()
+	}
 	if av.Phase == "idle" {
+		a.cancelCursorCompanionAsync()
 		a.OverlayManager.ClearExecutionVisual()
 		return true
 	}
@@ -5993,13 +6848,30 @@ func (a *DesktopApp) applyExecutionVisualStatus(ctx context.Context, st uiclient
 		}
 	}
 
+	hasConcreteTarget := av.TargetX != 0 || av.TargetY != 0 || (av.TargetRect != nil && av.TargetRect.Valid())
 	targetDispID, geom, meta, bound := a.resolveExecutionDisplay(av)
 	var (
-		fromPt     domain.Point
-		targetPt   domain.Point
-		targetRect *domain.Rect
+		fromPt       domain.Point
+		targetPt     domain.Point
+		targetRect   *domain.Rect
+		cursorFollow bool
+		livePt       domain.Point
+		hasLivePt    bool
 	)
-	if bound {
+	if av.Phase != "takeover" && av.Phase != "denied" {
+		livePt, hasLivePt = a.sampleLiveCursorPoint()
+	}
+	if !hasConcreteTarget && av.Phase != "takeover" && av.Phase != "denied" && hasLivePt && a.companionMotionMode() != "off" {
+		if dispID, g, m, okDisp := a.resolveLogicalDisplayForPoint(livePt); okDisp {
+			targetDispID = dispID
+			geom = g
+			meta = m
+			bound = true
+			targetPt = projectLogicalPointToOverlay(livePt, g, m)
+			cursorFollow = true
+		}
+	}
+	if bound && !cursorFollow {
 		if av.TargetRect != nil && av.TargetRect.Valid() {
 			r := projectDesktopRectToOverlay(*av.TargetRect, geom, meta, runtime.GOOS)
 			if r.Valid() {
@@ -6021,17 +6893,113 @@ func (a *DesktopApp) applyExecutionVisualStatus(ctx context.Context, st uiclient
 		}
 	}
 
+	var glideOrigin *domain.Point
+	if bound && !cursorFollow && hasLivePt && isPointerActionKind(av.ActionKind) && av.ActionKind != "drag" && av.Phase != "takeover" && av.Phase != "denied" {
+		if liveDisp, liveGeom, liveMeta, liveBound := a.resolveLogicalDisplayForPoint(livePt); liveBound && liveDisp == targetDispID {
+			curOv := projectLogicalPointToOverlay(livePt, liveGeom, liveMeta)
+			if curOv.Valid() && targetPt.Valid() && math.Hypot(targetPt.X-curOv.X, targetPt.Y-curOv.Y) >= fluidGlideMinDistDIP {
+				originCopy := curOv
+				glideOrigin = &originCopy
+			}
+		}
+	}
+
 	lang := a.currentLangSnapshot()
 	fb := &ActionFeedbackVisual{
-		Phase:      av.Phase,
-		ActionKind: av.ActionKind,
-		From:       fromPt,
-		Target:     targetPt,
-		TargetRect: targetRect,
-		Progress:   1.0,
-		PillAlpha:  1.0,
-		BadgeText:  localizeActionVisualBadge(lang, av),
-		Lang:       lang,
+		Phase:        av.Phase,
+		ActionKind:   av.ActionKind,
+		From:         fromPt,
+		Target:       targetPt,
+		TargetRect:   targetRect,
+		Progress:     1.0,
+		PillAlpha:    1.0,
+		BadgeText:    localizeActionVisualBadge(lang, av),
+		Lang:         lang,
+		GlideOrigin:  glideOrigin,
+		CursorFollow: cursorFollow,
+	}
+	if cursorFollow {
+		fb.Trail = []domain.Point{targetPt}
+		token := a.OverlayManager.UpdateCursorFollowFrame(av.Epoch, 0, targetDispID, fb)
+		a.execVisualMu.Lock()
+		stale := a.execVisualClearGen != clearGen || ctx.Err() != nil
+		a.execVisualMu.Unlock()
+		if stale {
+			if token != 0 {
+				a.OverlayManager.ClearExecutionVisualIfToken(token)
+			}
+			return false
+		}
+		if token != 0 {
+			a.startCursorCompanion(targetDispID, targetPt)
+		}
+		a.scheduleExecutionVisualTerminalTTL(ctx, clearGen, av.Phase, token)
+		return token != 0
+	}
+
+	// Fast <5ms pointer action synthesis (e.g. macOS AXPress clicks finishing between 28ms polls):
+	// play a brief 200ms "executing" comet-glide + click-pulse before transitioning to "completed".
+	if av.Phase == "completed" && !sawMatchingExec && isPointerActionKind(av.ActionKind) && hasConcreteTarget && bound && a.companionMotionMode() != "off" {
+		execAV := *av
+		execAV.Phase = "executing"
+		execFB := cloneActionFeedback(fb)
+		execFB.Phase = "executing"
+		execFB.Progress = 0
+		execFB.PillAlpha = 1.0
+		execFB.BadgeText = localizeActionVisualBadge(lang, &execAV)
+		a.noteCursorCompanionTargetHold(fastActionTargetHold)
+		execTok := a.OverlayManager.ApplyExecutionVisual(av.Epoch, targetDispID, execFB)
+		a.execVisualMu.Lock()
+		stale := a.execVisualClearGen != clearGen || ctx.Err() != nil
+		a.execVisualMu.Unlock()
+		if stale {
+			if execTok != 0 {
+				a.OverlayManager.ClearExecutionVisualIfToken(execTok)
+			}
+			return false
+		}
+		if a.hasLiveCursorSource() {
+			a.startCursorCompanion(targetDispID, domain.Point{})
+		}
+		compFB := cloneActionFeedback(fb)
+		synthTimer := time.AfterFunc(fastActionSynthExecutingHold, func() {
+			if ctx.Err() != nil {
+				return
+			}
+			a.execVisualMu.Lock()
+			stillCurrent := a.execVisualClearGen == clearGen
+			if stillCurrent {
+				a.execVisualSynthTimer = nil
+			}
+			a.execVisualMu.Unlock()
+			if !stillCurrent || a.OverlayManager == nil {
+				return
+			}
+			compTok := a.OverlayManager.ApplyExecutionVisual(av.Epoch, targetDispID, compFB)
+			if compTok == 0 {
+				return
+			}
+			a.execVisualMu.Lock()
+			stillCurrent = a.execVisualClearGen == clearGen && ctx.Err() == nil
+			a.execVisualMu.Unlock()
+			if !stillCurrent {
+				a.OverlayManager.ClearExecutionVisualIfToken(compTok)
+				return
+			}
+			a.scheduleExecutionVisualTerminalTTL(ctx, clearGen, av.Phase, compTok)
+		})
+		a.execVisualMu.Lock()
+		if a.execVisualClearGen == clearGen && ctx.Err() == nil {
+			a.execVisualSynthTimer = synthTimer
+		} else {
+			synthTimer.Stop()
+		}
+		a.execVisualMu.Unlock()
+		return execTok != 0
+	}
+
+	if av.Phase == "executing" && isPointerActionKind(av.ActionKind) && hasConcreteTarget {
+		a.noteCursorCompanionTargetHold(pointerActionTargetHold)
 	}
 	token := a.OverlayManager.ApplyExecutionVisual(av.Epoch, targetDispID, fb)
 	a.execVisualMu.Lock()
@@ -6043,31 +7011,10 @@ func (a *DesktopApp) applyExecutionVisualStatus(ctx context.Context, st uiclient
 		}
 		return false
 	}
-	if ttl := executionVisualTerminalTTL(av.Phase); ttl > 0 && token != 0 {
-		tok := token
-		var timer *time.Timer
-		timer = time.AfterFunc(ttl, func() {
-			if ctx.Err() != nil {
-				return
-			}
-			a.execVisualMu.Lock()
-			stillCurrent := a.execVisualClearGen == clearGen
-			if stillCurrent {
-				a.execVisualClearTimer = nil
-			}
-			a.execVisualMu.Unlock()
-			if stillCurrent && a.OverlayManager != nil {
-				a.OverlayManager.ClearExecutionVisualIfToken(tok)
-			}
-		})
-		a.execVisualMu.Lock()
-		if a.execVisualClearGen == clearGen && ctx.Err() == nil {
-			a.execVisualClearTimer = timer
-		} else {
-			timer.Stop()
-		}
-		a.execVisualMu.Unlock()
+	if a.hasLiveCursorSource() && a.companionMotionMode() != "off" && (av.Phase == "executing" || av.Phase == "thinking") {
+		a.startCursorCompanion(targetDispID, domain.Point{})
 	}
+	a.scheduleExecutionVisualTerminalTTL(ctx, clearGen, av.Phase, token)
 	return true
 }
 
@@ -6075,17 +7022,27 @@ func (a *DesktopApp) propagateEmergencyStop(detail string) {
 	a.cancelPendingRealtimeVoiceExec()
 	a.clearPendingClarification()
 	a.clearPendingConsentExec()
-	// Synchronously bump clearGen, reset seq, cancel pending TTL timer, and clear overlay
-	// at 0ms — WITHOUT stopping the poller while brokerClient remains connected.
+	// Synchronously bump clearGen, reset seq, cancel pending TTL/synth timers, stop companion,
+	// and clear overlay at 0ms — WITHOUT stopping the poller while brokerClient remains connected.
 	a.execVisualMu.Lock()
 	a.execVisualClearGen++
 	a.execVisualSeq = 0
+	a.execVisualLastExecEp = 0
+	a.execVisualLastExecSeq = 0
+	a.execVisualLastExecKind = ""
+	a.execVisualLastExecPt = domain.Point{}
 	prevTimer := a.execVisualClearTimer
 	a.execVisualClearTimer = nil
+	prevSynth := a.execVisualSynthTimer
+	a.execVisualSynthTimer = nil
 	a.execVisualMu.Unlock()
 	if prevTimer != nil {
 		prevTimer.Stop()
 	}
+	if prevSynth != nil {
+		prevSynth.Stop()
+	}
+	a.cancelCursorCompanionAsync()
 	if a.OverlayManager != nil {
 		a.OverlayManager.ClearExecutionVisual()
 	}
@@ -9199,16 +10156,37 @@ func (a *DesktopApp) Run() error {
 	var quitting atomic.Bool
 	offBeforeQuit := mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
 		quitting.Store(true)
+		a.companionQuitting.Store(true)
+		a.cancelCursorCompanionAsync()
 		a.Settings.ClearDraft()
 		mygo.GlobalShortcut.UnregisterAll()
 	})
 	defer offBeforeQuit()
 	offQuitCanceled := mygo.App.OnQuitCanceled(func() {
 		quitting.Store(false)
+		a.companionQuitting.Store(false)
 	})
 	defer offQuitCanceled()
 
 	mygo.App.WhenReady(func() {
+		// Wire live OS cursor screen-point source for the Option 1A 60fps mouse-following AI cursor
+		// companion. MyGo's Screen.CursorScreenPoint dispatches safely via onMainValue and returns
+		// logical DIPs on macOS, Windows, and Linux X11; Wayland forbids global pointer queries.
+		if runtime.GOOS == "linux" && strings.EqualFold(os.Getenv("XDG_SESSION_TYPE"), "wayland") {
+			a.setCursorPointFn(nil)
+		} else {
+			a.setCursorPointFn(func() (domain.Point, bool) {
+				if quitting.Load() || a.companionQuitting.Load() {
+					return domain.Point{}, false
+				}
+				pt := mygo.Screen.CursorScreenPoint()
+				p := domain.Point{X: float64(pt.X), Y: float64(pt.Y)}
+				if !p.Valid() {
+					return domain.Point{}, false
+				}
+				return p, true
+			})
+		}
 		// Declare all 8 supported languages to MyGo so native OS locale matching works cross-platform.
 		mygo.App.SetLanguages("en", "zh-Hans", "zh-Hant", "ja", "de", "ko", "es", "fr")
 		queryOSLocales := func() []string {
@@ -11128,13 +12106,7 @@ func (a *DesktopApp) Run() error {
 			if buildflags.DisableControlledExecution {
 				return
 			}
-			curCfg := a.Core.Config().Execution
-			curTier := curCfg.EffectiveApprovalTier()
-			if a.isExecModeActive() {
-				a.applyExecutionPolicy(config.ExecutionModeReadOnly, curTier)
-				return
-			}
-			targetMode, targetTier := resolveRestoreExecPolicy(curCfg)
+			targetMode, targetTier := nextQuickToggleExecPolicy(a.isExecModeActive(), a.currentExecTier(), a.Core.Config().Execution)
 			a.applyExecutionPolicy(targetMode, targetTier)
 		}
 		openExecPermSettings := func(target string) {
@@ -11233,6 +12205,9 @@ func (a *DesktopApp) Run() error {
 				return
 			}
 			tier := a.Core.Config().Execution.EffectiveApprovalTier()
+			if tier == config.ApprovalPolicyFullAuto {
+				tier = config.ApprovalPolicyRelaxedSafe
+			}
 			seq := a.execPolicySeq.Add(1)
 			isCurrent := func() bool { return a.execPolicySeq.Load() == seq }
 			go func(client *uiclient.LauncherClient, wantTier config.ApprovalPolicyTier) {
@@ -12027,6 +13002,9 @@ func (a *DesktopApp) Run() error {
 				if a.OverlayManager != nil {
 					a.OverlayManager.SetActionMotionMode(mode)
 				}
+				if mode == config.ActionMotionOff {
+					a.cancelCursorCompanionAsync()
+				}
 				go func(mySeq uint64, m config.ActionMotionMode) {
 					a.prefSaveMu.Lock()
 					defer a.prefSaveMu.Unlock()
@@ -12590,6 +13568,7 @@ func (a *DesktopApp) Run() error {
 		if !a.opts.SmokeExit {
 			initCfg := a.Core.Config()
 			_ = applyGlobalShortcutsOnMain(initCfg.UI.EffectiveTogglePTTHotkey(), initCfg.UI.EffectiveEmergencyStopHotkey())
+			a.startConfigSyncWatcher(defaultConfigSyncInterval)
 		}
 
 		if !a.opts.SmokeExit && (!a.Core.OnboardingState().Completed || a.opts.AfterTCCRestart) {

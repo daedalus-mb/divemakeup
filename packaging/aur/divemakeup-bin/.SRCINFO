@@ -1,0 +1,25 @@
+pkgbase = divemakeup-bin
+	pkgdesc = Real-time visual desktop AI companion and computer-use agent harness (prebuilt binary)
+	pkgver = 0.7.9
+	pkgrel = 1
+	url = https://dive.makeup
+	install = divemakeup.install
+	arch = x86_64
+	arch = aarch64
+	license = LicenseRef-MITNC-1.0
+	depends = gtk4
+	optdepends = vulkan-loader: Vulkan GPU rendering backend for native UI
+	optdepends = libsecret: Freedesktop Secret Service keyring storage for API keys
+	optdepends = grim: Wayland screen capture helper for wlroots/Hyprland/Sway
+	optdepends = xdg-desktop-portal: Wayland ScreenCast and RemoteDesktop portal integration
+	optdepends = alsa-lib: Microphone capture and audio playback
+	provides = divemakeup
+	conflicts = divemakeup
+	options = !strip
+	options = !debug
+	source_x86_64 = DiveMakeup-0.7.9-linux-amd64-preview.tar.gz::https://github.com/web-casa/divemakeup/releases/download/v0.7.9/DiveMakeup-0.7.9-linux-amd64-preview.tar.gz
+	sha256sums_x86_64 = SKIP
+	source_aarch64 = DiveMakeup-0.7.9-linux-arm64-preview.tar.gz::https://github.com/web-casa/divemakeup/releases/download/v0.7.9/DiveMakeup-0.7.9-linux-arm64-preview.tar.gz
+	sha256sums_aarch64 = SKIP
+
+pkgname = divemakeup-bin

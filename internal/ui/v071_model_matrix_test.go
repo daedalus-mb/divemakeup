@@ -18,8 +18,8 @@ import (
 func TestPlatformVaultAndModelMatrixParity(t *testing.T) {
 	allLangs := []Language{LangZH, LangZHTW, LangEN, LangJA, LangDE, LangKO, LangES, LangFR}
 	catalog := config.PlatformCatalog()
-	if len(catalog) != 10 {
-		t.Fatalf("expected 10 canonical platforms, got %d", len(catalog))
+	if len(catalog) != 11 {
+		t.Fatalf("expected 11 canonical platforms, got %d", len(catalog))
 	}
 
 	vaultByKey := make(map[config.SecretKey]vendorVaultEntry, len(canonicalVendorVaultEntries))

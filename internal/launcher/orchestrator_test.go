@@ -524,6 +524,8 @@ func TestNormalizeExecApprovalTier(t *testing.T) {
 		in   string
 		want string
 	}{
+		{"full_auto", "full_auto"},
+		{"  FULL_AUTO ", "full_auto"},
 		{"relaxed_safe", "relaxed_safe"},
 		{"  RELAXED_SAFE ", "relaxed_safe"},
 		{"standard", "standard"},
@@ -724,7 +726,12 @@ func TestOrchestratorApprovalTierOpenSettingsAndStatusTicket(t *testing.T) {
 		t.Fatalf("expected reconciled tier strict after bad confirmation, got %+v err=%v", st, err)
 	}
 
-	// EnableExecutionWithTier when already controlled_exec hot-switches broker instead of returning old tier.
+	// EnableExecutionWithTier when already controlled_exec ALWAYS pushes/confirms tier against
+	// broker even when cached o.approvalTier already equals normTier (e.g. external dive-approval switch).
+	lastBrokerTier.Store("full_auto")
+	orch.mu.Lock()
+	orch.approvalTier = "standard"
+	orch.mu.Unlock()
 	execSt, err := orch.EnableExecutionWithTier(ctx, true, "standard")
 	if err != nil || execSt.ApprovalTier != "standard" {
 		t.Fatalf("EnableExecutionWithTier hot-switch unexpected: %+v err=%v", execSt, err)
@@ -1062,5 +1069,44 @@ func TestOrchestratorEnableAndWaitForExecutionReadyPreserveBrokerCauseToken(t *t
 				t.Fatalf("orchestrator lastErrCode = %q, want %q", gotErrCode, tc.token)
 			}
 		})
+	}
+}
+
+func TestIssue16ConcurrentIsolatedMCPStdioStateDirs(t *testing.T) {
+	binDir := t.TempDir()
+	createStubBinaries(t, binDir)
+	launcherBin := filepath.Join(binDir, binName("dive-launcher"))
+
+	type initRes struct {
+		orch *Orchestrator
+		err  error
+	}
+	ch := make(chan initRes, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			o, err := New(Config{
+				BinDir:                   binDir,
+				LauncherBinary:           launcherBin,
+				IsolateStateInRuntimeDir: true,
+			})
+			ch <- initRes{orch: o, err: err}
+		}()
+	}
+	r1, r2 := <-ch, <-ch
+	if r1.err != nil || r2.err != nil {
+		t.Fatalf("concurrent isolated New failed: err1=%v err2=%v", r1.err, r2.err)
+	}
+	defer func() {
+		_ = r1.orch.Close(context.Background())
+		_ = r2.orch.Close(context.Background())
+	}()
+
+	wantState1 := filepath.Join(r1.orch.runtimeDir, "state")
+	wantState2 := filepath.Join(r2.orch.runtimeDir, "state")
+	if r1.orch.stateDir != wantState1 || r2.orch.stateDir != wantState2 {
+		t.Fatalf("expected stateDir inside runtimeDir: got (%q, %q), want (%q, %q)", r1.orch.stateDir, r2.orch.stateDir, wantState1, wantState2)
+	}
+	if r1.orch.dbPath == r2.orch.dbPath {
+		t.Fatalf("concurrent isolated orchestrators collided on dbPath %q", r1.orch.dbPath)
 	}
 }

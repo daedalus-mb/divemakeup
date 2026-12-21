@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -111,12 +112,43 @@ func currentApprovalLang() string {
 }
 
 type approvalCopy struct {
+	windowTitle          string
 	title                string
 	sourceLabel          string
 	targetLabel          string
 	riskLabel            string
 	epochLabel           string
 	echoLabel            string
+	redactedText         string
+	sourceRuntime        string
+	sourceMCP            string
+	sourceUI             string
+	activeWindow         string
+	riskL3               string
+	riskL2               string
+	riskL1               string
+	riskL0               string
+	notePrefix           string
+	actOpenApp           string
+	actOpenURL           string
+	actClick             string
+	actDoubleClick       string
+	actRightClick        string
+	actDrag              string
+	actScroll            string
+	actText              string
+	actHotkey            string
+	actFocusWindow       string
+	actMove              string
+	actRelease           string
+	safetyLabel          string
+	modeFullAuto         string
+	modeAIAuto           string
+	modeStandard         string
+	modeReadOnly         string
+	fullAutoWarn         string
+	fullAutoCancel       string
+	fullAutoConfirm      string
 	confirmScroll        string
 	rejectBtn            string
 	approveBtn           string
@@ -127,12 +159,43 @@ type approvalCopy struct {
 
 var approvalCopyTable = map[string]approvalCopy{
 	"en": {
+		windowTitle:          "Dive Makeup Security Approval",
 		title:                "Security Approval Required",
 		sourceLabel:          "Source",
 		targetLabel:          "Target App",
 		riskLabel:            "Risk Tier",
 		epochLabel:           "Epoch",
 		echoLabel:            "Typed Text",
+		redactedText:         "<redacted>",
+		sourceRuntime:        "AI Runtime",
+		sourceMCP:            "MCP Client",
+		sourceUI:             "UI Command",
+		activeWindow:         "Active Window",
+		riskL3:               "High Risk (L3)",
+		riskL2:               "Interactive (L2)",
+		riskL1:               "Low Risk (L1)",
+		riskL0:               "Observe (L0)",
+		notePrefix:           "\nNote: %s",
+		actOpenApp:           `Open application "%s"`,
+		actOpenURL:           "Open URL %s",
+		actClick:             "Click at %s",
+		actDoubleClick:       "Double-click at %s",
+		actRightClick:        "Right-click at %s",
+		actDrag:              "Drag %s",
+		actScroll:            "Scroll window",
+		actText:              "Type text into target window",
+		actHotkey:            "Press shortcut %s",
+		actFocusWindow:       "Focus window %s",
+		actMove:              "Move pointer to %s",
+		actRelease:           "Release input controls",
+		safetyLabel:          "Operation Safety",
+		modeFullAuto:         "Full Auto",
+		modeAIAuto:           "AI Auto",
+		modeStandard:         "Ask First",
+		modeReadOnly:         "Read-Only",
+		fullAutoWarn:         "Full Auto skips all approval popups and unmasks sensitive windows for VM password/admin prompts (Esc stops). Enable & approve?",
+		fullAutoCancel:       "Cancel",
+		fullAutoConfirm:      "Enable & Approve",
 		confirmScroll:        "Confirm Full Payload Read",
 		rejectBtn:            "Reject",
 		approveBtn:           "Approve Action",
@@ -141,12 +204,43 @@ var approvalCopyTable = map[string]approvalCopy{
 		deliverRejectFailed:  "Failed to deliver rejection decision. Please retry.",
 	},
 	"zh": {
+		windowTitle:          "Dive Makeup 安全审批",
 		title:                "高危操作安全确认",
 		sourceLabel:          "来源",
 		targetLabel:          "目标应用",
 		riskLabel:            "风险等级",
 		epochLabel:           "代次",
 		echoLabel:            "输入文本",
+		redactedText:         "<已隐藏敏感内容>",
+		sourceRuntime:        "AI 执行引擎",
+		sourceMCP:            "MCP 客户端",
+		sourceUI:             "界面指令",
+		activeWindow:         "当前活动窗口",
+		riskL3:               "高风险 (L3)",
+		riskL2:               "常规交互 (L2)",
+		riskL1:               "低风险 (L1)",
+		riskL0:               "只读观测 (L0)",
+		notePrefix:           "\n备注：%s",
+		actOpenApp:           "打开应用「%s」",
+		actOpenURL:           "打开链接 %s",
+		actClick:             "点击位置 %s",
+		actDoubleClick:       "双击位置 %s",
+		actRightClick:        "右键点击 %s",
+		actDrag:              "拖拽操作 %s",
+		actScroll:            "滚动窗口内容",
+		actText:              "向目标窗口输入文本",
+		actHotkey:            "按下快捷键 %s",
+		actFocusWindow:       "切换至窗口 %s",
+		actMove:              "移动指针至 %s",
+		actRelease:           "释放输入控制",
+		safetyLabel:          "操作安全",
+		modeFullAuto:         "全开放",
+		modeAIAuto:           "AI 自动",
+		modeStandard:         "需审批",
+		modeReadOnly:         "只读",
+		fullAutoWarn:         "全开放将免除一切审批弹窗并关闭敏感窗口画面遮罩（供 VM 密码/管理员操作，Esc 急停），确认开启并放行？",
+		fullAutoCancel:       "取消",
+		fullAutoConfirm:      "确认全开放并放行",
 		confirmScroll:        "确认已完整阅读",
 		rejectBtn:            "拒绝",
 		approveBtn:           "允许此操作",
@@ -155,12 +249,43 @@ var approvalCopyTable = map[string]approvalCopy{
 		deliverRejectFailed:  "拒绝结果发送失败，请重试。",
 	},
 	"zh-TW": {
+		windowTitle:          "Dive Makeup 安全審批",
 		title:                "高風險操作安全確認",
 		sourceLabel:          "來源",
 		targetLabel:          "目標應用",
 		riskLabel:            "風險等級",
 		epochLabel:           "代次",
 		echoLabel:            "輸入文字",
+		redactedText:         "<已隱藏敏感內容>",
+		sourceRuntime:        "AI 執行引擎",
+		sourceMCP:            "MCP 用戶端",
+		sourceUI:             "介面指令",
+		activeWindow:         "目前作用中視窗",
+		riskL3:               "高風險 (L3)",
+		riskL2:               "常規互動 (L2)",
+		riskL1:               "低風險 (L1)",
+		riskL0:               "唯讀觀測 (L0)",
+		notePrefix:           "\n備註：%s",
+		actOpenApp:           "開啟應用「%s」",
+		actOpenURL:           "開啟連結 %s",
+		actClick:             "點擊位置 %s",
+		actDoubleClick:       "雙擊位置 %s",
+		actRightClick:        "右鍵點擊 %s",
+		actDrag:              "拖曳操作 %s",
+		actScroll:            "捲動視窗內容",
+		actText:              "向目標視窗輸入文字",
+		actHotkey:            "按下快捷鍵 %s",
+		actFocusWindow:       "切換至視窗 %s",
+		actMove:              "移動指標至 %s",
+		actRelease:           "釋放輸入控制",
+		safetyLabel:          "操作安全",
+		modeFullAuto:         "全開放",
+		modeAIAuto:           "AI 自動",
+		modeStandard:         "需審批",
+		modeReadOnly:         "唯讀",
+		fullAutoWarn:         "全開放將免除一切審批彈窗並關閉敏感視窗畫面遮罩（供 VM 密碼/管理員操作，Esc 急停），確認開啟並放行？",
+		fullAutoCancel:       "取消",
+		fullAutoConfirm:      "確認全開放並放行",
 		confirmScroll:        "確認已完整閱讀",
 		rejectBtn:            "拒絕",
 		approveBtn:           "允許此操作",
@@ -169,12 +294,43 @@ var approvalCopyTable = map[string]approvalCopy{
 		deliverRejectFailed:  "拒絕結果傳送失敗，請重試。",
 	},
 	"ja": {
+		windowTitle:          "Dive Makeup セキュリティ承認",
 		title:                "セキュリティ承認が必要です",
 		sourceLabel:          "送信元",
 		targetLabel:          "対象アプリ",
 		riskLabel:            "リスク区分",
 		epochLabel:           "エポック",
 		echoLabel:            "入力テキスト",
+		redactedText:         "<機密情報を非表示>",
+		sourceRuntime:        "AI 実行エンジン",
+		sourceMCP:            "MCP クライアント",
+		sourceUI:             "UI コマンド",
+		activeWindow:         "アクティブウィンドウ",
+		riskL3:               "高リスク (L3)",
+		riskL2:               "対話操作 (L2)",
+		riskL1:               "低リスク (L1)",
+		riskL0:               "読み取り専用 (L0)",
+		notePrefix:           "\nメモ：%s",
+		actOpenApp:           "アプリ「%s」を開く",
+		actOpenURL:           "URL %s を開く",
+		actClick:             "%s をクリック",
+		actDoubleClick:       "%s をダブルクリック",
+		actRightClick:        "%s を右クリック",
+		actDrag:              "%s をドラッグ",
+		actScroll:            "ウィンドウをスクロール",
+		actText:              "対象ウィンドウにテキストを入力",
+		actHotkey:            "ショートカット %s を押す",
+		actFocusWindow:       "ウィンドウ %s に切り替え",
+		actMove:              "ポインターを %s に移動",
+		actRelease:           "入力制御を解放",
+		safetyLabel:          "操作安全",
+		modeFullAuto:         "全自動",
+		modeAIAuto:           "AI 自動",
+		modeStandard:         "承認制",
+		modeReadOnly:         "読取専用",
+		fullAutoWarn:         "完全自動は承認省略と機密画面マスク解除を行います（VM内の認証操作用・Esc停止）。有効にして許可しますか？",
+		fullAutoCancel:       "キャンセル",
+		fullAutoConfirm:      "有効化して許可",
 		confirmScroll:        "全文を確認済み",
 		rejectBtn:            "拒否",
 		approveBtn:           "操作を許可",
@@ -183,12 +339,43 @@ var approvalCopyTable = map[string]approvalCopy{
 		deliverRejectFailed:  "拒否結果の送信に失敗しました。再試行してください。",
 	},
 	"de": {
+		windowTitle:          "Dive Makeup Sicherheitsfreigabe",
 		title:                "Sicherheitsfreigabe erforderlich",
 		sourceLabel:          "Quelle",
 		targetLabel:          "Ziel-App",
 		riskLabel:            "Risikostufe",
 		epochLabel:           "Epoche",
 		echoLabel:            "Eingabetext",
+		redactedText:         "<ausgeblendet>",
+		sourceRuntime:        "KI-Laufzeit",
+		sourceMCP:            "MCP-Client",
+		sourceUI:             "UI-Befehl",
+		activeWindow:         "Aktives Fenster",
+		riskL3:               "Hohes Risiko (L3)",
+		riskL2:               "Interaktiv (L2)",
+		riskL1:               "Geringes Risiko (L1)",
+		riskL0:               "Nur lesen (L0)",
+		notePrefix:           "\nHinweis: %s",
+		actOpenApp:           "App „%s“ öffnen",
+		actOpenURL:           "URL %s öffnen",
+		actClick:             "Klick auf %s",
+		actDoubleClick:       "Doppelklick auf %s",
+		actRightClick:        "Rechtsklick auf %s",
+		actDrag:              "Ziehen %s",
+		actScroll:            "Fenster scrollen",
+		actText:              "Text in Zielfenster eingeben",
+		actHotkey:            "Tastenkürzel %s drücken",
+		actFocusWindow:       "Fenster %s fokussieren",
+		actMove:              "Zeiger zu %s bewegen",
+		actRelease:           "Eingabesteuerung freigeben",
+		safetyLabel:          "Sicherheit",
+		modeFullAuto:         "Vollauto",
+		modeAIAuto:           "KI-Auto",
+		modeStandard:         "Freigabe",
+		modeReadOnly:         "Lesen",
+		fullAutoWarn:         "Vollauto überspringt Freigaben und hebt die Maskierung sensibler VM-Fenster auf (Esc stoppt). Aktivieren & erlauben?",
+		fullAutoCancel:       "Abbrechen",
+		fullAutoConfirm:      "Aktivieren & erlauben",
 		confirmScroll:        "Alles gelesen",
 		rejectBtn:            "Ablehnen",
 		approveBtn:           "Aktion erlauben",
@@ -197,12 +384,43 @@ var approvalCopyTable = map[string]approvalCopy{
 		deliverRejectFailed:  "Ablehnung konnte nicht übermittelt werden. Bitte erneut versuchen.",
 	},
 	"ko": {
+		windowTitle:          "Dive Makeup 보안 승인",
 		title:                "보안 승인이 필요합니다",
 		sourceLabel:          "출처",
 		targetLabel:          "대상 앱",
 		riskLabel:            "위험 등급",
 		epochLabel:           "에포크",
 		echoLabel:            "입력 텍스트",
+		redactedText:         "<민감 정보 숨김>",
+		sourceRuntime:        "AI 실행 엔진",
+		sourceMCP:            "MCP 클라이언트",
+		sourceUI:             "UI 명령",
+		activeWindow:         "활성 창",
+		riskL3:               "고위험 (L3)",
+		riskL2:               "일반 상호작용 (L2)",
+		riskL1:               "저위험 (L1)",
+		riskL0:               "읽기 전용 (L0)",
+		notePrefix:           "\n메모: %s",
+		actOpenApp:           `앱 "%s" 열기`,
+		actOpenURL:           "URL %s 열기",
+		actClick:             "%s 클릭",
+		actDoubleClick:       "%s 더블클릭",
+		actRightClick:        "%s 우클릭",
+		actDrag:              "%s 드래그",
+		actScroll:            "창 스크롤",
+		actText:              "대상 창에 텍스트 입력",
+		actHotkey:            "단축키 %s 누르기",
+		actFocusWindow:       "창 %s 포커스",
+		actMove:              "포인터를 %s로 이동",
+		actRelease:           "입력 제어 해제",
+		safetyLabel:          "작업 안전",
+		modeFullAuto:         "전체 자동",
+		modeAIAuto:           "AI 자동",
+		modeStandard:         "승인 필요",
+		modeReadOnly:         "읽기 전용",
+		fullAutoWarn:         "전체 자동은 승인 생략 및 민감 창 가림을 해제합니다(VM 인증용, Esc 중지). 켜고 허용할까요?",
+		fullAutoCancel:       "취소",
+		fullAutoConfirm:      "활성화 및 허용",
 		confirmScroll:        "전체 내용 확인 완료",
 		rejectBtn:            "거부",
 		approveBtn:           "작업 허용",
@@ -211,12 +429,43 @@ var approvalCopyTable = map[string]approvalCopy{
 		deliverRejectFailed:  "거부 결과를 전송하지 못했습니다. 다시 시도하세요.",
 	},
 	"es": {
+		windowTitle:          "Aprobación de seguridad de Dive Makeup",
 		title:                "Se requiere aprobación de seguridad",
 		sourceLabel:          "Origen",
 		targetLabel:          "App destino",
 		riskLabel:            "Nivel de riesgo",
 		epochLabel:           "Época",
 		echoLabel:            "Texto escrito",
+		redactedText:         "<oculto>",
+		sourceRuntime:        "Motor IA",
+		sourceMCP:            "Cliente MCP",
+		sourceUI:             "Comando UI",
+		activeWindow:         "Ventana activa",
+		riskL3:               "Riesgo alto (L3)",
+		riskL2:               "Interactivo (L2)",
+		riskL1:               "Riesgo bajo (L1)",
+		riskL0:               "Solo lectura (L0)",
+		notePrefix:           "\nNota: %s",
+		actOpenApp:           `Abrir aplicación "%s"`,
+		actOpenURL:           "Abrir URL %s",
+		actClick:             "Hacer clic en %s",
+		actDoubleClick:       "Doble clic en %s",
+		actRightClick:        "Clic derecho en %s",
+		actDrag:              "Arrastrar %s",
+		actScroll:            "Desplazar ventana",
+		actText:              "Escribir texto en la ventana destino",
+		actHotkey:            "Pulsar atajo %s",
+		actFocusWindow:       "Enfocar ventana %s",
+		actMove:              "Mover puntero a %s",
+		actRelease:           "Liberar controles de entrada",
+		safetyLabel:          "Seguridad",
+		modeFullAuto:         "Total",
+		modeAIAuto:           "IA Auto",
+		modeStandard:         "Confirmar",
+		modeReadOnly:         "Lectura",
+		fullAutoWarn:         "Auto total omite aprobaciones y desactiva el ocultamiento de ventanas sensibles en VM (Esc detiene). ¿Activar y aprobar?",
+		fullAutoCancel:       "Cancelar",
+		fullAutoConfirm:      "Activar y aprobar",
 		confirmScroll:        "Leído completo",
 		rejectBtn:            "Rechazar",
 		approveBtn:           "Aprobar acción",
@@ -225,12 +474,43 @@ var approvalCopyTable = map[string]approvalCopy{
 		deliverRejectFailed:  "No se pudo enviar el rechazo. Inténtalo de nuevo.",
 	},
 	"fr": {
+		windowTitle:          "Approbation de sécurité Dive Makeup",
 		title:                "Approbation de sécurité requise",
 		sourceLabel:          "Source",
 		targetLabel:          "App cible",
 		riskLabel:            "Niveau de risque",
 		epochLabel:           "Époque",
 		echoLabel:            "Texte saisi",
+		redactedText:         "<masqué>",
+		sourceRuntime:        "Moteur IA",
+		sourceMCP:            "Client MCP",
+		sourceUI:             "Commande UI",
+		activeWindow:         "Fenêtre active",
+		riskL3:               "Risque élevé (L3)",
+		riskL2:               "Interactif (L2)",
+		riskL1:               "Risque faible (L1)",
+		riskL0:               "Observation (L0)",
+		notePrefix:           "\nNote : %s",
+		actOpenApp:           "Ouvrir l'application « %s »",
+		actOpenURL:           "Ouvrir l'URL %s",
+		actClick:             "Cliquer sur %s",
+		actDoubleClick:       "Double-cliquer sur %s",
+		actRightClick:        "Clic droit sur %s",
+		actDrag:              "Glisser %s",
+		actScroll:            "Faire défiler la fenêtre",
+		actText:              "Saisir du texte dans la fenêtre cible",
+		actHotkey:            "Appuyer sur le raccourci %s",
+		actFocusWindow:       "Activer la fenêtre %s",
+		actMove:              "Déplacer le pointeur vers %s",
+		actRelease:           "Libérer les contrôles d'entrée",
+		safetyLabel:          "Sécurité",
+		modeFullAuto:         "Auto total",
+		modeAIAuto:           "IA Auto",
+		modeStandard:         "Demander",
+		modeReadOnly:         "Lecture",
+		fullAutoWarn:         "Auto total ignore les validations et démasque les fenêtres sensibles en VM (Échap arrête). Activer et approuver ?",
+		fullAutoCancel:       "Annuler",
+		fullAutoConfirm:      "Activer et approuver",
 		confirmScroll:        "J'ai tout lu",
 		rejectBtn:            "Refuser",
 		approveBtn:           "Approuver l'action",
@@ -340,16 +620,269 @@ func EscapeApprovalTextWithTruncated(raw string, maxRunes int) (string, bool) {
 	return b.String()[:cutByteIdx] + "...", true
 }
 
-func sanitizeApprovalPrompt(prompt ApprovalPrompt) (ApprovalPrompt, bool) {
+const (
+	safetyModeFullAuto    = "full_auto"
+	safetyModeRelaxedSafe = "relaxed_safe"
+	safetyModeStandard    = "standard"
+	safetyModeReadOnly    = "read_only"
+
+	pressTargetApprove         = "approve"
+	pressTargetModeRelaxedSafe = "mode_relaxed_safe"
+	pressTargetModeFullAuto    = "mode_full_auto_confirm"
+)
+
+func normalizeApprovalSafetyMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case safetyModeFullAuto:
+		return safetyModeFullAuto
+	case safetyModeRelaxedSafe:
+		return safetyModeRelaxedSafe
+	case safetyModeStandard, "strict":
+		return safetyModeStandard
+	case safetyModeReadOnly:
+		return safetyModeReadOnly
+	default:
+		return ""
+	}
+}
+
+func resolvePromptLang(lang string) string {
+	if norm := normalizeApprovalLocaleTag(lang); norm != "" {
+		return norm
+	}
+	return currentApprovalLang()
+}
+
+func isHexSuffixedID(raw, prefix string) bool {
+	if !strings.HasPrefix(raw, prefix) {
+		return false
+	}
+	rest := raw[len(prefix):]
+	if len(rest) < 8 {
+		return false
+	}
+	for _, r := range rest {
+		isHex := (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')
+		if !isHex && r != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func friendlyBundleName(raw string) string {
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n\\/") {
+		return ""
+	}
+	lower := strings.ToLower(raw)
+	isBundle := false
+	for _, prefix := range []string{"com.", "org.", "net.", "io.", "dev.", "app.", "co.", "me."} {
+		if strings.HasPrefix(lower, prefix) {
+			isBundle = true
+			break
+		}
+	}
+	if !isBundle {
+		return ""
+	}
+	parts := strings.Split(raw, ".")
+	if len(parts) < 3 {
+		return ""
+	}
+	last := strings.TrimSpace(parts[len(parts)-1])
+	if last == "" {
+		return ""
+	}
+	if r := []rune(last); len(r) > 0 && unicode.IsLower(r[0]) {
+		r[0] = unicode.ToUpper(r[0])
+		return string(r)
+	}
+	return last
+}
+
+func formatSourceLabel(p ApprovalPrompt, c approvalCopy) string {
+	switch p.PrincipalRole {
+	case domain.RoleRuntime:
+		return c.sourceRuntime
+	case domain.RoleMCP:
+		return c.sourceMCP
+	case domain.RoleUI:
+		return c.sourceUI
+	}
+	switch {
+	case p.Source == "runtime" || isHexSuffixedID(p.Source, "runtime-"):
+		return c.sourceRuntime
+	case p.Source == "mcp" || isHexSuffixedID(p.Source, "mcp-"):
+		return c.sourceMCP
+	case p.Source == "ui" || isHexSuffixedID(p.Source, "ui-"):
+		return c.sourceUI
+	default:
+		return p.Source
+	}
+}
+
+func formatTargetLabel(p ApprovalPrompt, c approvalCopy) string {
+	if p.TargetApp == "" || strings.EqualFold(p.TargetApp, "Active Window") {
+		if p.TargetTitle != "" && !strings.EqualFold(p.TargetTitle, "Active Window") {
+			return p.TargetTitle
+		}
+		return c.activeWindow
+	}
+	if friendly := friendlyBundleName(p.TargetApp); friendly != "" {
+		return friendly
+	}
+	return p.TargetApp
+}
+
+func formatRiskLabel(risk string, c approvalCopy) string {
+	switch risk {
+	case "L3_high_risk":
+		return c.riskL3
+	case "L2_interactive":
+		return c.riskL2
+	case "L1_low_risk", "L1_low_impact":
+		return c.riskL1
+	case "L0_observe", "L0_read_only":
+		return c.riskL0
+	default:
+		return risk
+	}
+}
+
+func isRedundantNote(kind domain.ActionKind, target, note string) bool {
+	nt := strings.ToLower(strings.TrimSpace(note))
+	if nt == "" {
+		return true
+	}
+	lt := strings.ToLower(strings.TrimSpace(target))
+	if lt != "" && nt == lt {
+		return true
+	}
+	switch kind {
+	case domain.ActionOpenApp:
+		return lt != "" && (nt == "open app "+lt || nt == "open application "+lt || nt == "open "+lt || nt == "launch "+lt || nt == "open_app "+lt || nt == `open_app "`+lt+`"`)
+	case domain.ActionOpenURL:
+		return lt != "" && (nt == "open url "+lt || nt == "open "+lt || nt == "open_url "+lt)
+	case domain.ActionFocusWindow:
+		return lt != "" && (nt == "focus "+lt || nt == "focus window "+lt || nt == "focus_window "+lt)
+	case domain.ActionHotkey, domain.ActionPress:
+		return lt != "" && (nt == "press "+lt || nt == "hotkey "+lt || nt == "press shortcut "+lt)
+	case domain.ActionScroll:
+		return nt == "scroll" || nt == "scroll window"
+	case domain.ActionText:
+		return nt == "type text" || nt == "type"
+	default:
+		return false
+	}
+}
+
+func formatLocalizedActionSummary(p ApprovalPrompt, c approvalCopy) (string, bool) {
+	if p.ActionKind == "" {
+		return EscapeApprovalTextWithTruncated(p.ActionSummary, maxApprovalSummaryRunes)
+	}
+	targetEsc, targetTrunc := EscapeApprovalTextWithTruncated(p.ActionTarget, maxApprovalSummaryRunes)
+	coordOrTarget := targetEsc
+	if coordOrTarget == "" && p.HasTarget {
+		coordOrTarget = fmt.Sprintf("(%.0f, %.0f)", p.TargetX, p.TargetY)
+	}
+	var primary string
+	usesTarget := false
+	switch p.ActionKind {
+	case domain.ActionOpenApp:
+		if targetEsc == "" {
+			return EscapeApprovalTextWithTruncated(p.ActionSummary, maxApprovalSummaryRunes)
+		}
+		primary = fmt.Sprintf(c.actOpenApp, targetEsc)
+		usesTarget = true
+	case domain.ActionOpenURL:
+		if targetEsc == "" {
+			return EscapeApprovalTextWithTruncated(p.ActionSummary, maxApprovalSummaryRunes)
+		}
+		primary = fmt.Sprintf(c.actOpenURL, targetEsc)
+		usesTarget = true
+	case domain.ActionClick:
+		if coordOrTarget == "" {
+			return EscapeApprovalTextWithTruncated(p.ActionSummary, maxApprovalSummaryRunes)
+		}
+		primary = fmt.Sprintf(c.actClick, coordOrTarget)
+		usesTarget = targetEsc != ""
+	case domain.ActionDoubleClick:
+		if coordOrTarget == "" {
+			return EscapeApprovalTextWithTruncated(p.ActionSummary, maxApprovalSummaryRunes)
+		}
+		primary = fmt.Sprintf(c.actDoubleClick, coordOrTarget)
+		usesTarget = targetEsc != ""
+	case domain.ActionRightClick:
+		if coordOrTarget == "" {
+			return EscapeApprovalTextWithTruncated(p.ActionSummary, maxApprovalSummaryRunes)
+		}
+		primary = fmt.Sprintf(c.actRightClick, coordOrTarget)
+		usesTarget = targetEsc != ""
+	case domain.ActionDrag:
+		if coordOrTarget == "" {
+			return EscapeApprovalTextWithTruncated(p.ActionSummary, maxApprovalSummaryRunes)
+		}
+		primary = fmt.Sprintf(c.actDrag, coordOrTarget)
+		usesTarget = targetEsc != ""
+	case domain.ActionMove:
+		if coordOrTarget == "" {
+			return EscapeApprovalTextWithTruncated(p.ActionSummary, maxApprovalSummaryRunes)
+		}
+		primary = fmt.Sprintf(c.actMove, coordOrTarget)
+		usesTarget = targetEsc != ""
+	case domain.ActionScroll:
+		primary = c.actScroll
+	case domain.ActionText:
+		primary = c.actText
+	case domain.ActionHotkey, domain.ActionPress:
+		if targetEsc == "" {
+			return EscapeApprovalTextWithTruncated(p.ActionSummary, maxApprovalSummaryRunes)
+		}
+		primary = fmt.Sprintf(c.actHotkey, targetEsc)
+		usesTarget = true
+	case domain.ActionFocusWindow:
+		if targetEsc == "" {
+			return EscapeApprovalTextWithTruncated(p.ActionSummary, maxApprovalSummaryRunes)
+		}
+		primary = fmt.Sprintf(c.actFocusWindow, targetEsc)
+		usesTarget = true
+	case domain.ActionRelease:
+		primary = c.actRelease
+	default:
+		return EscapeApprovalTextWithTruncated(p.ActionSummary, maxApprovalSummaryRunes)
+	}
+	truncated := usesTarget && targetTrunc
+	noteTrim := strings.TrimSpace(p.ProposerNote)
+	if !isRedundantNote(p.ActionKind, p.ActionTarget, noteTrim) {
+		noteEsc, noteTrunc := EscapeApprovalTextWithTruncated(noteTrim, maxApprovalSummaryRunes)
+		if noteTrunc {
+			truncated = true
+		}
+		if noteEsc != "" {
+			primary += fmt.Sprintf(c.notePrefix, noteEsc)
+		}
+	}
+	if utf8.RuneCountInString(primary) > maxApprovalSummaryRunes+256 {
+		truncated = true
+	}
+	return primary, truncated
+}
+
+func sanitizeApprovalPromptForLang(prompt ApprovalPrompt, lang string) (ApprovalPrompt, bool) {
 	if prompt.ArmDelay <= 0 {
 		prompt.ArmDelay = 350 * time.Millisecond
 	}
+	lang = resolvePromptLang(lang)
+	c := approvalCopyFor(lang)
+	prompt.Lang = lang
+	prompt.CurrentSafetyMode = normalizeApprovalSafetyMode(prompt.CurrentSafetyMode)
 	prompt.Source = EscapeApprovalText(prompt.Source, maxApprovalMetaFieldRunes)
 	prompt.TargetApp = EscapeApprovalText(prompt.TargetApp, maxApprovalMetaFieldRunes)
-	summary, summaryTruncated := EscapeApprovalTextWithTruncated(prompt.ActionSummary, maxApprovalSummaryRunes)
+	prompt.TargetTitle = EscapeApprovalText(prompt.TargetTitle, maxApprovalMetaFieldRunes)
+	summary, summaryTruncated := formatLocalizedActionSummary(prompt, c)
 	prompt.ActionSummary = summary
 	prompt.RiskLabel = EscapeApprovalText(prompt.RiskLabel, maxApprovalMetaFieldRunes)
-	echo, echoTruncated := EscapeApprovalTextWithTruncated(FormatTypedEcho(prompt.TypedEcho, prompt.SensitiveRedacted), maxApprovalEchoRunes)
+	echo, echoTruncated := EscapeApprovalTextWithTruncated(FormatTypedEchoForLang(prompt.TypedEcho, prompt.SensitiveRedacted, lang), maxApprovalEchoRunes)
 	prompt.TypedEcho = echo
 	return prompt, summaryTruncated || echoTruncated
 }
@@ -362,16 +895,23 @@ func approvalPromptFromChallenge(ch ipc.ApprovalChallengePayload, expiresAt time
 		ChallengeNonce:        ch.ChallengeNonce,
 		Epoch:                 ch.Epoch,
 		Source:                ch.PrincipalID,
+		PrincipalRole:         ch.PrincipalRole,
 		TargetApp:             ch.TargetAppID,
+		TargetTitle:           ch.TargetTitle,
 		TargetX:               ch.TargetX,
 		TargetY:               ch.TargetY,
 		HasTarget:             ch.HasTarget,
+		ActionKind:            ch.ActionKind,
+		ActionTarget:          ch.ActionTarget,
+		ProposerNote:          ch.ProposerNote,
 		ActionSummary:         ch.Summary,
 		TypedEcho:             ch.TypedEcho,
 		SensitiveRedacted:     ch.SensitiveRedacted,
 		RequireScrollConfirm:  ch.RequireScrollConfirm,
 		RequirePaintedBarrier: true,
 		RiskLabel:             ch.EffectiveRisk.String(),
+		Lang:                  ch.Lang,
+		CurrentSafetyMode:     ch.CurrentSafetyMode,
 		ArmDelay:              350 * time.Millisecond,
 		ExpiresAt:             expiresAt,
 	}
@@ -385,17 +925,24 @@ type ApprovalPrompt struct {
 	ChallengeNonce        string
 	Epoch                 uint64
 	Source                string
+	PrincipalRole         domain.PrincipalRole
 	TargetApp             string
+	TargetTitle           string
 	TargetX               float64
 	TargetY               float64
 	HasTarget             bool
+	ActionKind            domain.ActionKind
+	ActionTarget          string
+	ProposerNote          string
 	ActionSummary         string
-	TypedEcho             string // Exact text to be injected (ALWAYS redacted to "<redacted>" when SensitiveRedacted is true)
-	SensitiveRedacted     bool   // True when targeting password/secure input so echo is strictly "<redacted>"
+	TypedEcho             string // Exact text to be injected (ALWAYS redacted when SensitiveRedacted is true)
+	SensitiveRedacted     bool   // True when targeting password/secure input so echo is strictly redacted
 	RequireScrollConfirm  bool   // Long payloads require scrolling to bottom before Approve arms (read-to-bottom)
 	RequirePaintedBarrier bool   // When true, MarkPaintedFrame() must fire before arming timer unlocks Approve
 	RequireExposedWindow  bool   // When true, broker 4-point exposure check must report WindowExposedOK=true
 	RiskLabel             string
+	Lang                  string
+	CurrentSafetyMode     string
 	ArmDelay              time.Duration
 	ExpiresAt             time.Time
 }
@@ -408,29 +955,44 @@ func FormatTypedEcho(raw string, sensitive bool) string {
 	return raw
 }
 
-func formatApprovalMeta(p ApprovalPrompt) string {
-	c := currentApprovalCopy()
+// FormatTypedEchoForLang returns the safe localized same-window text echo for sensitive/password fields.
+func FormatTypedEchoForLang(raw string, sensitive bool, lang string) string {
+	if sensitive {
+		return approvalCopyFor(resolvePromptLang(lang)).redactedText
+	}
+	return raw
+}
+
+func formatApprovalMetaForLang(p ApprovalPrompt, lang string) string {
+	c := approvalCopyFor(resolvePromptLang(lang))
 	return fmt.Sprintf("%s: %s | %s: %s | %s: %s | %s: %d",
-		c.sourceLabel, p.Source,
-		c.targetLabel, p.TargetApp,
-		c.riskLabel, p.RiskLabel,
+		c.sourceLabel, formatSourceLabel(p, c),
+		c.targetLabel, formatTargetLabel(p, c),
+		c.riskLabel, formatRiskLabel(p.RiskLabel, c),
 		c.epochLabel, p.Epoch)
+}
+
+func formatApprovalMeta(p ApprovalPrompt) string {
+	return formatApprovalMetaForLang(p, p.Lang)
 }
 
 // ApprovalModel guards against clickjacking, focused keyboard Enter/Space activation,
 // pre-held mouse buttons across the arming window, blur/hide races, and challenge expiry.
 // Signals allow ONE persistent hidden MyGo window to safely handle sequential challenges (ADR-0004).
 type ApprovalModel struct {
-	Prompt           ApprovalPrompt
-	ShownAt          time.Time
-	NowFn            func() time.Time
-	MetaText         *ui.Signal[string]
-	SummaryText      *ui.Signal[string]
-	EchoText         *ui.Signal[string]
-	ErrorText        *ui.Signal[string]
-	NeedScrollUnlock *ui.Signal[bool]
-	ScrollConfirmed  *ui.Signal[bool]
-	Decided          *ui.Signal[string]
+	Prompt             ApprovalPrompt
+	ShownAt            time.Time
+	NowFn              func() time.Time
+	Lang               *ui.Signal[string]
+	CurrentSafetyMode  *ui.Signal[string]
+	ConfirmingFullAuto *ui.Signal[bool]
+	MetaText           *ui.Signal[string]
+	SummaryText        *ui.Signal[string]
+	EchoText           *ui.Signal[string]
+	ErrorText          *ui.Signal[string]
+	NeedScrollUnlock   *ui.Signal[bool]
+	ScrollConfirmed    *ui.Signal[bool]
+	Decided            *ui.Signal[string]
 	// Scroll tracks the bounded content region so long-payload confirmation requires the CURRENT
 	// challenge to actually be scrolled to its end (reset on every LoadPrompt).
 	Scroll *ui.ScrollState
@@ -442,19 +1004,54 @@ type ApprovalModel struct {
 	PayloadTruncated bool
 	// ChallengeSeq changes on every LoadPrompt so the content region repaints and records which
 	// challenge its latest laid-out scroll metrics belong to.
-	ChallengeSeq *ui.Signal[uint64]
-	layoutGen    uint64 // challengeGen whose frame produced the current Scroll metrics
-	viewMounted  bool   // true once RenderApproval has mounted a live ScrollView
-	OnDecision   func(approved bool)
+	ChallengeSeq       *ui.Signal[uint64]
+	layoutGen          uint64 // challengeGen whose frame produced the current Scroll metrics
+	viewMounted        bool   // true once RenderApproval has mounted a live ScrollView
+	OnDecision         func(approved bool)
+	OnDecisionWithMode func(approved bool, setSafetyMode string)
 
-	armedPressActive  bool
-	armedReleaseReady bool
-	armedReleaseAt    time.Time
-	armedReleaseGen   uint64
-	challengeGen      uint64
-	scrolledToBottom  bool
-	paintedFrameReady bool
-	windowExposedOK   bool
+	initialSafetyMode   string
+	confirmedSafetyMode string
+	pendingSafetyMode   string
+	armedPressActive    bool
+	armedPressTarget    string
+	armedReleaseReady   bool
+	armedReleaseTarget  string
+	armedReleaseAt      time.Time
+	armedReleaseGen     uint64
+	challengeGen        uint64
+	scrolledToBottom    bool
+	paintedFrameReady   bool
+	windowExposedOK     bool
+}
+
+func (m *ApprovalModel) currentLang() string {
+	if m != nil && m.Lang != nil {
+		if norm := normalizeApprovalLocaleTag(m.Lang.Get()); norm != "" {
+			return norm
+		}
+	}
+	return currentApprovalLang()
+}
+
+func (m *ApprovalModel) currentLangPeek() string {
+	if m != nil && m.Lang != nil {
+		if norm := normalizeApprovalLocaleTag(m.Lang.Peek()); norm != "" {
+			return norm
+		}
+	}
+	return currentApprovalLang()
+}
+
+func (m *ApprovalModel) emitDecision(approved bool, setSafetyMode string) {
+	mode := normalizeApprovalSafetyMode(setSafetyMode)
+	if m.OnDecisionWithMode != nil {
+		m.OnDecisionWithMode(approved, mode)
+		return
+	}
+	if m.OnDecision != nil {
+		m.OnDecision(approved)
+	}
 }
 
 // NewApprovalModel initializes the approval model in an UNARMED state.
@@ -463,51 +1060,78 @@ func NewApprovalModel(prompt ApprovalPrompt, nowFn func() time.Time) *ApprovalMo
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	prompt, echoTruncated := sanitizeApprovalPrompt(prompt)
+	lang := resolvePromptLang(prompt.Lang)
+	prompt, echoTruncated := sanitizeApprovalPromptForLang(prompt, lang)
+	initialMode := prompt.CurrentSafetyMode
+	if initialMode == "" {
+		initialMode = safetyModeRelaxedSafe
+	}
 	initialErr := ""
 	if echoTruncated {
-		initialErr = currentApprovalCopy().truncatedWarning
+		initialErr = approvalCopyFor(lang).truncatedWarning
 	}
 	return &ApprovalModel{
-		Prompt:            prompt,
-		NowFn:             nowFn,
-		MetaText:          ui.NewSignal(formatApprovalMeta(prompt)),
-		SummaryText:       ui.NewSignal(prompt.ActionSummary),
-		EchoText:          ui.NewSignal(prompt.TypedEcho),
-		ErrorText:         ui.NewSignal(initialErr),
-		NeedScrollUnlock:  ui.NewSignal(prompt.RequireScrollConfirm),
-		ScrollConfirmed:   ui.NewSignal(false),
-		Decided:           ui.NewSignal("pending"),
-		Scroll:            ui.NewScrollState(),
-		measuredOverflow:  ui.NewSignal(false),
-		PayloadTruncated:  echoTruncated,
-		ChallengeSeq:      ui.NewSignal(uint64(0)),
-		layoutGen:         ^uint64(0), // no frame laid out yet
-		scrolledToBottom:  !prompt.RequireScrollConfirm,
-		paintedFrameReady: !prompt.RequirePaintedBarrier,
-		windowExposedOK:   !prompt.RequireExposedWindow,
+		Prompt:              prompt,
+		NowFn:               nowFn,
+		Lang:                ui.NewSignal(lang),
+		CurrentSafetyMode:   ui.NewSignal(initialMode),
+		ConfirmingFullAuto:  ui.NewSignal(false),
+		MetaText:            ui.NewSignal(formatApprovalMetaForLang(prompt, lang)),
+		SummaryText:         ui.NewSignal(prompt.ActionSummary),
+		EchoText:            ui.NewSignal(prompt.TypedEcho),
+		ErrorText:           ui.NewSignal(initialErr),
+		NeedScrollUnlock:    ui.NewSignal(prompt.RequireScrollConfirm),
+		ScrollConfirmed:     ui.NewSignal(false),
+		Decided:             ui.NewSignal("pending"),
+		Scroll:              ui.NewScrollState(),
+		measuredOverflow:    ui.NewSignal(false),
+		PayloadTruncated:    echoTruncated,
+		ChallengeSeq:        ui.NewSignal(uint64(0)),
+		layoutGen:           ^uint64(0), // no frame laid out yet
+		initialSafetyMode:   initialMode,
+		confirmedSafetyMode: initialMode,
+		scrolledToBottom:    !prompt.RequireScrollConfirm,
+		paintedFrameReady:   !prompt.RequirePaintedBarrier,
+		windowExposedOK:     !prompt.RequireExposedWindow,
 	}
 }
 
 // LoadPrompt resets the model to a fresh UNARMED pending state for the next broker challenge.
 // MUST be called on the approval window's UI thread (via w.Update or UI event handler).
 func (m *ApprovalModel) LoadPrompt(prompt ApprovalPrompt) {
-	prompt, echoTruncated := sanitizeApprovalPrompt(prompt)
+	lang := resolvePromptLang(prompt.Lang)
+	prompt, echoTruncated := sanitizeApprovalPromptForLang(prompt, lang)
+	initialMode := prompt.CurrentSafetyMode
+	if initialMode == "" {
+		initialMode = safetyModeRelaxedSafe
+	}
 	m.challengeGen++
 	m.layoutGen = ^uint64(0)
 	m.Prompt = prompt
 	m.PayloadTruncated = echoTruncated
 	m.ShownAt = time.Time{}
+	m.initialSafetyMode = initialMode
+	m.confirmedSafetyMode = initialMode
+	m.pendingSafetyMode = ""
 	m.scrolledToBottom = !prompt.RequireScrollConfirm
 	m.paintedFrameReady = !prompt.RequirePaintedBarrier
 	m.windowExposedOK = !prompt.RequireExposedWindow
 	m.ResetGesture()
-	m.MetaText.Set(formatApprovalMeta(prompt))
+	if m.Lang != nil {
+		m.Lang.Set(lang)
+	}
+	if m.CurrentSafetyMode != nil {
+		m.CurrentSafetyMode.Set(initialMode)
+	}
+	if m.ConfirmingFullAuto != nil {
+		m.ConfirmingFullAuto.Set(false)
+	}
+	m.MetaText.Set(formatApprovalMetaForLang(prompt, lang))
 	m.SummaryText.Set(prompt.ActionSummary)
 	m.EchoText.Set(prompt.TypedEcho)
 	if m.ErrorText != nil {
 		if echoTruncated {
-			m.ErrorText.Set(currentApprovalCopy().truncatedWarning)
+			m.ErrorText.Set(approvalCopyFor(lang).truncatedWarning)
 		} else {
 			m.ErrorText.Set("")
 		}
@@ -536,19 +1160,24 @@ func (m *ApprovalModel) SetError(msg string) {
 }
 
 // ReopenForRetry restores pending state after a transient decision delivery failure so the user
-// can retry with a fresh armed gesture or reject immediately (Pi P2-7). Restarts the ArmDelay
-// settle window so layout shifts from the error banner cannot trigger instantaneous re-approval.
+// can retry with a fresh armed gesture or reject immediately (Pi P2-7). It rolls back any
+// unconfirmed safety-mode selection to confirmedSafetyMode and deliberately does NOT call
+// MarkShown(): callers MUST let w.OnShow start the fresh ArmDelay timer once the window appears
+// (or call MarkShown() only when the window was already visible / in headless mode).
 func (m *ApprovalModel) ReopenForRetry(errMsg string) {
 	m.ShownAt = time.Time{}
+	m.pendingSafetyMode = ""
+	if m.CurrentSafetyMode != nil {
+		m.CurrentSafetyMode.Set(m.confirmedSafetyMode)
+	}
 	m.ResetGesture()
 	if m.PayloadTruncated {
-		m.SetError(currentApprovalCopy().truncatedWarning)
+		m.SetError(approvalCopyFor(m.currentLangPeek()).truncatedWarning)
 	} else {
 		m.SetError(errMsg)
 	}
 	if m.Decided.Get() != "expired" {
 		m.Decided.Set("pending")
-		m.MarkShown()
 	}
 }
 
@@ -717,11 +1346,38 @@ func (m *ApprovalModel) MarkShown() {
 	m.ResetGesture()
 }
 
-// ResetGesture clears any in-progress pointer press/release state (called on blur, hide, cancel, or key events).
-func (m *ApprovalModel) ResetGesture() {
+func (m *ApprovalModel) clearPointerGesture() {
 	m.armedPressActive = false
+	m.armedPressTarget = ""
 	m.armedReleaseReady = false
+	m.armedReleaseTarget = ""
 	m.armedReleaseAt = time.Time{}
+}
+
+// clearPointerGestureForTarget clears armed press/release state ONLY when owned by target so a
+// deferred native-OS focus blur (`OnFocus(false)`) on a previously focused button never wipes a
+// freshly initiated PointerPress on a newly pressed button.
+func (m *ApprovalModel) clearPointerGestureForTarget(target string) {
+	if target == "" {
+		return
+	}
+	if m.armedPressTarget == target {
+		m.armedPressActive = false
+		m.armedPressTarget = ""
+	}
+	if m.armedReleaseTarget == target {
+		m.armedReleaseReady = false
+		m.armedReleaseTarget = ""
+		m.armedReleaseAt = time.Time{}
+	}
+}
+
+// ResetGesture clears any in-progress pointer press/release state and cancels pending full-auto confirmation.
+func (m *ApprovalModel) ResetGesture() {
+	m.clearPointerGesture()
+	if m.ConfirmingFullAuto != nil {
+		m.ConfirmingFullAuto.Set(false)
+	}
 }
 
 // Expired reports whether the prompt deadline has passed.
@@ -760,41 +1416,81 @@ func (m *ApprovalModel) Invalidate() {
 
 // Reject immediately records a fail-safe rejection at any time while still pending.
 func (m *ApprovalModel) Reject() {
+	mode := m.pendingSafetyMode
+	m.pendingSafetyMode = ""
 	m.ResetGesture()
 	if m.Decided.Get() != "pending" {
 		return
 	}
 	m.Decided.Set("rejected")
-	if m.OnDecision != nil {
-		m.OnDecision(false)
+	m.emitDecision(false, mode)
+}
+
+func (m *ApprovalModel) handleArmedTargetPointer(target string, ev ui.PointerEvent) {
+	switch ev.Kind {
+	case ui.PointerPress:
+		if ev.Button == 0 && m.ApproveArmed() {
+			m.armedPressActive = true
+			m.armedPressTarget = target
+			m.armedReleaseReady = false
+			m.armedReleaseTarget = ""
+			m.armedReleaseAt = time.Time{}
+		} else {
+			// Pre-held press before arming or non-primary button is rejected.
+			m.clearPointerGesture()
+		}
+	case ui.PointerRelease:
+		if ev.Button == 0 && m.armedPressActive && m.armedPressTarget == target && m.ApproveArmed() {
+			m.armedPressActive = false
+			m.armedPressTarget = ""
+			m.armedReleaseReady = true
+			m.armedReleaseTarget = target
+			m.armedReleaseAt = m.NowFn()
+			m.armedReleaseGen = m.challengeGen
+		} else {
+			m.clearPointerGesture()
+		}
+	case ui.PointerCancel:
+		m.clearPointerGesture()
 	}
 }
 
 // HandleApprovePointer tracks a complete, fresh primary-button press-and-release gesture
 // that MUST start after the window is armed and complete without cancellation.
 func (m *ApprovalModel) HandleApprovePointer(ev ui.PointerEvent) {
-	switch ev.Kind {
-	case ui.PointerPress:
-		if ev.Button == 0 && m.ApproveArmed() {
-			m.armedPressActive = true
-			m.armedReleaseReady = false
-			m.armedReleaseAt = time.Time{}
-		} else {
-			// Pre-held press before arming or non-primary button is rejected.
-			m.ResetGesture()
+	m.handleArmedTargetPointer(pressTargetApprove, ev)
+}
+
+// HandleModePointer tracks a complete, fresh primary-button press-and-release gesture for
+// safety mode transitions that approve the pending action (relaxed_safe or confirmed full_auto).
+func (m *ApprovalModel) HandleModePointer(mode string, ev ui.PointerEvent) {
+	switch normalizeApprovalSafetyMode(mode) {
+	case safetyModeRelaxedSafe:
+		if m.CurrentSafetyMode != nil && m.CurrentSafetyMode.Peek() == safetyModeRelaxedSafe {
+			m.clearPointerGesture()
+			return
 		}
-	case ui.PointerRelease:
-		if ev.Button == 0 && m.armedPressActive && m.ApproveArmed() {
-			m.armedPressActive = false
-			m.armedReleaseReady = true
-			m.armedReleaseAt = m.NowFn()
-			m.armedReleaseGen = m.challengeGen
-		} else {
-			m.ResetGesture()
+		m.handleArmedTargetPointer(pressTargetModeRelaxedSafe, ev)
+	case safetyModeFullAuto:
+		if m.ConfirmingFullAuto == nil || !m.ConfirmingFullAuto.Peek() {
+			m.clearPointerGesture()
+			return
 		}
-	case ui.PointerCancel:
-		m.ResetGesture()
+		m.handleArmedTargetPointer(pressTargetModeFullAuto, ev)
+	default:
+		m.clearPointerGesture()
 	}
+}
+
+func (m *ApprovalModel) verifyArmedRelease(target string) bool {
+	if !m.armedReleaseReady || m.armedReleaseTarget != target || !m.ApproveArmed() || m.armedReleaseGen != m.challengeGen {
+		return false
+	}
+	// Codex P1-18: MyGo delivers PointerRelease and OnClick in separate sequential callbacks on the
+	// UI thread (separated by nanoseconds/microseconds under real time.Now()). Allow a tight bounded
+	// 250ms single-use gesture window bound to the exact challengeGen instead of impossible delta==0!
+	elapsed := m.NowFn().Sub(m.armedReleaseAt)
+	return elapsed >= 0 && elapsed <= 250*time.Millisecond
 }
 
 // decideApprovedFromGesture commits approval ONLY when backed by a freshly verified
@@ -808,25 +1504,117 @@ func (m *ApprovalModel) decideApprovedFromGesture() {
 		m.Decided.Set("expired")
 		return
 	}
-	if !m.armedReleaseReady || !m.ApproveArmed() || m.armedReleaseGen != m.challengeGen {
+	if !m.verifyArmedRelease(pressTargetApprove) {
 		return
 	}
-	// Codex P1-18: MyGo delivers PointerRelease and OnClick in separate sequential callbacks on the
-	// UI thread (separated by nanoseconds/microseconds under real time.Now()). Allow a tight bounded
-	// 250ms single-use gesture window bound to the exact challengeGen instead of impossible delta==0!
-	elapsed := m.NowFn().Sub(m.armedReleaseAt)
-	if elapsed < 0 || elapsed > 250*time.Millisecond {
-		return
-	}
+	mode := m.pendingSafetyMode
+	m.pendingSafetyMode = ""
 	m.Decided.Set("approved")
-	if m.OnDecision != nil {
-		m.OnDecision(true)
+	m.emitDecision(true, mode)
+}
+
+func (m *ApprovalModel) requestFullAutoConfirmation() {
+	m.clearPointerGesture()
+	if m.Decided.Get() != "pending" {
+		return
+	}
+	if m.ConfirmingFullAuto != nil {
+		m.ConfirmingFullAuto.Set(true)
 	}
 }
 
+func (m *ApprovalModel) cancelFullAutoConfirmation() {
+	m.clearPointerGesture()
+	if m.ConfirmingFullAuto != nil {
+		m.ConfirmingFullAuto.Set(false)
+	}
+}
+
+func (m *ApprovalModel) confirmFullAutoFromGesture() {
+	confirming := m.ConfirmingFullAuto != nil && m.ConfirmingFullAuto.Peek()
+	defer m.ResetGesture()
+	if m.Decided.Get() != "pending" {
+		return
+	}
+	if m.Expired() {
+		m.Decided.Set("expired")
+		return
+	}
+	if !confirming || !m.verifyArmedRelease(pressTargetModeFullAuto) {
+		return
+	}
+	m.pendingSafetyMode = ""
+	if m.CurrentSafetyMode != nil {
+		m.CurrentSafetyMode.Set(safetyModeFullAuto)
+	}
+	m.Decided.Set("approved")
+	m.emitDecision(true, safetyModeFullAuto)
+}
+
+func (m *ApprovalModel) switchToRelaxedSafeFromGesture() {
+	defer m.clearPointerGesture()
+	if m.Decided.Get() != "pending" {
+		return
+	}
+	if m.Expired() {
+		m.Decided.Set("expired")
+		return
+	}
+	if m.CurrentSafetyMode != nil && m.CurrentSafetyMode.Peek() == safetyModeRelaxedSafe {
+		if m.ConfirmingFullAuto != nil {
+			m.ConfirmingFullAuto.Set(false)
+		}
+		return
+	}
+	if !m.verifyArmedRelease(pressTargetModeRelaxedSafe) {
+		return
+	}
+	if m.ConfirmingFullAuto != nil {
+		m.ConfirmingFullAuto.Set(false)
+	}
+	m.pendingSafetyMode = ""
+	if m.CurrentSafetyMode != nil {
+		m.CurrentSafetyMode.Set(safetyModeRelaxedSafe)
+	}
+	m.Decided.Set("approved")
+	m.emitDecision(true, safetyModeRelaxedSafe)
+}
+
+func (m *ApprovalModel) selectStandardMode() {
+	m.clearPointerGesture()
+	if m.Decided.Get() != "pending" {
+		return
+	}
+	if m.ConfirmingFullAuto != nil {
+		m.ConfirmingFullAuto.Set(false)
+	}
+	if m.CurrentSafetyMode != nil {
+		m.CurrentSafetyMode.Set(safetyModeStandard)
+	}
+	if m.initialSafetyMode != safetyModeStandard {
+		m.pendingSafetyMode = safetyModeStandard
+	} else {
+		m.pendingSafetyMode = ""
+	}
+}
+
+// SwitchToReadOnly immediately rejects the pending action and switches safety mode to read_only.
+func (m *ApprovalModel) SwitchToReadOnly() {
+	m.ResetGesture()
+	if m.Decided.Get() != "pending" {
+		return
+	}
+	m.pendingSafetyMode = ""
+	if m.CurrentSafetyMode != nil {
+		m.CurrentSafetyMode.Set(safetyModeReadOnly)
+	}
+	m.Decided.Set("rejected")
+	m.emitDecision(false, safetyModeReadOnly)
+}
+
 const (
-	approvalWindowWidth   = 460
-	approvalWindowHeight  = 280
+	approvalWindowWidth   = 500
+	approvalWindowHeight  = 316
 	approvalCornerMargin  = 24
 	approvalTargetClearPx = 32
 )
@@ -979,8 +1767,9 @@ func safeApprovalWindowPosition(targetX, targetY float64, hasTarget bool) mygo.P
 // safeApprovalWindowPosition(targetX, targetY, hasTarget).
 func ApprovalWindowOptions(m *ApprovalModel) mygo.WindowOptions {
 	pos := defaultApprovalFallbackPos
+	title := approvalCopyFor(m.currentLangPeek()).windowTitle
 	return mygo.WindowOptions{
-		Title:                  "Dive Makeup Security Approval",
+		Title:                  title,
 		Width:                  approvalWindowWidth,
 		Height:                 approvalWindowHeight,
 		Position:               &pos,
@@ -999,34 +1788,103 @@ var (
 	approvalCard = s.Of(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
-		s.Padding(s.Pad(16, 12)),
-		s.Gap(10),
+		s.Padding(s.Pad(12, 12)),
+		s.Gap(8),
 		s.Background(s.Hex("#0F1626")),
 		s.BorderWidth(2),
 		s.BorderColor(s.Hex("#F59E0B")),
 	)
 	approvalTitle = s.Of(
-		s.FontSize(18),
+		s.FontSize(17),
 		s.FontWeight(s.Semibold),
 		s.LetterSpacing(-0.2),
 		s.TextColor(s.Hex("#FDE68A")),
 	)
 	approvalMeta = s.Of(
-		s.FontSize(13),
-		s.LineHeight(1.45),
+		s.FontSize(12),
+		s.LineHeight(1.4),
 		s.TextColor(s.Hex("#B8C4D6")),
 	)
 	approvalError = s.Of(
-		s.FontSize(13),
+		s.FontSize(12),
 		s.FontWeight(s.Medium),
-		s.LineHeight(1.4),
+		s.LineHeight(1.35),
 		s.TextColor(s.Hex("#FCA5A5")),
 	)
 	approvalBody = s.Of(
-		s.FontSize(16),
+		s.FontSize(15),
 		s.FontWeight(s.Medium),
-		s.LineHeight(1.45),
+		s.LineHeight(1.4),
 		s.TextColor(s.Hex("#F8FAFC")),
+	)
+	approvalSafetyBar = s.Of(
+		s.Width(s.Fill),
+		s.Gap(4),
+		s.Wrap(true),
+		s.Align(s.Center),
+		s.Padding(s.Pad(4, 6)),
+		s.Background(s.Hex("#162036")),
+		s.Radius(6),
+	)
+	approvalSafetyLabel = s.Of(
+		s.FontSize(11),
+		s.FontWeight(s.Semibold),
+		s.TextColor(s.Hex("#94A3B8")),
+		s.Padding(s.Pad(0, 4)),
+	)
+	approvalModePillBase = s.Of(
+		s.FontSize(11),
+		s.Padding(s.Pad(3, 6)),
+		s.Radius(4),
+		s.Background(s.Hex("#1E293B")),
+		s.TextColor(s.Hex("#CBD5E1")),
+		s.BorderWidth(1),
+		s.BorderColor(s.Hex("#334155")),
+	)
+	approvalModePillFullAutoActive = s.Of(
+		s.Background(s.Hex("#78350F")),
+		s.TextColor(s.Hex("#FDE68A")),
+		s.BorderColor(s.Hex("#F59E0B")),
+	)
+	approvalModePillAIAutoActive = s.Of(
+		s.Background(s.Hex("#064E3B")),
+		s.TextColor(s.Hex("#A7F3D0")),
+		s.BorderColor(s.Hex("#10B981")),
+	)
+	approvalModePillStandardActive = s.Of(
+		s.Background(s.Hex("#1E3A5F")),
+		s.TextColor(s.Hex("#BAE6FD")),
+		s.BorderColor(s.Hex("#38BDF8")),
+	)
+	approvalModePillReadOnlyActive = s.Of(
+		s.Background(s.Hex("#450A0A")),
+		s.TextColor(s.Hex("#FECACA")),
+		s.BorderColor(s.Hex("#EF4444")),
+	)
+	approvalFullAutoBanner = s.Of(
+		s.Width(s.Fill),
+		s.Gap(5),
+		s.Padding(s.Pad(5, 8)),
+		s.Background(s.Hex("#451A03")),
+		s.BorderWidth(1),
+		s.BorderColor(s.Hex("#F59E0B")),
+		s.Radius(6),
+	)
+	approvalFullAutoWarnText = s.Of(
+		s.FontSize(11),
+		s.FontWeight(s.Medium),
+		s.LineHeight(1.3),
+		s.TextColor(s.Hex("#FEF3C7")),
+	)
+	approvalFullAutoConfirmBtn = s.Of(
+		s.FontSize(11),
+		s.FontWeight(s.Semibold),
+		s.Padding(s.Pad(3, 8)),
+		s.Radius(4),
+		s.Background(s.Hex("#B45309")),
+		s.TextColor(s.Hex("#FFFBEB")),
+		s.BorderWidth(1),
+		s.BorderColor(s.Hex("#FDE68A")),
 	)
 	approvalRow = s.Of(
 		s.Width(s.Fill),
@@ -1035,17 +1893,29 @@ var (
 	)
 )
 
+// blockEnterSpaceKey blocks focused Enter and Space keyboard activation on approval-granting controls.
+func blockEnterSpaceKey(onBlocked func()) func(ui.KeyEvent) bool {
+	return func(k ui.KeyEvent) bool {
+		if k.Key == ui.KeyEnter || k.Key == ui.KeySpace {
+			if onBlocked != nil {
+				onBlocked()
+			}
+			return true
+		}
+		return false
+	}
+}
+
 // RenderApproval builds the isolated approval surface.
 // Focused keyboard activation via Enter or Space is explicitly intercepted and blocked;
 // approval requires a fresh armed primary-pointer press-and-release inside the button.
 func RenderApproval(m *ApprovalModel) {
 	m.viewMounted = true
-	c := currentApprovalCopy()
 	ctx := ui.Current()
 	ctx.SetTheme(ui.DarkTheme())
 	ui.Column().Style(approvalCard).Children(func() {
-		// Variable-length content scrolls inside a bounded region so the Reject / Approve row below is
-		// always fully visible and clickable, whatever the metadata or payload length.
+		// Variable-length content scrolls inside a bounded region so the safety switcher and
+		// Reject / Approve row below are always fully visible and clickable, whatever the payload length.
 		ui.ScrollView().TrackScroll(m.Scroll).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 			// Zero-gap outer wrapper so the 0×0 layout probe never adds a ghost vertical gap above the title.
 			ui.Column().Style(s.Width(s.Fill)).Children(func() {
@@ -1075,12 +1945,14 @@ func RenderApproval(m *ApprovalModel) {
 						m.syncMeasuredOverflow(ctx, overflow)
 					}
 				})
-				ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-					ui.Text(c.title).Style(approvalTitle)
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					ui.Text(func() string { return approvalCopyFor(m.currentLang()).title }).Style(approvalTitle)
 					ui.Text(m.MetaText).Style(approvalMeta)
 					ui.Text(m.SummaryText).Style(approvalBody)
 					ui.Show(func() bool { return m.EchoText != nil && m.EchoText.Get() != "" }, func() {
-						ui.Text(func() string { return c.echoLabel + ": " + m.EchoText.Get() }).Style(approvalMeta)
+						ui.Text(func() string {
+							return approvalCopyFor(m.currentLang()).echoLabel + ": " + m.EchoText.Get()
+						}).Style(approvalMeta)
 					})
 					ui.Show(func() bool { return m.ErrorText != nil && m.ErrorText.Get() != "" }, func() {
 						ui.Text(m.ErrorText).Style(approvalError)
@@ -1088,37 +1960,84 @@ func RenderApproval(m *ApprovalModel) {
 				})
 			})
 		})
+		ui.Row().Style(approvalSafetyBar, s.NoShrink(true)).Children(func() {
+			ui.Text(func() string { return approvalCopyFor(m.currentLang()).safetyLabel }).Style(approvalSafetyLabel)
+			ui.Button(func() string { return approvalCopyFor(m.currentLang()).modeFullAuto }).
+				Style(approvalModePillBase, s.When(func() bool {
+					return m.CurrentSafetyMode != nil && m.CurrentSafetyMode.Get() == safetyModeFullAuto
+				}, approvalModePillFullAutoActive)).
+				OnKey(blockEnterSpaceKey(m.ResetGesture)).
+				OnKeyUp(blockEnterSpaceKey(m.ResetGesture)).
+				OnClick(func() { m.requestFullAutoConfirmation() })
+			ui.Button(func() string { return approvalCopyFor(m.currentLang()).modeAIAuto }).
+				Style(approvalModePillBase, s.When(func() bool {
+					return m.CurrentSafetyMode != nil && m.CurrentSafetyMode.Get() == safetyModeRelaxedSafe
+				}, approvalModePillAIAutoActive)).
+				OnKey(blockEnterSpaceKey(m.ResetGesture)).
+				OnKeyUp(blockEnterSpaceKey(m.ResetGesture)).
+				OnFocus(func(focused bool) {
+					if !focused {
+						m.clearPointerGestureForTarget(pressTargetModeRelaxedSafe)
+					}
+				}).
+				OnPointer(func(ev ui.PointerEvent) { m.HandleModePointer(safetyModeRelaxedSafe, ev) }).
+				OnClick(func() { m.switchToRelaxedSafeFromGesture() })
+			ui.Button(func() string { return approvalCopyFor(m.currentLang()).modeStandard }).
+				Style(approvalModePillBase, s.When(func() bool {
+					return m.CurrentSafetyMode != nil && m.CurrentSafetyMode.Get() == safetyModeStandard
+				}, approvalModePillStandardActive)).
+				OnKey(blockEnterSpaceKey(m.ResetGesture)).
+				OnKeyUp(blockEnterSpaceKey(m.ResetGesture)).
+				OnClick(func() { m.selectStandardMode() })
+			ui.Button(func() string { return approvalCopyFor(m.currentLang()).modeReadOnly }).
+				Style(approvalModePillBase, s.When(func() bool {
+					return m.CurrentSafetyMode != nil && m.CurrentSafetyMode.Get() == safetyModeReadOnly
+				}, approvalModePillReadOnlyActive)).
+				OnKey(blockEnterSpaceKey(m.ResetGesture)).
+				OnKeyUp(blockEnterSpaceKey(m.ResetGesture)).
+				OnClick(func() { m.SwitchToReadOnly() })
+		})
+		ui.Show(func() bool { return m.ConfirmingFullAuto != nil && m.ConfirmingFullAuto.Get() }, func() {
+			ui.Column().Style(approvalFullAutoBanner, s.NoShrink(true)).Children(func() {
+				ui.Text(func() string { return approvalCopyFor(m.currentLang()).fullAutoWarn }).Style(approvalFullAutoWarnText)
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Spacer()
+					ui.Button(func() string { return approvalCopyFor(m.currentLang()).fullAutoCancel }).
+						Style(s.FontSize(11), s.Padding(s.Pad(3, 7))).
+						OnClick(func() { m.cancelFullAutoConfirmation() })
+					ui.Button(func() string { return approvalCopyFor(m.currentLang()).fullAutoConfirm }).
+						Style(approvalFullAutoConfirmBtn).
+						OnKey(blockEnterSpaceKey(m.ResetGesture)).
+						OnKeyUp(blockEnterSpaceKey(m.ResetGesture)).
+						OnFocus(func(focused bool) {
+							if !focused {
+								m.clearPointerGestureForTarget(pressTargetModeFullAuto)
+							}
+						}).
+						OnPointer(func(ev ui.PointerEvent) { m.HandleModePointer(safetyModeFullAuto, ev) }).
+						OnClick(func() { m.confirmFullAutoFromGesture() })
+				})
+			})
+		})
 		ui.Row().Style(approvalRow, s.NoShrink(true)).Children(func() {
 			// Rendered in the fixed-height action row (never inside ScrollView) so the confirmation
 			// button cannot inflate or perpetuate the ScrollView's measured MaxY() across challenges.
 			ui.Show(func() bool { return m.showScrollConfirmButton() }, func() {
-				ui.Button(c.confirmScroll).
+				ui.Button(func() string { return approvalCopyFor(m.currentLang()).confirmScroll }).
 					Style(s.FontSize(13), s.Padding(s.Pad(5, 7))).
 					OnClick(func() { m.MarkScrolledToBottom() })
 			})
 			ui.Spacer()
-			ui.Button(c.rejectBtn).
+			ui.Button(func() string { return approvalCopyFor(m.currentLang()).rejectBtn }).
 				Style(s.FontSize(13), s.Padding(s.Pad(5, 8))).
 				OnClick(func() { m.Reject() })
-			ui.PrimaryButton(c.approveBtn).
+			ui.PrimaryButton(func() string { return approvalCopyFor(m.currentLang()).approveBtn }).
 				Style(s.FontSize(13), s.Padding(s.Pad(5, 10))).
-				OnKey(func(k ui.KeyEvent) bool {
-					if k.Key == ui.KeyEnter || k.Key == ui.KeySpace {
-						m.ResetGesture()
-						return true
-					}
-					return false
-				}).
-				OnKeyUp(func(k ui.KeyEvent) bool {
-					if k.Key == ui.KeyEnter || k.Key == ui.KeySpace {
-						m.ResetGesture()
-						return true
-					}
-					return false
-				}).
+				OnKey(blockEnterSpaceKey(m.ResetGesture)).
+				OnKeyUp(blockEnterSpaceKey(m.ResetGesture)).
 				OnFocus(func(focused bool) {
 					if !focused {
-						m.ResetGesture()
+						m.clearPointerGestureForTarget(pressTargetApprove)
 					}
 				}).
 				OnPointer(func(ev ui.PointerEvent) {
@@ -1256,12 +2175,16 @@ func isTerminalApprovalError(err error) bool {
 		strings.Contains(msg, "invalid or expired")
 }
 
-func sanitizedDecisionErrorText(approved bool) string {
-	c := currentApprovalCopy()
+func sanitizedDecisionErrorTextForLang(approved bool, lang string) string {
+	c := approvalCopyFor(resolvePromptLang(lang))
 	if approved {
 		return c.deliverApproveFailed
 	}
 	return c.deliverRejectFailed
+}
+
+func sanitizedDecisionErrorText(approved bool) string {
+	return sanitizedDecisionErrorTextForLang(approved, currentApprovalLang())
 }
 
 func sendDecisionWithRetry(parentCtx context.Context, timeout, retryDelay time.Duration, send decisionSendFn, payload ipc.ApprovalDecisionPayload) error {
@@ -1303,6 +2226,7 @@ type persistentApprovalCoordinator struct {
 	runOnUI            func(func())
 	showWindow         func()
 	hideWindow         func()
+	isWindowVisible    func() bool
 	callTimeout        time.Duration
 	retryDelay         time.Duration
 	expiryTimeout      time.Duration
@@ -1354,12 +2278,73 @@ func (c *persistentApprovalCoordinator) isSending() bool {
 	return c.activeChallenge != nil && c.sendingChallengeID == c.activeChallenge.ChallengeID
 }
 
-func (c *persistentApprovalCoordinator) deliverDecision(parentCtx context.Context, ch ipc.ApprovalChallengePayload, approved bool) {
+const approvalHideConfirmTimeout = 400 * time.Millisecond
+
+func (c *persistentApprovalCoordinator) reopenAfterTransientFailure(parentCtx context.Context, ch ipc.ApprovalChallengePayload, approved bool) {
+	c.mu.Lock()
+	match := c.activeChallenge != nil && c.activeChallenge.ChallengeID == ch.ChallengeID && c.activeChallenge.Epoch == ch.Epoch
+	if match && c.sendingChallengeID == ch.ChallengeID {
+		c.sendingChallengeID = ""
+	}
+	c.mu.Unlock()
+	if !match {
+		return
+	}
+	expired := c.model.Expired() || (ch.ExpiresAtUnix > 0 && !c.model.NowFn().Before(time.UnixMilli(ch.ExpiresAtUnix)))
+	if expired {
+		c.model.ResetGesture()
+		c.model.Decided.Set("expired")
+		go c.expireChallenge(parentCtx, ch.ChallengeID, ch.Epoch)
+		return
+	}
+	c.model.ReopenForRetry(sanitizedDecisionErrorTextForLang(approved, c.model.currentLangPeek()))
+	if c.showWindow != nil {
+		wasVisible := c.isWindowVisible != nil && c.isWindowVisible()
+		c.showWindow()
+		if wasVisible {
+			c.model.MarkShown()
+		}
+	} else {
+		c.model.MarkShown()
+	}
+}
+
+func (c *persistentApprovalCoordinator) deliverDecision(parentCtx context.Context, ch ipc.ApprovalChallengePayload, approved bool, setSafetyMode string, waitHide bool) {
+	if waitHide && c.runOnUI != nil {
+		done := make(chan struct{}, 1)
+		c.runOnUI(func() {
+			if c.matches(ch.ChallengeID, ch.Epoch) && c.hideWindow != nil {
+				c.hideWindow()
+			}
+			select {
+			case done <- struct{}{}:
+			default:
+			}
+		})
+		hideConfirmed := false
+		timer := time.NewTimer(approvalHideConfirmTimeout)
+		select {
+		case <-done:
+			timer.Stop()
+			hideConfirmed = true
+		case <-timer.C:
+		}
+		if !hideConfirmed && approved && c.hideWindow != nil {
+			if c.logger != nil {
+				c.logger.Error("approval window hide confirmation timed out; aborting approve RPC", "challenge_id", ch.ChallengeID, "epoch", ch.Epoch)
+			}
+			c.runOnUI(func() {
+				c.reopenAfterTransientFailure(parentCtx, ch, approved)
+			})
+			return
+		}
+	}
 	payload := ipc.ApprovalDecisionPayload{
 		ChallengeID:     ch.ChallengeID,
 		ChallengeNonce:  ch.ChallengeNonce,
 		Epoch:           ch.Epoch,
 		Approved:        approved,
+		SetSafetyMode:   normalizeApprovalSafetyMode(setSafetyMode),
 		SubmittedAtUnix: time.Now().UTC().UnixMilli(),
 	}
 	err := sendDecisionWithRetry(parentCtx, c.callTimeout, c.retryDelay, c.send, payload)
@@ -1376,39 +2361,26 @@ func (c *persistentApprovalCoordinator) deliverDecision(parentCtx context.Contex
 				} else {
 					c.model.SetError("")
 				}
-				c.hideWindow()
+				if c.hideWindow != nil {
+					c.hideWindow()
+				}
 			}
 		})
 		return
 	}
 	if c.logger != nil {
-		c.logger.Error("failed to submit approval decision", "challenge_id", ch.ChallengeID, "epoch", ch.Epoch, "approved", approved, "err", err)
+		c.logger.Error("failed to submit approval decision", "challenge_id", ch.ChallengeID, "epoch", ch.Epoch, "approved", approved, "set_safety_mode", payload.SetSafetyMode, "err", err)
 	}
 	c.runOnUI(func() {
-		c.mu.Lock()
-		match := c.activeChallenge != nil && c.activeChallenge.ChallengeID == ch.ChallengeID && c.activeChallenge.Epoch == ch.Epoch
-		if match && c.sendingChallengeID == ch.ChallengeID {
-			c.sendingChallengeID = ""
-		}
-		c.mu.Unlock()
-		if !match {
-			return
-		}
-		expired := c.model.Expired() || (ch.ExpiresAtUnix > 0 && !c.model.NowFn().Before(time.UnixMilli(ch.ExpiresAtUnix)))
-		if expired {
-			c.model.ResetGesture()
-			c.model.Decided.Set("expired")
-			go c.expireChallenge(parentCtx, ch.ChallengeID, ch.Epoch)
-			return
-		}
-		c.model.ReopenForRetry(sanitizedDecisionErrorText(approved))
-		if c.showWindow != nil {
-			c.showWindow()
-		}
+		c.reopenAfterTransientFailure(parentCtx, ch, approved)
 	})
 }
 
 func (c *persistentApprovalCoordinator) submitDecision(parentCtx context.Context, approved bool, async bool) {
+	c.submitDecisionWithMode(parentCtx, approved, "", async)
+}
+
+func (c *persistentApprovalCoordinator) submitDecisionWithMode(parentCtx context.Context, approved bool, setSafetyMode string, async bool) {
 	c.mu.Lock()
 	if c.activeChallenge == nil || c.sendingChallengeID == c.activeChallenge.ChallengeID {
 		c.mu.Unlock()
@@ -1418,13 +2390,21 @@ func (c *persistentApprovalCoordinator) submitDecision(parentCtx context.Context
 	c.sendingChallengeID = ch.ChallengeID
 	c.mu.Unlock()
 
+	mode := normalizeApprovalSafetyMode(setSafetyMode)
 	if c.logger != nil {
-		c.logger.Info("approval decision recorded", "approved", approved, "epoch", ch.Epoch)
+		c.logger.Info("approval decision recorded", "approved", approved, "set_safety_mode", mode, "epoch", ch.Epoch)
 	}
 	if async {
-		go c.deliverDecision(parentCtx, ch, approved)
+		go c.deliverDecision(parentCtx, ch, approved, mode, true)
 	} else {
-		c.deliverDecision(parentCtx, ch, approved)
+		if c.runOnUI != nil {
+			c.runOnUI(func() {
+				if c.matches(ch.ChallengeID, ch.Epoch) && c.hideWindow != nil {
+					c.hideWindow()
+				}
+			})
+		}
+		c.deliverDecision(parentCtx, ch, approved, mode, false)
 	}
 }
 
@@ -1470,7 +2450,9 @@ func (c *persistentApprovalCoordinator) expireChallenge(parentCtx context.Contex
 			c.clearIfMatches(cid, epoch)
 			c.model.ResetGesture()
 			c.model.Decided.Set("expired")
-			c.hideWindow()
+			if c.hideWindow != nil {
+				c.hideWindow()
+			}
 		}
 	})
 }
@@ -1558,10 +2540,11 @@ func runPersistentApprovalUI(client *ipc.Client, logger *slog.Logger) {
 					}
 				}
 			},
-			hideWindow:    w.Hide,
-			callTimeout:   decisionCallTimeout,
-			retryDelay:    decisionRetryDelay,
-			expiryTimeout: expiryCallTimeout,
+			hideWindow:      w.Hide,
+			isWindowVisible: w.IsVisible,
+			callTimeout:     decisionCallTimeout,
+			retryDelay:      decisionRetryDelay,
+			expiryTimeout:   expiryCallTimeout,
 		}
 		go func() {
 			for {
@@ -1609,8 +2592,8 @@ func runPersistentApprovalUI(client *ipc.Client, logger *slog.Logger) {
 				w.Hide()
 			}
 		})
-		model.OnDecision = func(approved bool) {
-			coord.submitDecision(context.Background(), approved, true)
+		model.OnDecisionWithMode = func(approved bool, setSafetyMode string) {
+			coord.submitDecisionWithMode(context.Background(), approved, setSafetyMode, true)
 		}
 
 		go func() {
@@ -1650,6 +2633,7 @@ func runPersistentApprovalUI(client *ipc.Client, logger *slog.Logger) {
 					w.Update(func() {
 						coord.setActive(chCopy)
 						model.LoadPrompt(approvalPromptFromChallenge(chCopy, expiresAt))
+						w.SetTitle(approvalCopyFor(model.currentLangPeek()).windowTitle)
 						// Force a real hidden -> shown transition so OnShow starts the arming timer
 						// strictly after the new prompt has been committed to the window (Codex P1-19).
 						if w.IsVisible() {
@@ -1752,8 +2736,8 @@ func runSingleApprovalUI(model *ApprovalModel, logger *slog.Logger) {
 		w.OnClose(func(_ *mygo.CloseEvent) {
 			model.Reject()
 		})
-		model.OnDecision = func(approved bool) {
-			logger.Info("approval decision recorded", "approved", approved)
+		model.OnDecisionWithMode = func(approved bool, setSafetyMode string) {
+			logger.Info("approval decision recorded", "approved", approved, "set_safety_mode", setSafetyMode)
 			w.Close()
 		}
 		// MarkShown MUST fire strictly inside w.OnShow (AGENTS.md §3.5 / Codex P1 #6).

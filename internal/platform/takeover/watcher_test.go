@@ -368,3 +368,127 @@ func TestApprovalWindowBottomRightSyncAndClearResetsRect(t *testing.T) {
 		t.Fatalf("after ClearApprovalInProgress, old bottom-right rect must no longer exclude clicks, got fired=%v sig=%+v", fired, sig)
 	}
 }
+
+func TestApprovalWindowMicroDragInsideExcludedAndOutsideFailsClosed(t *testing.T) {
+	var clockMu sync.Mutex
+	now := time.Now()
+	w := newWithRunner(&fakeRunner{}, Options{
+		HeartbeatInterval: 20 * time.Millisecond,
+		HeartbeatTimeout:  500 * time.Millisecond,
+		NowFn: func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		},
+	})
+	rect := domain.Rect{X: 100, Y: 100, Width: 460, Height: 280}
+	w.SetApprovalInProgress(5 * time.Second)
+	w.SetApprovalWindowRect(rect)
+
+	// 1. Trackpad/mouse micro-drag strictly inside approvalWindowRect: click -> 1..5px drag -> up MUST NOT revoke.
+	if _, fired := w.processRawEvent(rawInputEvent{
+		kind:     rawMouseClick,
+		hasPoint: true,
+		point:    domain.Point{X: 480, Y: 330},
+	}); fired {
+		t.Fatal("press inside approvalWindowRect must not trigger takeover")
+	}
+	for _, pt := range []domain.Point{{X: 481, Y: 331}, {X: 483, Y: 332}, {X: 485, Y: 334}} {
+		if _, fired := w.processRawEvent(rawInputEvent{
+			kind:     rawMouseDrag,
+			hasPoint: true,
+			point:    pt,
+		}); fired {
+			t.Fatalf("micro-drag inside approvalWindowRect at %+v must not trigger takeover", pt)
+		}
+	}
+	if _, fired := w.processRawEvent(rawInputEvent{kind: rawMouseButtonUp}); fired {
+		t.Fatal("button up after micro-drag inside approvalWindowRect must not trigger takeover")
+	}
+
+	// 2. After button up, stray rawMouseDrag inside approvalWindowRect (no active inside press) MUST trigger takeover.
+	if sig, fired := w.processRawEvent(rawInputEvent{
+		kind:     rawMouseDrag,
+		hasPoint: true,
+		point:    domain.Point{X: 485, Y: 334},
+	}); !fired || sig.Reason != domain.RevokeHumanTakeover {
+		t.Fatalf("drag without prior inside press must trigger takeover, got fired=%v sig=%+v", fired, sig)
+	}
+
+	// 3. Press inside -> drag outside MUST trigger takeover immediately, and dragging BACK inside stays revoked (fail-closed).
+	if _, fired := w.processRawEvent(rawInputEvent{
+		kind:     rawMouseClick,
+		hasPoint: true,
+		point:    domain.Point{X: 200, Y: 200},
+	}); fired {
+		t.Fatal("press inside approvalWindowRect must not trigger takeover")
+	}
+	if sig, fired := w.processRawEvent(rawInputEvent{
+		kind:     rawMouseDrag,
+		hasPoint: true,
+		point:    domain.Point{X: 600, Y: 200},
+	}); !fired || sig.Reason != domain.RevokeHumanTakeover {
+		t.Fatalf("drag leaving approvalWindowRect must trigger takeover, got fired=%v sig=%+v", fired, sig)
+	}
+	if sig, fired := w.processRawEvent(rawInputEvent{
+		kind:     rawMouseDrag,
+		hasPoint: true,
+		point:    domain.Point{X: 220, Y: 220},
+	}); !fired || sig.Reason != domain.RevokeHumanTakeover {
+		t.Fatalf("drag re-entering approvalWindowRect after leaving must stay fail-closed, got fired=%v sig=%+v", fired, sig)
+	}
+	_, _ = w.processRawEvent(rawInputEvent{kind: rawMouseButtonUp})
+
+	// 4. Press outside -> drag inside approvalWindowRect MUST trigger takeover.
+	if sig, fired := w.processRawEvent(rawInputEvent{
+		kind:     rawMouseClick,
+		hasPoint: true,
+		point:    domain.Point{X: 20, Y: 20},
+	}); !fired || sig.Reason != domain.RevokeHumanTakeover {
+		t.Fatalf("press outside approvalWindowRect must trigger takeover, got fired=%v sig=%+v", fired, sig)
+	}
+	if sig, fired := w.processRawEvent(rawInputEvent{
+		kind:     rawMouseDrag,
+		hasPoint: true,
+		point:    domain.Point{X: 200, Y: 200},
+	}); !fired || sig.Reason != domain.RevokeHumanTakeover {
+		t.Fatalf("drag originating outside approvalWindowRect must trigger takeover even inside rect, got fired=%v sig=%+v", fired, sig)
+	}
+	_, _ = w.processRawEvent(rawInputEvent{kind: rawMouseButtonUp})
+
+	// 5. Empty SetApprovalWindowRect clears approvalPressInside cleanly.
+	_, _ = w.processRawEvent(rawInputEvent{kind: rawMouseClick, hasPoint: true, point: domain.Point{X: 200, Y: 200}})
+	w.SetApprovalWindowRect(domain.Rect{})
+	w.SetApprovalWindowRect(rect)
+	if sig, fired := w.processRawEvent(rawInputEvent{kind: rawMouseDrag, hasPoint: true, point: domain.Point{X: 201, Y: 201}}); !fired || sig.Reason != domain.RevokeHumanTakeover {
+		t.Fatalf("empty SetApprovalWindowRect must clear approvalPressInside, got fired=%v sig=%+v", fired, sig)
+	}
+	_, _ = w.processRawEvent(rawInputEvent{kind: rawMouseButtonUp})
+
+	// 6. SetApprovalInProgress resets approvalPressInside cleanly.
+	_, _ = w.processRawEvent(rawInputEvent{kind: rawMouseClick, hasPoint: true, point: domain.Point{X: 200, Y: 200}})
+	w.SetApprovalInProgress(5 * time.Second)
+	if sig, fired := w.processRawEvent(rawInputEvent{kind: rawMouseDrag, hasPoint: true, point: domain.Point{X: 201, Y: 201}}); !fired || sig.Reason != domain.RevokeHumanTakeover {
+		t.Fatalf("SetApprovalInProgress must clear approvalPressInside, got fired=%v sig=%+v", fired, sig)
+	}
+	_, _ = w.processRawEvent(rawInputEvent{kind: rawMouseButtonUp})
+
+	// 7. ClearApprovalInProgress resets approvalPressInside cleanly.
+	_, _ = w.processRawEvent(rawInputEvent{kind: rawMouseClick, hasPoint: true, point: domain.Point{X: 200, Y: 200}})
+	w.ClearApprovalInProgress()
+	w.SetApprovalInProgress(5 * time.Second)
+	w.SetApprovalWindowRect(rect)
+	if sig, fired := w.processRawEvent(rawInputEvent{kind: rawMouseDrag, hasPoint: true, point: domain.Point{X: 201, Y: 201}}); !fired || sig.Reason != domain.RevokeHumanTakeover {
+		t.Fatalf("ClearApprovalInProgress must clear approvalPressInside, got fired=%v sig=%+v", fired, sig)
+	}
+	_, _ = w.processRawEvent(rawInputEvent{kind: rawMouseButtonUp})
+
+	// 8. TTL expiry clears approvalPressInside fail-closed.
+	_, _ = w.processRawEvent(rawInputEvent{kind: rawMouseClick, hasPoint: true, point: domain.Point{X: 200, Y: 200}})
+	clockMu.Lock()
+	now = now.Add(6 * time.Second)
+	clockMu.Unlock()
+	if sig, fired := w.processRawEvent(rawInputEvent{kind: rawMouseDrag, hasPoint: true, point: domain.Point{X: 201, Y: 201}}); !fired || sig.Reason != domain.RevokeHumanTakeover {
+		t.Fatalf("expired approval TTL must clear approvalPressInside and trigger takeover, got fired=%v sig=%+v", fired, sig)
+	}
+}

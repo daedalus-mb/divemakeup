@@ -146,7 +146,7 @@ func TestCloudDecisionAdaptersRoundTripAndFailClosed(t *testing.T) {
 
 	strEng, err := NewStructuredDecisionEngine(StructuredDecisionOptions{
 		Secret:     StaticSecret([]byte(canary)),
-		Endpoint:   strSrv.URL,
+		Endpoint:   strSrv.URL + "/zen/go/v1/chat/completions",
 		HTTPClient: strSrv.Client(),
 	})
 	if err != nil {

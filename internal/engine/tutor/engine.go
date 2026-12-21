@@ -185,21 +185,22 @@ type Callbacks struct {
 
 // Options configures a TutorEngine instance.
 type Options struct {
-	Policy          config.SessionPolicy
-	Provider        realtime.Provider
-	Epochs          *domain.EpochController
-	State           *control.StateMachine
-	Bus             *control.EventBus
-	Budget          *control.SessionBudget
-	Overlay         OverlaySink
-	Audio           AudioSink
-	Revisions       RevisionSource
-	ExclusionHealth ExclusionHealthGate
-	Decider         DecisionGate
-	Callbacks       Callbacks
-	MaxSentFrames   int
-	CancelTimeout   time.Duration
-	NowFn           func() time.Time
+	Policy                config.SessionPolicy
+	Provider              realtime.Provider
+	Epochs                *domain.EpochController
+	State                 *control.StateMachine
+	Bus                   *control.EventBus
+	Budget                *control.SessionBudget
+	Overlay               OverlaySink
+	Audio                 AudioSink
+	Revisions             RevisionSource
+	ExclusionHealth       ExclusionHealthGate
+	Decider               DecisionGate
+	Callbacks             Callbacks
+	MaxSentFrames         int
+	CancelTimeout         time.Duration
+	AllowSensitiveTargets bool
+	NowFn                 func() time.Time
 }
 
 // TurnRequest packages one user-initiated Tutor turn with explicit capture-time provenance.
@@ -264,23 +265,24 @@ type turnCostEstimator interface {
 // frozen SessionPolicy enforcement, four-pipeline StopCoordinator control, and immutable
 // sent-frame coordinate projection.
 type TutorEngine struct {
-	policy             config.SessionPolicy
-	provider           realtime.Provider
-	epochs             *domain.EpochController
-	state              *control.StateMachine
-	bus                *control.EventBus
-	stop               *control.StopCoordinator
-	budget             *control.SessionBudget
-	softWarningEmitted atomic.Bool
-	frames             *realtime.SentFrameRegistry
-	overlay            OverlaySink
-	audio              AudioSink
-	revisions          RevisionSource
-	exclusionHealth    ExclusionHealthGate
-	decider            DecisionGate
-	callbacks          Callbacks
-	cancelTimeout      time.Duration
-	nowFn              func() time.Time
+	policy                config.SessionPolicy
+	provider              realtime.Provider
+	epochs                *domain.EpochController
+	state                 *control.StateMachine
+	bus                   *control.EventBus
+	stop                  *control.StopCoordinator
+	budget                *control.SessionBudget
+	softWarningEmitted    atomic.Bool
+	frames                *realtime.SentFrameRegistry
+	overlay               OverlaySink
+	audio                 AudioSink
+	revisions             RevisionSource
+	exclusionHealth       ExclusionHealthGate
+	decider               DecisionGate
+	callbacks             Callbacks
+	cancelTimeout         time.Duration
+	allowSensitiveTargets bool
+	nowFn                 func() time.Time
 
 	mu                     sync.Mutex
 	lifecycle              lifecycleState
@@ -370,31 +372,32 @@ func NewTutorEngine(opts Options) (*TutorEngine, error) {
 	}
 
 	eng := &TutorEngine{
-		policy:              opts.Policy,
-		provider:            opts.Provider,
-		epochs:              epochs,
-		state:               state,
-		bus:                 bus,
-		budget:              budget,
-		frames:              realtime.NewSentFrameRegistry(opts.MaxSentFrames),
-		overlay:             opts.Overlay,
-		audio:               opts.Audio,
-		revisions:           revisions,
-		exclusionHealth:     opts.ExclusionHealth,
-		decider:             opts.Decider,
-		callbacks:           opts.Callbacks,
-		cancelTimeout:       cancelTimeout,
-		nowFn:               nowFn,
-		cancelledToolCalls:  make(map[string]uint64),
-		appliedToolOverlays: make(map[string]appliedToolOverlay),
-		steering:            NewLiveSteeringQueue(16),
-		whiteboard:          dsl.NewWhiteboardCanvas(),
-		stopCh:              make(chan struct{}),
-		pumpDone:            make(chan struct{}),
-		cbCh:                make(chan func(), callbackQueueSize),
-		cbStopCh:            make(chan struct{}),
-		cbDone:              make(chan struct{}),
-		closeDoneCh:         make(chan struct{}),
+		policy:                opts.Policy,
+		provider:              opts.Provider,
+		epochs:                epochs,
+		state:                 state,
+		bus:                   bus,
+		budget:                budget,
+		frames:                realtime.NewSentFrameRegistry(opts.MaxSentFrames),
+		overlay:               opts.Overlay,
+		audio:                 opts.Audio,
+		revisions:             revisions,
+		exclusionHealth:       opts.ExclusionHealth,
+		decider:               opts.Decider,
+		callbacks:             opts.Callbacks,
+		cancelTimeout:         cancelTimeout,
+		allowSensitiveTargets: opts.AllowSensitiveTargets,
+		nowFn:                 nowFn,
+		cancelledToolCalls:    make(map[string]uint64),
+		appliedToolOverlays:   make(map[string]appliedToolOverlay),
+		steering:              NewLiveSteeringQueue(16),
+		whiteboard:            dsl.NewWhiteboardCanvas(),
+		stopCh:                make(chan struct{}),
+		pumpDone:              make(chan struct{}),
+		cbCh:                  make(chan func(), callbackQueueSize),
+		cbStopCh:              make(chan struct{}),
+		cbDone:                make(chan struct{}),
+		closeDoneCh:           make(chan struct{}),
 	}
 
 	eng.stop = control.NewStopCoordinator(epochs, state, bus, control.StopHooks{
@@ -1859,8 +1862,10 @@ func (e *TutorEngine) validateAndPrepareObservation(
 		})
 		return domain.ObservationSnapshot{}, ErrSelfPollutedObservation
 	}
-	if in.ActiveWindow.IsSecureInput || in.ActiveWindow.SensitiveApp ||
-		(in.TopModalWindow != nil && (in.TopModalWindow.IsSecureInput || in.TopModalWindow.SensitiveApp)) {
+	isLockscreen := domain.IsOSLockscreenWindow(in.ActiveWindow) ||
+		(in.TopModalWindow != nil && domain.IsOSLockscreenWindow(*in.TopModalWindow))
+	if isLockscreen || (!e.allowSensitiveTargets && (in.ActiveWindow.IsSecureInput || in.ActiveWindow.SensitiveApp ||
+		(in.TopModalWindow != nil && (in.TopModalWindow.IsSecureInput || in.TopModalWindow.SensitiveApp)))) {
 		e.dispatchStop(control.StopRequest{
 			Source: control.StopSourceSensitiveWindow,
 			Mode:   control.StopModeSafetyPause,

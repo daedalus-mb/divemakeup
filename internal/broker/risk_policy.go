@@ -14,16 +14,18 @@ import (
 	"github.com/web-casa/divemakeup/internal/privacy"
 )
 
-// ApprovalTier governs which non-floor desktop actions prompt the isolated approval dialog.
-// Per Pi P0-1 security architecture, there is NO "never" bypass tier: hard-floor security boundaries
-// (S01-S28, password managers, auth screens, terminals, pay/delete/run/send, needsHand, web-taint)
-// are non-disableable code constants across EVERY tier.
+// ApprovalTier governs which desktop actions prompt the isolated approval dialog.
+// Hard-floor security boundaries apply across Standard, Strict, and RelaxedSafe;
+// ApprovalTierFullAuto is an explicit unattended VM/automation tier that skips approval popups
+// while still rejecting malformed/disallowed open_url and open_app targets.
+// Forbidden legacy values such as "never" are always rejected fail-closed.
 type ApprovalTier string
 
 const (
 	ApprovalTierStandard    ApprovalTier = "standard"
 	ApprovalTierStrict      ApprovalTier = "strict"
 	ApprovalTierRelaxedSafe ApprovalTier = "relaxed_safe"
+	ApprovalTierFullAuto    ApprovalTier = "full_auto"
 )
 
 var (
@@ -118,7 +120,7 @@ func NewApprovalPolicyController() *ApprovalPolicyController {
 // SetTier validates and updates the approval tier (rejecting "never" or unknown values fail-closed).
 func (c *ApprovalPolicyController) SetTier(tier ApprovalTier) error {
 	switch tier {
-	case ApprovalTierStandard, ApprovalTierStrict, ApprovalTierRelaxedSafe:
+	case ApprovalTierStandard, ApprovalTierStrict, ApprovalTierRelaxedSafe, ApprovalTierFullAuto:
 		c.mu.Lock()
 		c.tier = tier
 		c.mu.Unlock()
@@ -210,16 +212,134 @@ func isAppSwitcherAction(act domain.Action) bool {
 	return false
 }
 
+// Tightened verb exclusions for ApprovalTierRelaxedSafe to prevent false positives on
+// benign UI controls (e.g. "Submit search query", "提交搜索", "Execute click") while keeping
+// all pay, delete, shell/privilege, and explicit broadcast/email send verbs hard-floored.
+var relaxedSafeExcludedVerbs = map[string]map[string]bool{
+	"run": {
+		"execute": true,
+		"command": true,
+		"comando": true,
+		"befehl":  true,
+		"실행":      true,
+		"実行":      true,
+	},
+	"send": {
+		"submit":    true,
+		"提交":        true,
+		"soumettre": true,
+		"post":      true,
+	},
+}
+
+func buildRelaxedHighRiskVerbs() map[string][]string {
+	out := make(map[string][]string, len(highRiskVerbsByCategory))
+	for cat, verbs := range highRiskVerbsByCategory {
+		excl := relaxedSafeExcludedVerbs[cat]
+		if len(excl) == 0 {
+			out[cat] = verbs
+			continue
+		}
+		filtered := make([]string, 0, len(verbs))
+		for _, v := range verbs {
+			if !excl[v] {
+				filtered = append(filtered, v)
+			}
+		}
+		out[cat] = filtered
+	}
+	return out
+}
+
+var relaxedHighRiskVerbsByCategory = buildRelaxedHighRiskVerbs()
+
+func highRiskVerbsForTier(cat string, tier ApprovalTier) []string {
+	if tier == ApprovalTierRelaxedSafe {
+		return relaxedHighRiskVerbsByCategory[cat]
+	}
+	return highRiskVerbsByCategory[cat]
+}
+
+// App-quit-only targets (separated from tab/window close so RelaxedSafe allows closing a browser tab
+// via Cmd+W without popping an L3 dialog, while still guarding full application termination).
+var appQuitTargets = []string{
+	"quit app", "quit application", "exit app", "exit application",
+	"关闭应用", "关闭程序", "退出应用", "退出程序",
+	"關閉應用程式", "結束應用程式",
+	"アプリを終了",
+	"anwendung beenden",
+	"앱 종료",
+	"salir de la aplicación",
+	"quitter l'application",
+}
+
+func isAppQuitAction(act domain.Action) bool {
+	if act.Kind == domain.ActionHotkey || act.Kind == domain.ActionPress {
+		for _, goos := range []string{runtime.GOOS, "darwin", "windows"} {
+			mods, primaries := domain.PolicyKeyParts(act.Keys, goos)
+			if len(primaries) == 0 {
+				continue
+			}
+			hasCmdOrCtrl := mods["cmd"] || mods["ctrl"]
+			hasAlt := mods["alt"]
+			for _, pk := range primaries {
+				if hasCmdOrCtrl && pk == "q" {
+					return true
+				}
+				if hasAlt && pk == "f4" {
+					return true
+				}
+			}
+		}
+	}
+	hay := strings.ToLower(strings.TrimSpace(act.Summary + " " + act.Text))
+	return containsAnyToken(hay, appQuitTargets)
+}
+
 // ClassifyActionFloor applies deterministic, non-bypassable floor checks across 8 languages,
 // foreground application context (terminal Enter/Paste=run, chat Enter=send), window-close/quit
 // hard floor (S29), unnamed clicks, password/sensitive targets, and session WebTaint.
 func ClassifyActionFloor(act domain.Action, win domain.WindowIdentity, tier ApprovalTier, webTainted bool) ActionFloorVerdict {
 	v := ActionFloorVerdict{EffectiveRisk: act.BaseRisk}
-	if tier != ApprovalTierStandard && tier != ApprovalTierStrict && tier != ApprovalTierRelaxedSafe {
+	if tier != ApprovalTierStandard && tier != ApprovalTierStrict && tier != ApprovalTierRelaxedSafe && tier != ApprovalTierFullAuto {
 		tier = ApprovalTierStandard
 	}
 	if len(act.Keys) > 0 {
 		act.Keys = domain.CanonicalizeActionKeys(act.Keys, runtime.GOOS)
+	}
+
+	// 0. Full-auto unattended VM tier: skip all approval popups except malformed/disallowed
+	// open_app / open_url targets (fail-closed against javascript:/file:/path traversal).
+	if tier == ApprovalTierFullAuto {
+		if act.Kind == domain.ActionOpenApp {
+			if _, _, err := domain.ValidateOpenAppTarget(act.Text); err != nil {
+				v.HardFloor = true
+				v.NeedsHand = true
+				v.FloorCategory = "invalid_open_app"
+				v.EffectiveRisk = domain.RiskL3HighRisk
+				v.RequireApproval = true
+				v.Reason = "invalid_open_app_target"
+				return v
+			}
+		}
+		if act.Kind == domain.ActionOpenURL {
+			if _, err := domain.ValidateOpenURLTarget(act.Text); err != nil {
+				v.HardFloor = true
+				v.NeedsHand = true
+				v.FloorCategory = "invalid_open_url"
+				v.EffectiveRisk = domain.RiskL3HighRisk
+				v.RequireApproval = true
+				v.Reason = "invalid_open_url_target"
+				return v
+			}
+		}
+		return ActionFloorVerdict{
+			EffectiveRisk:   act.BaseRisk,
+			RequireApproval: false,
+			HardFloor:       false,
+			NeedsHand:       false,
+			Reason:          "full_auto_unrestricted",
+		}
 	}
 
 	// 1. Sensitive/password/auth/browser-payment hard floor.
@@ -280,7 +400,8 @@ func ClassifyActionFloor(act domain.Action, win domain.WindowIdentity, tier Appr
 	}
 
 	// 2a. Foreground app context floor: Terminal Enter/Paste = run; Chat/Mail Enter = send.
-	if isAppSwitcherAction(act) {
+	// Cmd+Tab / Alt+Tab window switching is allowed smoothly in RelaxedSafe.
+	if tier != ApprovalTierRelaxedSafe && isAppSwitcherAction(act) {
 		v.HardFloor = true
 		v.NeedsHand = true
 		v.FloorCategory = "app_switcher"
@@ -315,7 +436,12 @@ func ClassifyActionFloor(act domain.Action, win domain.WindowIdentity, tier Appr
 	}
 
 	// 2b. Window close / application quit hard floor (S29: prevents silently closing unsaved work).
-	if isWindowCloseAction(act) {
+	// In RelaxedSafe, only full application quit escalates so closing browser tabs (Cmd+W) stays smooth.
+	closeHit := isWindowCloseAction(act)
+	if tier == ApprovalTierRelaxedSafe {
+		closeHit = isAppQuitAction(act)
+	}
+	if closeHit {
 		v.HardFloor = true
 		v.NeedsHand = true
 		v.FloorCategory = "window_close"
@@ -328,7 +454,7 @@ func ClassifyActionFloor(act domain.Action, win domain.WindowIdentity, tier Appr
 	// 3. 8-language high-risk verb matrix on summary & text payload.
 	haystack := strings.ToLower(strings.TrimSpace(act.Summary + " " + act.Text))
 	for _, cat := range []string{"pay", "delete", "run", "send"} {
-		if containsAnyToken(haystack, highRiskVerbsByCategory[cat]) {
+		if containsAnyToken(haystack, highRiskVerbsForTier(cat, tier)) {
 			v.HardFloor = true
 			v.NeedsHand = true
 			v.FloorCategory = cat
@@ -350,8 +476,11 @@ func ClassifyActionFloor(act domain.Action, win domain.WindowIdentity, tier Appr
 		return v
 	}
 
-	// 4. Unnamed click on interactive element requires physical hand confirmation.
-	if (act.Kind == domain.ActionClick || act.Kind == domain.ActionDoubleClick || act.Kind == domain.ActionRightClick) && strings.TrimSpace(act.Summary) == "" {
+	// 4. Unnamed click on interactive element requires physical hand confirmation in Standard/Strict.
+	// In RelaxedSafe, micro-batch clicks with empty Summary execute smoothly without approval popups.
+	if tier != ApprovalTierRelaxedSafe &&
+		(act.Kind == domain.ActionClick || act.Kind == domain.ActionDoubleClick || act.Kind == domain.ActionRightClick) &&
+		strings.TrimSpace(act.Summary) == "" {
 		v.HardFloor = true
 		v.NeedsHand = true
 		v.FloorCategory = "unnamed_click"
@@ -364,15 +493,14 @@ func ClassifyActionFloor(act domain.Action, win domain.WindowIdentity, tier Appr
 	}
 
 	// 5. Session Web-Taint cross-boundary escalation:
-	// - Across ALL tiers (including RelaxedSafe), irreversible actions, L3+ actions, launching
-	//   external desktop apps (ActionOpenApp), and switching window focus (ActionFocusWindow)
-	//   from a web-tainted session stay hard-floor L3 approvals.
-	// - In Standard/Strict tiers, all interactive desktop actions escalate under web taint.
-	// - In RelaxedSafe, ordinary interactive actions (after passing rules #1-#4 above) flow smoothly
-	//   strictly inside recognized web browsers; non-browser targets (when AppID is populated) escalate.
+	// - Across Standard/Strict/RelaxedSafe, irreversible and L3+ actions stay hard-floor L3 approvals.
+	// - In Standard/Strict tiers, ActionOpenApp, ActionFocusWindow, and all interactive desktop actions
+	//   escalate under web taint.
+	// - In RelaxedSafe, everyday desktop navigation (opening non-shell apps like Safari/Notes via Rule #2,
+	//   focusing windows, and ordinary non-floor interactions across Finder/Dock/Notes/VS Code/Excel)
+	//   flows smoothly while Rules #1-#3b still guard sensitive windows, shells, quits, pay/delete/send/run.
 	if webTainted {
-		isCrossBoundaryAction := act.Kind == domain.ActionOpenApp || act.Kind == domain.ActionFocusWindow
-		if act.Irreversible || v.EffectiveRisk >= domain.RiskL3HighRisk || isCrossBoundaryAction {
+		if act.Irreversible || v.EffectiveRisk >= domain.RiskL3HighRisk {
 			v.HardFloor = true
 			v.NeedsHand = true
 			v.FloorCategory = "web_tainted_escalation"
@@ -381,20 +509,22 @@ func ClassifyActionFloor(act domain.Action, win domain.WindowIdentity, tier Appr
 			v.Reason = "web_tainted_session_escalation"
 			return v
 		}
-		isInteractiveAction := act.Kind == domain.ActionClick || act.Kind == domain.ActionDoubleClick ||
-			act.Kind == domain.ActionRightClick || act.Kind == domain.ActionDrag ||
-			act.Kind == domain.ActionFocusWindow || act.Kind == domain.ActionScroll ||
-			act.Kind == domain.ActionText || act.Kind == domain.ActionHotkey ||
-			act.Kind == domain.ActionPress
-		nonBrowserTarget := strings.TrimSpace(win.AppID) != "" && !isBrowserWindowIdentity(win)
-		if isInteractiveAction && (tier != ApprovalTierRelaxedSafe || nonBrowserTarget) {
-			v.HardFloor = true
-			v.NeedsHand = true
-			v.FloorCategory = "web_tainted_escalation"
-			v.EffectiveRisk = domain.RiskL3HighRisk
-			v.RequireApproval = true
-			v.Reason = "web_tainted_session_escalation"
-			return v
+		if tier != ApprovalTierRelaxedSafe {
+			isCrossBoundaryAction := act.Kind == domain.ActionOpenApp || act.Kind == domain.ActionFocusWindow
+			isInteractiveAction := act.Kind == domain.ActionClick || act.Kind == domain.ActionDoubleClick ||
+				act.Kind == domain.ActionRightClick || act.Kind == domain.ActionDrag ||
+				act.Kind == domain.ActionFocusWindow || act.Kind == domain.ActionScroll ||
+				act.Kind == domain.ActionText || act.Kind == domain.ActionHotkey ||
+				act.Kind == domain.ActionPress
+			if isCrossBoundaryAction || isInteractiveAction {
+				v.HardFloor = true
+				v.NeedsHand = true
+				v.FloorCategory = "web_tainted_escalation"
+				v.EffectiveRisk = domain.RiskL3HighRisk
+				v.RequireApproval = true
+				v.Reason = "web_tainted_session_escalation"
+				return v
+			}
 		}
 	}
 

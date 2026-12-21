@@ -1100,6 +1100,130 @@ func (m *OverlayManager) ClearExecutionVisual() {
 	}
 }
 
+// EffectiveActionMotion returns the resolved overlay action motion mode ("off", "subtle", or "full").
+func (m *OverlayManager) EffectiveActionMotion() string {
+	if m == nil {
+		return "off"
+	}
+	m.mu.RLock()
+	mode := resolveEffectiveActionMotion(m.actionMotionMode, m.reduceMotion)
+	m.mu.RUnlock()
+	return mode
+}
+
+// CurrentExecEventToken returns the latest monotonic execution event token.
+func (m *OverlayManager) CurrentExecEventToken() uint64 {
+	if m == nil {
+		return 0
+	}
+	m.mu.RLock()
+	tok := m.execEventToken
+	m.mu.RUnlock()
+	return tok
+}
+
+// CurrentExecutionVisual returns a deep-copied snapshot of the currently active ActionFeedbackVisual
+// across bound displays along with its display ID and monotonic execution event token.
+func (m *OverlayManager) CurrentExecutionVisual() (displayID string, fb *ActionFeedbackVisual, token uint64) {
+	if m == nil {
+		return "", nil, 0
+	}
+	m.mu.RLock()
+	token = m.execEventToken
+	ids := make([]string, 0, len(m.bindings))
+	for id := range m.bindings {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		b := m.bindings[id]
+		if cur := b.store.VisualOptions().ActionFeedback; cur != nil && isActiveActionPhase(cur.Phase) {
+			displayID = id
+			fb = cur
+			break
+		}
+	}
+	m.mu.RUnlock()
+	return displayID, fb, token
+}
+
+// UpdateCursorFollowFrame updates an active Option 1A mouse-following ActionFeedback frame
+// in-place (position, Catmull-Rom trail, speed, spin angle, cross-display handoff) and continuously
+// seeds lastExecPos so the next concrete pointer action glides from the live cursor origin —
+// without churning execEventToken or spawning/canceling animation goroutines at 60Hz.
+// Returns 0 when rejected as stale (brokerEpoch < execEpoch, mismatched expectedToken, off motion,
+// or unbound display).
+func (m *OverlayManager) UpdateCursorFollowFrame(brokerEpoch, expectedToken uint64, displayID string, fb *ActionFeedbackVisual) uint64 {
+	if m == nil || fb == nil || !isActiveActionPhase(fb.Phase) {
+		return 0
+	}
+	m.mu.Lock()
+	if brokerEpoch == 0 || brokerEpoch < m.execEpoch {
+		m.mu.Unlock()
+		return 0
+	}
+	if expectedToken != 0 && expectedToken != m.execEventToken {
+		m.mu.Unlock()
+		return 0
+	}
+	if resolveEffectiveActionMotion(m.actionMotionMode, m.reduceMotion) == "off" {
+		m.mu.Unlock()
+		return 0
+	}
+	targetID := strings.TrimSpace(displayID)
+	if targetID == "" {
+		ids := make([]string, 0, len(m.bindings))
+		for id := range m.bindings {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		if len(ids) > 0 {
+			targetID = ids[0]
+		}
+	}
+	if _, ok := m.bindings[targetID]; !ok {
+		m.mu.Unlock()
+		return 0
+	}
+	if brokerEpoch > m.execEpoch {
+		m.execEpoch = brokerEpoch
+	}
+	m.cancelAnimLocked()
+	prev := m.bindings[targetID].store.VisualOptions().ActionFeedback
+	if expectedToken == 0 || prev == nil || !prev.CursorFollow {
+		m.execEventToken++
+	}
+	tok := m.execEventToken
+
+	cloned := cloneActionFeedback(fb)
+	cloned.CursorFollow = true
+	if cloned.Target.Valid() {
+		m.lastExecPos = cloned.Target
+		m.lastExecDispID = targetID
+		m.hasLastExecPos = true
+	}
+
+	var toNotify []*OverlayStore
+	for id, b := range m.bindings {
+		b.store.setGhostCursorAndRipplesQuiet(nil, nil)
+		if id == targetID {
+			if b.store.setActionFeedbackQuiet(cloned) {
+				toNotify = append(toNotify, b.store)
+			}
+		} else {
+			if b.store.setActionFeedbackQuiet(nil) {
+				toNotify = append(toNotify, b.store)
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	for _, st := range uniqueStores(toNotify) {
+		st.notifySubscribers()
+	}
+	return tok
+}
+
 // ClearExecutionVisualIfToken atomically clears M1.5 actionFeedback across all bound stores
 // strictly when token is non-zero and still matches the latest execEventToken.
 func (m *OverlayManager) ClearExecutionVisualIfToken(token uint64) bool {

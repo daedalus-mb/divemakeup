@@ -238,7 +238,11 @@ func (p *Provider) Connect(_ context.Context, policy config.SessionPolicy) error
 		return fmt.Errorf("%w: model is required", ErrInvalidPolicy)
 	}
 	if !config.IsKeylessLocalEndpoint(baseURL, policy.AllowLANPlaintextHTTP()) {
-		has, err := p.opts.Secrets.Has(config.SecretKeyCustomAPIKey)
+		has, _, err := config.HasSecretWithFallback(
+			p.opts.Secrets,
+			config.SecretKeyCustomAPIKey,
+			config.VendorFallbackSecretKeyForURL(baseURL),
+		)
 		if err != nil {
 			p.closeEvents()
 			return err
@@ -352,7 +356,11 @@ func (p *Provider) runTurn(turnCtx, parentCtx context.Context, sid string, turnS
 		}
 		apiKey = localTok
 	} else {
-		apiKey, err = p.opts.Secrets.Get(config.SecretKeyCustomAPIKey)
+		apiKey, _, err = config.ResolveSecretWithFallback(
+			p.opts.Secrets,
+			config.SecretKeyCustomAPIKey,
+			config.VendorFallbackSecretKeyForURL(baseURL),
+		)
 		if err != nil {
 			if !p.isTurnSuperseded(turnSeq, in.Epoch) {
 				p.emitIfEpochValid(in.Epoch, realtime.Event{
@@ -463,15 +471,23 @@ func (p *Provider) runTurn(turnCtx, parentCtx context.Context, sid string, turnS
 		if len(in.Observation.Layout.Tiles) > 0 {
 			tileID = in.Observation.Layout.Tiles[0].DisplayID
 		}
+		textOnlyOmitted := false
 		if len(in.Observation.EncodedJPEG) > 0 {
-			encoded := base64.StdEncoding.EncodeToString(in.Observation.EncodedJPEG)
-			if len(encoded) <= MaxImageBase64Bytes {
-				jpegB64 = encoded
+			if config.IsKnownTextOnlyModel(model) {
+				textOnlyOmitted = true
+			} else {
+				encoded := base64.StdEncoding.EncodeToString(in.Observation.EncodedJPEG)
+				if len(encoded) <= MaxImageBase64Bytes {
+					jpegB64 = encoded
+				}
 			}
 		}
 		meta := fmt.Sprintf("[Screen observation_id=%s size=%.0fx%.0f", obsID, in.Observation.Layout.EncodedSize.Width, in.Observation.Layout.EncodedSize.Height)
 		if tileID != "" {
 			meta += fmt.Sprintf(" tile_id=%s", tileID)
+		}
+		if textOnlyOmitted {
+			meta += " screenshot=omitted_text_only_model"
 		}
 		meta += "]"
 		userText = meta + "\n" + userText
@@ -490,7 +506,7 @@ func (p *Provider) runTurn(turnCtx, parentCtx context.Context, sid string, turnS
 	var inTok, outTok int64
 	switch protocol {
 	case config.CustomProtocolAnthropic:
-		replyText, inTok, outTok, err = p.callAnthropic(turnCtx, baseURL, model, apiKey, sysPrompt, history, userText, jpegB64)
+		replyText, inTok, outTok, err = p.callAnthropic(turnCtx, sid, baseURL, model, apiKey, sysPrompt, history, userText, jpegB64)
 	case config.CustomProtocolOpenAIResponses:
 		replyText, inTok, outTok, err = p.callOpenAIResponses(turnCtx, sid, baseURL, model, apiKey, sysPrompt, history, userText, jpegB64)
 	default:
@@ -695,25 +711,25 @@ func (p *Provider) callOpenAI(ctx context.Context, sessionID, baseURL, model str
 		messages = append(messages, openAIChatMessage{Role: "user", Content: userText})
 	}
 
+	endpoint := buildEndpointPath(baseURL, "/chat/completions")
 	payloadObj := map[string]any{
 		"model":      model,
 		"messages":   messages,
 		"max_tokens": defaultMaxReplyTokens,
 	}
-	if config.IsOfficialOpenAIEndpoint(baseURL) {
+	if config.IsOfficialOpenAIEndpoint(endpoint) {
 		if key := config.StableAnonymousCacheKey("tutor", sessionID); key != "" {
 			payloadObj["prompt_cache_key"] = key
 		}
 	}
 	thinkingInjected := false
 	if p.opts.DisableThinking {
-		thinkingInjected = config.ApplyDisableThinkingPayload(payloadObj, baseURL, p.opts.LocalLLM)
+		thinkingInjected = config.ApplyDisableThinkingForModel(payloadObj, endpoint, model, p.opts.LocalLLM)
 	}
 	if eff := strings.ToLower(strings.TrimSpace(p.opts.ReasoningEffort)); eff != "" {
 		payloadObj["reasoning_effort"] = eff
 	}
 
-	endpoint := buildEndpointPath(baseURL, "/chat/completions")
 	doRequest := func(obj map[string]any) (int, []byte, error) {
 		bodyBytes, mErr := json.Marshal(obj)
 		if mErr != nil {
@@ -729,6 +745,9 @@ func (p *Provider) callOpenAI(ctx context.Context, sessionID, baseURL, model str
 				return 0, nil, errors.New("custom: API key contains invalid header characters")
 			}
 			req.Header.Set("Authorization", "Bearer "+string(trimmed))
+		}
+		if hk, hv, ok := config.OpenCodeSessionHeader(endpoint, "tutor", sessionID); ok {
+			req.Header.Set(hk, hv)
 		}
 		resp, dErr := p.httpClient.Do(req)
 		if dErr != nil {
@@ -746,10 +765,16 @@ func (p *Provider) callOpenAI(ctx context.Context, sessionID, baseURL, model str
 	if err != nil {
 		return "", nil, 0, 0, err
 	}
-	// At most ONE bounded compatibility retry without non-standard thinking fields if a strict third-party
-	// OpenAI-compatible gateway rejects them with HTTP 400 (Issue #10).
-	if statusCode == http.StatusBadRequest && thinkingInjected && ctx.Err() == nil {
+	// At most ONE bounded compatibility retry without non-standard thinking fields or temperature
+	// if a strict third-party OpenAI-compatible gateway rejects them with HTTP 400/422 (Issue #10, #17).
+	if (statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity) && thinkingInjected && ctx.Err() == nil {
 		config.StripDisableThinkingPayload(payloadObj)
+		delete(payloadObj, "temperature")
+		if config.IsOpenCodeEndpoint(endpoint) {
+			if _, has := payloadObj["reasoning_effort"]; !has {
+				payloadObj["reasoning_effort"] = "low"
+			}
+		}
 		statusCode, raw, err = doRequest(payloadObj)
 		if err != nil {
 			return "", nil, 0, 0, err
@@ -803,7 +828,7 @@ func flattenOpenAIContent(v any) string {
 	}
 }
 
-func (p *Provider) callAnthropic(ctx context.Context, baseURL, model string, apiKey []byte, sysPrompt string, history []chatHistoryItem, userText, jpegB64 string) (string, int64, int64, error) {
+func (p *Provider) callAnthropic(ctx context.Context, sessionID, baseURL, model string, apiKey []byte, sysPrompt string, history []chatHistoryItem, userText, jpegB64 string) (string, int64, int64, error) {
 	messages := make([]map[string]any, 0, len(history)+1)
 	for _, h := range history {
 		if strings.TrimSpace(h.Text) != "" {
@@ -856,6 +881,9 @@ func (p *Provider) callAnthropic(ctx context.Context, baseURL, model string, api
 			return "", 0, 0, errors.New("custom: API key contains invalid header characters")
 		}
 		req.Header.Set("x-api-key", string(trimmed))
+	}
+	if hk, hv, ok := config.OpenCodeSessionHeader(endpoint, "tutor", sessionID); ok {
+		req.Header.Set(hk, hv)
 	}
 
 	resp, err := p.httpClient.Do(req)
@@ -957,6 +985,9 @@ func (p *Provider) callOpenAIResponses(ctx context.Context, sessionID, baseURL, 
 			return "", 0, 0, errors.New("custom: API key contains invalid header characters")
 		}
 		req.Header.Set("Authorization", "Bearer "+string(trimmed))
+	}
+	if hk, hv, ok := config.OpenCodeSessionHeader(endpoint, "tutor", sessionID); ok {
+		req.Header.Set(hk, hv)
 	}
 
 	resp, err := p.httpClient.Do(req)
@@ -1134,6 +1165,9 @@ func ProbeConnectionWithPolicy(ctx context.Context, protocol config.CustomProtoc
 	} else if len(trimmedKey) > 0 {
 		req.Header.Set("Authorization", "Bearer "+string(trimmedKey))
 	}
+	if hk, hv, ok := config.OpenCodeSessionHeader(modelsURL, "probe", ""); ok {
+		req.Header.Set(hk, hv)
+	}
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -1174,9 +1208,13 @@ func ProbeConnectionWithPolicy(ctx context.Context, protocol config.CustomProtoc
 		})
 	default:
 		fallbackURL = buildEndpointPath(baseURL, "/chat/completions")
+		probeMaxTok := 1
+		if config.IsOpenCodeEndpoint(baseURL) {
+			probeMaxTok = 16
+		}
 		body, _ = json.Marshal(map[string]any{
 			"model":      m,
-			"max_tokens": 1,
+			"max_tokens": probeMaxTok,
 			"messages":   []map[string]string{{"role": "user", "content": "hi"}},
 		})
 	}
@@ -1192,6 +1230,9 @@ func ProbeConnectionWithPolicy(ctx context.Context, protocol config.CustomProtoc
 		}
 	} else if len(trimmedKey) > 0 {
 		req2.Header.Set("Authorization", "Bearer "+string(trimmedKey))
+	}
+	if hk, hv, ok := config.OpenCodeSessionHeader(fallbackURL, "probe", ""); ok {
+		req2.Header.Set(hk, hv)
 	}
 	resp2, err := client.Do(req2)
 	if err != nil {

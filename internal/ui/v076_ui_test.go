@@ -589,11 +589,26 @@ func TestV076_QuickSettingsDesiredHeightFor(t *testing.T) {
 	if got := QuickSettingsDesiredHeightFor(QSSafety, true, true, true); got != 190 {
 		t.Fatalf("MAS QSSafety with perm flag height=%d, want 190", got)
 	}
-	if got := QuickSettingsDesiredHeightFor(QSSafety, false, true, false); got != 320 {
-		t.Fatalf("Direct QSSafety without perm height=%d, want 320", got)
+	if got := QuickSettingsDesiredHeightFor(QSSafety, false, true, false); got != 356 {
+		t.Fatalf("Direct QSSafety without perm height=%d, want 356", got)
 	}
-	if got := QuickSettingsDesiredHeightFor(QSSafety, false, true, true); got != 376 {
-		t.Fatalf("Direct QSSafety with perm height=%d, want 376", got)
+	if got := QuickSettingsDesiredHeightFor(QSSafety, false, true, true); got != 412 {
+		t.Fatalf("Direct QSSafety with perm height=%d, want 412", got)
+	}
+	if got := QuickSettingsDesiredHeightWithConfirm(QSSafety, false, true, false, true); got != 464 {
+		t.Fatalf("Direct QSSafety confirming full_auto height=%d, want 464", got)
+	}
+	if got := QuickSettingsDesiredHeightWithConfirm(QSSafety, false, true, true, true); got != 520 {
+		t.Fatalf("Direct QSSafety perm + confirming full_auto height=%d, want 520", got)
+	}
+	if got := QuickSettingsDesiredHeightFor(QSRoot, true, false, false); got != 524 {
+		t.Fatalf("MAS QSRoot height=%d, want 524", got)
+	}
+	if got := QuickSettingsDesiredHeightFor(QSRoot, false, true, false); got != 608 {
+		t.Fatalf("Direct QSRoot height=%d, want 608", got)
+	}
+	if got := QuickSettingsDesiredHeightWithConfirm(QSRoot, false, true, false, true); got != 716 {
+		t.Fatalf("Direct QSRoot confirming full_auto height=%d, want 716", got)
 	}
 	if got := QuickSettingsDesiredHeightFor(QSAccess, false, false, false); got != 310 {
 		t.Fatalf("QSAccess without exec perm rows height=%d, want 310", got)

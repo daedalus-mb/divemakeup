@@ -147,9 +147,10 @@ type Watcher struct {
 	mouseButtonHeldCount     atomic.Int32
 	mouseButtonHeldSinceNano atomic.Int64 // monotonic offset from baseTime in ns; -1 when unset
 
-	approvalMu         sync.RWMutex
-	approvalUntil      time.Time
-	approvalWindowRect domain.Rect
+	approvalMu          sync.RWMutex
+	approvalUntil       time.Time
+	approvalWindowRect  domain.Rect
+	approvalPressInside bool
 
 	// Bounded, opt-in gentle mouse micro-jitter dead-zone (default 0 = disabled, Codex P0-1).
 	deadZoneMu        sync.Mutex
@@ -343,6 +344,7 @@ func (w *Watcher) isExpectedSourceTagArmed(now time.Time) bool {
 // Escape, keyboard input, clicks, and wheel events remain armed at all times.
 func (w *Watcher) SetApprovalInProgress(ttl time.Duration) {
 	w.approvalMu.Lock()
+	w.approvalPressInside = false
 	if ttl <= 0 {
 		w.approvalUntil = time.Time{}
 	} else {
@@ -359,6 +361,9 @@ func (w *Watcher) SetApprovalInProgress(ttl time.Duration) {
 // self-destruct the pending challenge while clicks outside or any keyboard/Esc input remain armed (ZCode H).
 func (w *Watcher) SetApprovalWindowRect(rect domain.Rect) {
 	w.approvalMu.Lock()
+	if !rect.Valid() || rect != w.approvalWindowRect {
+		w.approvalPressInside = false
+	}
 	w.approvalWindowRect = rect
 	w.approvalMu.Unlock()
 }
@@ -368,6 +373,13 @@ func (w *Watcher) ClearApprovalInProgress() {
 	w.approvalMu.Lock()
 	w.approvalUntil = time.Time{}
 	w.approvalWindowRect = domain.Rect{}
+	w.approvalPressInside = false
+	w.approvalMu.Unlock()
+}
+
+func (w *Watcher) clearApprovalPressInside() {
+	w.approvalMu.Lock()
+	w.approvalPressInside = false
 	w.approvalMu.Unlock()
 }
 
@@ -487,20 +499,31 @@ func (w *Watcher) absorbWithinGentleDeadZone(now time.Time, ev rawInputEvent) bo
 }
 
 func (w *Watcher) approvalExcludesPointer(now time.Time, ev rawInputEvent) bool {
-	w.approvalMu.RLock()
+	w.approvalMu.Lock()
+	defer w.approvalMu.Unlock()
 	until := w.approvalUntil
 	rect := w.approvalWindowRect
-	w.approvalMu.RUnlock()
 	if until.IsZero() || !now.Before(until) {
+		w.approvalPressInside = false
 		return false
 	}
-	if ev.kind == rawPointerMove {
+	switch ev.kind {
+	case rawPointerMove:
 		return true
+	case rawMouseClick:
+		inside := ev.hasPoint && rect.Valid() && rect.Contains(ev.point)
+		w.approvalPressInside = inside
+		return inside
+	case rawMouseDrag:
+		if w.approvalPressInside && ev.hasPoint && rect.Valid() && rect.Contains(ev.point) {
+			return true
+		}
+		// Once a drag leaves rect (or started outside), fail closed.
+		w.approvalPressInside = false
+		return false
+	default:
+		return false
 	}
-	if ev.kind == rawMouseClick && ev.hasPoint && rect.Valid() && rect.Contains(ev.point) {
-		return true
-	}
-	return false
 }
 
 // BeatCount returns the number of validated healthy heartbeats observed in the current run.
@@ -634,6 +657,15 @@ func (w *Watcher) Start(ctx context.Context, onSignal func(ports.TakeoverSignal)
 				// Even if Esc channel were saturated, latch fault immediately so broker stops fail-closed.
 				latchFault("escape queue overflow")
 			}
+			return
+		}
+		if ev.kind == rawPointerMove &&
+			w.MouseMode() == MouseModeCoexist &&
+			!w.IsMouseButtonHeld() &&
+			len(rawCh) >= cap(rawCh)/2 {
+			// Passive pointer moves are discarded in MouseModeCoexist when no mouse button is held;
+			// shed excess load before saturating rawCh so 1000Hz mice never starve deliberate inputs
+			// or latch a fatal permanent queue overflow fault.
 			return
 		}
 		select {
@@ -871,6 +903,7 @@ func (w *Watcher) processRawEvent(ev rawInputEvent) (ports.TakeoverSignal, bool)
 	}
 	switch ev.kind {
 	case rawMouseButtonUp:
+		w.clearApprovalPressInside()
 		w.markMouseButtonUp()
 		return ports.TakeoverSignal{}, false
 	case rawMouseClick:

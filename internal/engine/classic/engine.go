@@ -158,6 +158,7 @@ type Config struct {
 	MaxImageBytesPerTask   int64                                                                             // Optional per-task byte ceiling on screenshots passed to Planner (0 = unrestricted/planner-controlled).
 	InterStepSettleDelay   time.Duration                                                                     // Default 80ms between micro-batch sub-actions after click/hotkey/focus_window/open_app/open_url; negative disables delay.
 	PostScrollSettleDelay  time.Duration                                                                     // Default 170ms after ActionScroll before next capture; negative disables delay.
+	AllowSensitiveTargets  bool                                                                              // Allows observing/driving sensitive/secure-input targets in unattended full_auto VM mode (lockscreens remain blocked).
 	WaitApproval           func(ctx context.Context, actionID string, expectedEpoch uint64) (domain.ActionResult, error)
 	OnProgress             func(stage string, step int, detail string)
 }
@@ -286,7 +287,8 @@ func (e *Engine) captureSafeObservation(ctx context.Context, epoch uint64) (doma
 	if snap.SelfPolluted {
 		return domain.ObservationSnapshot{}, errors.New("classic: self-polluted capture frame blocked from model upload")
 	}
-	if snap.ActiveWindow.IsSecureInput || snap.ActiveWindow.SensitiveApp {
+	if domain.IsOSLockscreenWindow(snap.ActiveWindow) ||
+		(!e.cfg.AllowSensitiveTargets && (snap.ActiveWindow.IsSecureInput || snap.ActiveWindow.SensitiveApp)) {
 		return domain.ObservationSnapshot{}, errors.New("classic: sensitive app or secure input blocked from model upload")
 	}
 	if snap.ActiveWindow.Integrity == domain.IntegrityUnknown || snap.ActiveWindow.Integrity >= domain.IntegrityHigh {

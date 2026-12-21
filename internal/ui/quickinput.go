@@ -332,6 +332,7 @@ func (st *QuickInputState) desiredSize(reactive bool) (int, int) {
 		qsPage := QSRoot
 		showExecPermRows := runtime.GOOS == "darwin"
 		qsHasPermNeeded := false
+		qsConfirmingFullAuto := false
 		if st.QuickSettings != nil {
 			showExecPermRows = st.QuickSettings.ShowExecPermRows
 			if st.QuickSettings.Page != nil {
@@ -350,8 +351,15 @@ func (st *QuickInputState) desiredSize(reactive bool) (int, int) {
 				}
 				qsHasPermNeeded = strings.TrimSpace(raw) != ""
 			}
+			if !buildflags.DisableControlledExecution && st.QuickSettings.ConfirmingFullAuto != nil {
+				if reactive {
+					qsConfirmingFullAuto = st.QuickSettings.ConfirmingFullAuto.Get()
+				} else {
+					qsConfirmingFullAuto = st.QuickSettings.ConfirmingFullAuto.Peek()
+				}
+			}
 		}
-		h += islandSheetOuterGap + QuickSettingsDesiredHeightFor(qsPage, buildflags.DisableControlledExecution, showExecPermRows, qsHasPermNeeded)
+		h += islandSheetOuterGap + QuickSettingsDesiredHeightWithConfirm(qsPage, buildflags.DisableControlledExecution, showExecPermRows, qsHasPermNeeded, qsConfirmingFullAuto)
 	case IslandModeReply:
 		if w < islandSheetExpandedWidth {
 			w = islandSheetExpandedWidth
@@ -620,6 +628,11 @@ func RenderQuickInput(state *QuickInputState) {
 				state.StatusHint.Set(v070For(state.Lang.Get()).IslandEscStoppedHint)
 			}
 		case EscActionCloseDrawer:
+			if state.QuickSettings != nil && state.QuickSettings.ConfirmingFullAuto != nil && state.QuickSettings.ConfirmingFullAuto.Peek() {
+				state.QuickSettings.ConfirmingFullAuto.Set(false)
+				state.QuickSettings.fullAutoGesture.reset()
+				return
+			}
 			if state.Mode != nil {
 				state.Mode.Set(IslandModePrompt)
 			}

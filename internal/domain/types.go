@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // ShareMode explicitly declares what screen scope is authorized for outbound capture.
 // The zero value (ShareDisabled) MUST ALWAYS fail closed so uninitialized or cleared
@@ -133,6 +136,16 @@ type WindowIdentity struct {
 	IsModal              bool
 	IsSecureInput        bool
 	SensitiveApp         bool
+}
+
+// IsOSLockscreenWindow reports whether w represents a locked OS session or secure desktop
+// (macOS lockscreen, Windows winlogon/secure-desktop, Linux screen-locked or locked Wayland session).
+func IsOSLockscreenWindow(w WindowIdentity) bool {
+	id := strings.ToLower(strings.TrimSpace(w.WindowID))
+	if id == "lockscreen" || id == "winlogon" || id == "secure-desktop" || strings.HasPrefix(id, "screen-locked:") {
+		return true
+	}
+	return id == "wayland-desktop" && w.IsSecureInput
 }
 
 // SameInstance reports whether other refers to the exact same process and window instance,

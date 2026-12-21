@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/web-casa/divemakeup/internal/buildflags"
+	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/control"
 )
 
@@ -494,9 +495,21 @@ type execModeBadgeVisualSpec struct {
 	border s.Color
 }
 
+func execModeBadgeLabel(lang Language, execMode bool, tier string) string {
+	return execModeBadgeVisual(lang, execMode, tier).label
+}
+
 func execModeBadgeVisual(lang Language, execMode bool, tier string) execModeBadgeVisualSpec {
 	v := v076For(lang)
 	normTier := strings.ToLower(strings.TrimSpace(tier))
+	if execMode && normTier == string(config.ApprovalPolicyFullAuto) {
+		return execModeBadgeVisualSpec{
+			label:  v078For(lang).ModeBadgeFullAuto,
+			bg:     s.LightDark(s.Hex("#F5F3FF"), s.RGBA(124, 58, 237, 0.26)),
+			fg:     s.LightDark(s.Hex("#7C3AED"), s.Hex("#F5D0FE")),
+			border: s.LightDark(s.Hex("#F43F5E"), s.RGBA(244, 63, 94, 0.62)),
+		}
+	}
 	if execMode && normTier != "standard" && normTier != "strict" {
 		return execModeBadgeVisualSpec{
 			label:  v.ModeBadgeAuto,

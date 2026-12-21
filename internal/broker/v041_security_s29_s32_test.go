@@ -74,12 +74,28 @@ func TestV041SecurityMatrixS29ToS32(t *testing.T) {
 			{"fr_close_window", domain.Action{Kind: domain.ActionClick, Summary: "Fermer la fenêtre", BaseRisk: domain.RiskL1LowImpact}},
 		}
 		for _, tc := range cases {
-			v := ClassifyActionFloor(tc.act, safeWin, ApprovalTierRelaxedSafe, false)
+			v := ClassifyActionFloor(tc.act, safeWin, ApprovalTierStandard, false)
 			if !v.HardFloor || !v.NeedsHand || v.FloorCategory != "window_close" || v.EffectiveRisk != domain.RiskL3HighRisk {
-				t.Fatalf("%s: expected S29 window_close hard floor even in relaxed_safe, got %+v", tc.name, v)
+				t.Fatalf("%s: expected S29 window_close hard floor in standard, got %+v", tc.name, v)
 			}
 			if err := ValidateApprovalOrigin(v, OriginVoice); !errors.Is(err, ErrVoiceApprovalForbidden) {
 				t.Fatalf("%s: voice approval must be forbidden for window_close, got %v", tc.name, err)
+			}
+		}
+		// Full application quits stay hard-floored even in relaxed_safe.
+		for _, tc := range []struct {
+			name string
+			act  domain.Action
+		}{
+			{"cmd+q", domain.Action{Kind: domain.ActionHotkey, Keys: []string{"cmd", "q"}, BaseRisk: domain.RiskL1LowImpact}},
+			{"ctrl+q", domain.Action{Kind: domain.ActionHotkey, Keys: []string{"ctrl", "q"}, BaseRisk: domain.RiskL1LowImpact}},
+			{"alt+f4", domain.Action{Kind: domain.ActionHotkey, Keys: []string{"alt", "f4"}, BaseRisk: domain.RiskL1LowImpact}},
+			{"zh_cn_close_app", domain.Action{Kind: domain.ActionClick, Summary: "点击 关闭应用", BaseRisk: domain.RiskL1LowImpact}},
+			{"zh_tw_quit_app", domain.Action{Kind: domain.ActionClick, Summary: "結束應用程式", BaseRisk: domain.RiskL1LowImpact}},
+		} {
+			v := ClassifyActionFloor(tc.act, safeWin, ApprovalTierRelaxedSafe, false)
+			if !v.HardFloor || !v.NeedsHand || v.FloorCategory != "window_close" || v.EffectiveRisk != domain.RiskL3HighRisk {
+				t.Fatalf("%s: expected app quit hard floor in relaxed_safe, got %+v", tc.name, v)
 			}
 		}
 

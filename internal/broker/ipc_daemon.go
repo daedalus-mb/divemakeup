@@ -135,8 +135,12 @@ func NewDaemon(cfg DaemonConfig) (*Daemon, error) {
 			SessionID:            prompt.SessionID,
 			Epoch:                prompt.Epoch,
 			PrincipalID:          prompt.PrincipalID,
+			PrincipalRole:        prompt.PrincipalRole,
 			ActionID:             prompt.ActionID,
 			ActionDigest:         prompt.ActionDigest,
+			ActionKind:           prompt.ActionKind,
+			ActionTarget:         prompt.ActionTarget,
+			ProposerNote:         prompt.ProposerNote,
 			TargetWindowID:       prompt.TargetWindowID,
 			TargetAppID:          prompt.TargetAppID,
 			TargetTitle:          prompt.TargetTitle,
@@ -150,6 +154,8 @@ func NewDaemon(cfg DaemonConfig) (*Daemon, error) {
 			SensitiveRedacted:    prompt.SensitiveRedacted,
 			RequireScrollConfirm: prompt.RequireScrollConfirm,
 			Summary:              prompt.Summary,
+			Lang:                 prompt.Lang,
+			CurrentSafetyMode:    prompt.CurrentSafetyMode,
 			ExpiresAtUnix:        prompt.ExpiresAt.UTC().UnixMilli(),
 		}
 		if err := d.server.PushApprovalChallenge(payload); err != nil {
@@ -801,6 +807,7 @@ func (d *Daemon) handleIPC(ctx context.Context, vp ipc.VerifiedPrincipal, msgTyp
 			ChallengeNonce: req.ChallengeNonce,
 			Epoch:          req.Epoch,
 			Approved:       req.Approved,
+			SetSafetyMode:  req.SetSafetyMode,
 			SubmittedAt:    time.UnixMilli(req.SubmittedAtUnix).UTC(),
 		})
 		if err != nil {

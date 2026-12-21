@@ -4,6 +4,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -17,7 +18,7 @@ const (
 	QuickSettingsDrawerWidth = 368
 	// MaxCustomInstructionsRunes caps user-entered guidance instructions safely.
 	MaxCustomInstructionsRunes = 2000
-	defaultQuickSettingsVer    = "v0.7.8"
+	defaultQuickSettingsVer    = "v0.7.9"
 )
 
 // QuickSettingsPage identifies the active page inside the inline Quick Settings drawer.
@@ -101,6 +102,7 @@ type QuickSettingsState struct {
 	// Row 4: Safety
 	ExecMode               *ui.Signal[bool]
 	ApprovalTier           *ui.Signal[string]
+	ConfirmingFullAuto     *ui.Signal[bool]
 	LauncherConnected      *ui.Signal[bool]
 	ExecPermNeeded         *ui.Signal[string]
 	CloudConsentActive     *ui.Signal[bool]
@@ -110,6 +112,7 @@ type QuickSettingsState struct {
 	OnOpenExecPermSettings func(target string)
 	OnRetryEnableExec      func()
 	OnRevokeAIConsent      func()
+	fullAutoGesture        fullAutoConfirmGesture
 
 	// Row 5: Access
 	ShowExecPermRows     bool
@@ -172,6 +175,7 @@ func NewQuickSettingsStateWithLang(langSig *ui.Signal[Language]) *QuickSettingsS
 		EarconsEnabled:       ui.NewSignal(true),
 		ExecMode:             ui.NewSignal(false),
 		ApprovalTier:         ui.NewSignal("relaxed_safe"),
+		ConfirmingFullAuto:   ui.NewSignal(false),
 		LauncherConnected:    ui.NewSignal(false),
 		ExecPermNeeded:       ui.NewSignal(""),
 		CloudConsentActive:   ui.NewSignal(false),
@@ -267,6 +271,10 @@ func (st *QuickSettingsState) goPage(p QuickSettingsPage) {
 	if st == nil || st.Page == nil {
 		return
 	}
+	if st.ConfirmingFullAuto != nil && st.ConfirmingFullAuto.Peek() {
+		st.ConfirmingFullAuto.Set(false)
+	}
+	st.fullAutoGesture.reset()
 	st.Page.Set(p)
 	if st.OnPageChange != nil {
 		st.OnPageChange(p)
@@ -306,9 +314,10 @@ func (st *QuickSettingsState) applyCustomInstructions() {
 	st.customInstrPending = false
 }
 
-// QuickSettingsDesiredHeightFor returns the tight non-clipping height for a Quick Settings page
-// given build/platform capabilities and whether an execution permission banner is currently visible.
-func QuickSettingsDesiredHeightFor(page QuickSettingsPage, masReadOnly bool, showExecPermRows bool, hasPermNeeded bool) int {
+// QuickSettingsDesiredHeightWithConfirm returns the tight non-clipping height for a Quick Settings
+// page given build/platform capabilities, permission banner visibility, and whether the inline
+// Full Auto confirmation banner is expanded.
+func QuickSettingsDesiredHeightWithConfirm(page QuickSettingsPage, masReadOnly bool, showExecPermRows bool, hasPermNeeded bool, confirmingFullAuto bool) int {
 	switch page {
 	case QSYourAI:
 		return 418
@@ -320,10 +329,14 @@ func QuickSettingsDesiredHeightFor(page QuickSettingsPage, masReadOnly bool, sho
 		if masReadOnly {
 			return 190
 		}
+		h := 356
 		if hasPermNeeded {
-			return 376
+			h += 56
 		}
-		return 320
+		if confirmingFullAuto {
+			h += 108
+		}
+		return h
 	case QSAccess:
 		if !masReadOnly && showExecPermRows {
 			return 440
@@ -334,8 +347,21 @@ func QuickSettingsDesiredHeightFor(page QuickSettingsPage, masReadOnly bool, sho
 	case QSMore:
 		return 440
 	default:
-		return 524 // 8 crisp rows matching ~/jietu/002.png + compact motion cycle control with >= 13px typography.
+		if masReadOnly {
+			return 524 // 8 crisp rows matching ~/jietu/002.png + compact motion cycle control with >= 13px typography.
+		}
+		h := 608 // Inline 4-mode Operation Safety selector + 1-line summary on QSRoot.
+		if confirmingFullAuto {
+			h += 108
+		}
+		return h
 	}
+}
+
+// QuickSettingsDesiredHeightFor returns the tight non-clipping height for a Quick Settings page
+// given build/platform capabilities and whether an execution permission banner is currently visible.
+func QuickSettingsDesiredHeightFor(page QuickSettingsPage, masReadOnly bool, showExecPermRows bool, hasPermNeeded bool) int {
+	return QuickSettingsDesiredHeightWithConfirm(page, masReadOnly, showExecPermRows, hasPermNeeded, false)
 }
 
 // QuickSettingsDesiredHeight returns the tight non-clipping height for each drawer page.
@@ -385,7 +411,7 @@ func RenderQuickSettings(state *QuickSettingsState) {
 		return
 	}
 	rad := ActiveRadiusSpec()
-	ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(QuickSettingsDesiredHeight(QSRoot))).Children(func() {
+	ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(QuickSettingsDesiredHeightWithConfirm(QSRoot, buildflags.DisableControlledExecution, runtime.GOOS == "darwin", true, true))).Children(func() {
 		ui.Column().Style(
 			s.Width(s.Fill),
 			s.Padding(s.Pad(4, 6, 8, 6)),
@@ -529,24 +555,16 @@ func renderQSRoot(state *QuickSettingsState, rad RadiusSpec) {
 	renderQSRow(voiceTitle, voiceSub, tokInkMuted, "", rad, func() { state.goPage(QSVoice) })
 	renderGlacierDivider()
 
-	// Row 4: Safety
-	safetyTitle, safetySub, safetyColor := v.QSSafety, v.QSSafetyRO, tokInkMuted
-	if !buildflags.DisableControlledExecution && state.ExecMode != nil && state.ExecMode.Get() {
-		v76 := v076For(lang)
-		tier := ""
-		if state.ApprovalTier != nil {
-			tier = strings.ToLower(strings.TrimSpace(state.ApprovalTier.Get()))
+	// Row 4: Safety (inline 4-mode selector on direct builds; compact read-only row on MAS builds)
+	if buildflags.DisableControlledExecution {
+		safetyTitle, safetySub, safetyColor := v.QSSafety, v.QSSafetyRO, tokInkMuted
+		if state.CloudConsentActive != nil && state.CloudConsentActive.Get() {
+			safetySub = v.QSSafetyROCloud
 		}
-		if tier == "" || tier == string(config.ApprovalPolicyRelaxedSafe) {
-			safetySub = v76.QSSafetyAuto
-		} else {
-			safetySub = v76.QSSafetyApproval
-		}
-		safetyColor = tokStatusWarnFg
-	} else if state.CloudConsentActive != nil && state.CloudConsentActive.Get() {
-		safetySub = v.QSSafetyROCloud
+		renderQSRow(safetyTitle, safetySub, safetyColor, "", rad, func() { state.goPage(QSSafety) })
+	} else {
+		renderSafetyModeSelector(state, rad, lang, true)
 	}
-	renderQSRow(safetyTitle, safetySub, safetyColor, "", rad, func() { state.goPage(QSSafety) })
 	renderGlacierDivider()
 
 	// Row 5: Access
@@ -915,6 +933,286 @@ func renderQSVoice(state *QuickSettingsState, rad RadiusSpec) {
 	})
 }
 
+type fullAutoConfirmGesture struct {
+	pressed       bool
+	releasedReady bool
+	releasedAt    time.Time
+}
+
+func (g *fullAutoConfirmGesture) reset() {
+	if g == nil {
+		return
+	}
+	g.pressed = false
+	g.releasedReady = false
+	g.releasedAt = time.Time{}
+}
+
+func (g *fullAutoConfirmGesture) handlePointer(ev ui.PointerEvent) {
+	if g == nil {
+		return
+	}
+	switch ev.Kind {
+	case ui.PointerPress:
+		if ev.Button == 0 {
+			g.pressed = true
+			g.releasedReady = false
+			g.releasedAt = time.Time{}
+		} else {
+			g.reset()
+		}
+	case ui.PointerRelease:
+		if ev.Button == 0 && g.pressed {
+			g.pressed = false
+			g.releasedReady = true
+			g.releasedAt = time.Now()
+		} else {
+			g.reset()
+		}
+	case ui.PointerCancel:
+		g.reset()
+	}
+}
+
+func (g *fullAutoConfirmGesture) consumeClick() bool {
+	if g == nil || !g.releasedReady {
+		g.reset()
+		return false
+	}
+	elapsed := time.Since(g.releasedAt)
+	g.reset()
+	return elapsed >= 0 && elapsed <= 250*time.Millisecond
+}
+
+func renderFullAutoConfirmBanner(lang Language, rad RadiusSpec, gesture *fullAutoConfirmGesture, onCancel, onConfirm func()) {
+	v78 := v078For(lang)
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Padding(s.Pad(8, 10)),
+		s.Gap(8),
+		s.Radius(rad.Input),
+		s.Background(tokStatusWarnBg),
+		s.BorderWidth(1),
+		s.BorderColor(s.LightDark(s.Hex("#FDE68A"), s.RGBA(245, 158, 11, 0.38))),
+	).Children(func() {
+		ui.Text(v78.FullAutoConfirmBody).Style(
+			s.FontSize(12),
+			s.TextColor(tokStatusWarnFg),
+		)
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Justify(s.End)).Children(func() {
+			ui.Row().Style(
+				styleGhostPillBtn,
+				s.Padding(s.Pad(5, 10)),
+				s.Radius(rad.Button),
+				s.NoShrink(true),
+			).Label(v78.FullAutoConfirmCancel).OnClick(func() {
+				if gesture != nil {
+					gesture.reset()
+				}
+				if onCancel != nil {
+					onCancel()
+				}
+			}).Children(func() {
+				ui.Text(v78.FullAutoConfirmCancel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+			})
+			ui.Row().Style(
+				s.Padding(s.Pad(5, 12)),
+				s.Radius(rad.Button),
+				s.NoShrink(true),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Background(s.Hex("#7C3AED")),
+				s.BorderWidth(1),
+				s.BorderColor(s.Hex("#F43F5E")),
+				s.Cursor(s.CursorPointer),
+				s.Pressed(s.Scale(0.97)),
+			).Label(v78.FullAutoConfirmBtn).OnKey(func(k ui.KeyEvent) bool {
+				if k.Key == ui.KeyEnter || k.Key == ui.KeySpace {
+					if gesture != nil {
+						gesture.reset()
+					}
+					return true
+				}
+				return false
+			}).OnKeyUp(func(k ui.KeyEvent) bool {
+				if k.Key == ui.KeyEnter || k.Key == ui.KeySpace {
+					if gesture != nil {
+						gesture.reset()
+					}
+					return true
+				}
+				return false
+			}).OnFocus(func(focused bool) {
+				if !focused && gesture != nil {
+					gesture.reset()
+				}
+			}).OnPointer(func(ev ui.PointerEvent) {
+				if gesture != nil {
+					gesture.handlePointer(ev)
+				}
+			}).OnClick(func() {
+				if gesture != nil && !gesture.consumeClick() {
+					return
+				}
+				if onConfirm != nil {
+					onConfirm()
+				}
+			}).Children(func() {
+				ui.Text(v78.FullAutoConfirmBtn).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+			})
+		})
+	})
+}
+
+func renderSafetyModeSelector(state *QuickSettingsState, rad RadiusSpec, lang Language, showHeader bool) {
+	v := v070For(lang)
+	v76 := v076For(lang)
+	v78 := v078For(lang)
+
+	execOn := state.ExecMode != nil && state.ExecMode.Get()
+	rawTier := ""
+	if state.ApprovalTier != nil {
+		rawTier = strings.ToLower(strings.TrimSpace(state.ApprovalTier.Get()))
+	}
+	curTier := config.ApprovalPolicyTier(normalizeKnownApprovalTier(rawTier))
+	isFullAuto := execOn && curTier == config.ApprovalPolicyFullAuto
+	isAuto := execOn && (rawTier == "" || rawTier == string(config.ApprovalPolicyRelaxedSafe))
+	isApproval := execOn && !isFullAuto && !isAuto
+	isReadOnly := !execOn
+
+	approvalTier := curTier
+	if approvalTier != config.ApprovalPolicyStandard && approvalTier != config.ApprovalPolicyStrict {
+		approvalTier = config.ApprovalPolicyStandard
+	}
+
+	var activeSummary string
+	switch {
+	case isFullAuto:
+		activeSummary = v78.SafetySummaryFullAuto
+	case isAuto:
+		activeSummary = v78.SafetySummaryAuto
+	case isApproval:
+		activeSummary = v78.SafetySummaryApproval
+	default:
+		activeSummary = v78.SafetySummaryReadOnly
+	}
+
+	confirming := state.ConfirmingFullAuto != nil && state.ConfirmingFullAuto.Get()
+
+	outerPad := s.Pad(0)
+	if showHeader {
+		outerPad = s.Pad(8, 12)
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Padding(outerPad), s.Gap(6)).Children(func() {
+		if showHeader {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Gap(6),
+				s.Align(s.Center),
+				s.Radius(rad.Input),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(tokSurfaceHover)),
+			).Label(v.QSSafety).OnClick(func() {
+				state.goPage(QSSafety)
+			}).Children(func() {
+				ui.Text(v.QSSafety).Style(
+					s.FontSize(14),
+					s.FontWeight(s.Medium),
+					s.TextColor(tokInkPrimary),
+					s.NoWrap(true),
+				)
+				ui.Spacer()
+				ui.Icon(qsChevronRight).Style(s.Width(14), s.Height(14), s.TextColor(tokInkMuted), s.NoShrink(true))
+			})
+		}
+
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Padding(2),
+			s.Gap(2),
+			s.Radius(rad.Segment),
+			s.Background(tokSurfaceSubtle),
+			s.BorderWidth(1),
+			s.BorderColor(tokBorder),
+		).Children(func() {
+			seg := func(label string, active bool, spec execModeBadgeVisualSpec, onTap func()) {
+				bg := s.Transparent
+				fg := tokInkSecondary
+				border := s.Transparent
+				fw := s.Medium
+				if active {
+					bg = spec.bg
+					fg = spec.fg
+					border = spec.border
+					fw = s.Semibold
+				}
+				ui.Box().Style(
+					s.Grow(1),
+					s.Padding(s.Pad(5, 4)),
+					s.Radius(max(rad.Segment-2, 4)),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Background(bg),
+					s.BorderWidth(1),
+					s.BorderColor(border),
+					s.Cursor(s.CursorPointer),
+					motionState,
+				).Label(label).OnClick(onTap).Children(func() {
+					ui.Text(label).Style(s.FontSize(12), s.FontWeight(fw), s.TextColor(fg), s.NoWrap(true))
+				})
+			}
+			applyDirect := func(mode config.ExecutionStartupMode, nextTier config.ApprovalPolicyTier) {
+				if state.ConfirmingFullAuto != nil {
+					state.ConfirmingFullAuto.Set(false)
+				}
+				state.fullAutoGesture.reset()
+				if state.OnSelectExecPreset != nil {
+					state.OnSelectExecPreset(mode, nextTier)
+				}
+			}
+			seg(v78.ModeBadgeFullAuto, isFullAuto, execModeBadgeVisual(lang, true, string(config.ApprovalPolicyFullAuto)), func() {
+				if isFullAuto {
+					return
+				}
+				state.fullAutoGesture.reset()
+				if state.ConfirmingFullAuto != nil {
+					state.ConfirmingFullAuto.Set(true)
+				}
+			})
+			seg(v76.ModeBadgeAuto, isAuto, execModeBadgeVisual(lang, true, string(config.ApprovalPolicyRelaxedSafe)), func() {
+				applyDirect(config.ExecutionModeAuto, config.ApprovalPolicyRelaxedSafe)
+			})
+			seg(v76.ModeBadgeApproval, isApproval, execModeBadgeVisual(lang, true, string(approvalTier)), func() {
+				applyDirect(config.ExecutionModeApproval, approvalTier)
+			})
+			seg(v76.ModeBadgeReadOnly, isReadOnly, execModeBadgeVisual(lang, false, string(curTier)), func() {
+				applyDirect(config.ExecutionModeReadOnly, curTier)
+			})
+		})
+
+		ui.Text(activeSummary).Style(
+			s.FontSize(12),
+			s.TextColor(tokInkMuted),
+			s.MaxLines(2),
+		)
+
+		if confirming {
+			renderFullAutoConfirmBanner(lang, rad, &state.fullAutoGesture, func() {
+				if state.ConfirmingFullAuto != nil {
+					state.ConfirmingFullAuto.Set(false)
+				}
+			}, func() {
+				if state.ConfirmingFullAuto != nil {
+					state.ConfirmingFullAuto.Set(false)
+				}
+				if state.OnSelectExecPreset != nil {
+					state.OnSelectExecPreset(config.ExecutionModeAuto, config.ApprovalPolicyFullAuto)
+				}
+			})
+		}
+	})
+}
+
 func renderQSSafety(state *QuickSettingsState, rad RadiusSpec) {
 	lang := state.effectiveLang()
 	v := v070For(lang)
@@ -941,65 +1239,7 @@ func renderQSSafety(state *QuickSettingsState, rad RadiusSpec) {
 				ui.Text(v76.ExecMASReadOnlyNote).Style(s.FontSize(CaptionFontSize), s.TextColor(tokInkSecondary))
 			})
 		} else {
-			execOn := state.ExecMode != nil && state.ExecMode.Get()
-			rawTier := ""
-			if state.ApprovalTier != nil {
-				rawTier = strings.ToLower(strings.TrimSpace(state.ApprovalTier.Get()))
-			}
-			isAuto := execOn && (rawTier == "" || rawTier == string(config.ApprovalPolicyRelaxedSafe))
-			isApproval := execOn && !isAuto
-			isReadOnly := !execOn
-
-			curTier := config.ApprovalPolicyTier(normalizeKnownApprovalTier(rawTier))
-			approvalTier := curTier
-			if approvalTier != config.ApprovalPolicyStandard && approvalTier != config.ApprovalPolicyStrict {
-				approvalTier = config.ApprovalPolicyStandard
-			}
-
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Padding(3),
-				s.Gap(3),
-				s.Radius(rad.Segment),
-				s.Background(tokSurfaceSubtle),
-				s.BorderWidth(1),
-				s.BorderColor(tokBorder),
-			).Children(func() {
-				seg := func(label string, active bool, activeSpec execModeBadgeVisualSpec, mode config.ExecutionStartupMode, nextTier config.ApprovalPolicyTier) {
-					bg := s.Transparent
-					fg := tokInkSecondary
-					border := s.Transparent
-					fw := s.Medium
-					if active {
-						bg = activeSpec.bg
-						fg = activeSpec.fg
-						border = activeSpec.border
-						fw = s.Semibold
-					}
-					ui.Box().Style(
-						s.Grow(1),
-						s.MinWidth(0),
-						s.Padding(s.Pad(6, 6)),
-						s.Radius(max(rad.Segment-2, 4)),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Background(bg),
-						s.BorderWidth(1),
-						s.BorderColor(border),
-						s.Cursor(s.CursorPointer),
-						motionState,
-					).Label(label).OnClick(func() {
-						if state.OnSelectExecPreset != nil {
-							state.OnSelectExecPreset(mode, nextTier)
-						}
-					}).Children(func() {
-						ui.Text(label).Style(s.FontSize(CaptionFontSize), s.FontWeight(fw), s.TextColor(fg), s.NoWrap(true))
-					})
-				}
-				seg(v76.ModeBadgeAuto, isAuto, execModeBadgeVisual(lang, true, string(config.ApprovalPolicyRelaxedSafe)), config.ExecutionModeAuto, config.ApprovalPolicyRelaxedSafe)
-				seg(v76.ModeBadgeApproval, isApproval, execModeBadgeVisual(lang, true, string(approvalTier)), config.ExecutionModeApproval, approvalTier)
-				seg(v76.ModeBadgeReadOnly, isReadOnly, execModeBadgeVisual(lang, false, string(curTier)), config.ExecutionModeReadOnly, curTier)
-			})
+			renderSafetyModeSelector(state, rad, lang, false)
 
 			if state.ExecPermNeeded != nil {
 				if target := normalizeExecPermTarget(state.ExecPermNeeded.Get()); target != "" {

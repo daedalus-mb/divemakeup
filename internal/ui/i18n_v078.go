@@ -43,6 +43,15 @@ type v078Copy struct {
 	MouseTakeoverCoexistDesc       string
 	MouseTakeoverStrict            string
 	MouseTakeoverStrictDesc        string
+	// v0.7.9 4-mode Operation Safety (Full Auto / AI Auto / Approval / Read-Only)
+	ModeBadgeFullAuto     string
+	SafetySummaryFullAuto string
+	SafetySummaryAuto     string
+	SafetySummaryApproval string
+	SafetySummaryReadOnly string
+	FullAutoConfirmBody   string
+	FullAutoConfirmCancel string
+	FullAutoConfirmBtn    string
 }
 
 var v078Catalog = map[Language]v078Copy{
@@ -85,6 +94,14 @@ var v078Catalog = map[Language]v078Copy{
 		MouseTakeoverCoexistDesc:       "移动鼠标不中断，按 Esc、键盘或点击中断",
 		MouseTakeoverStrict:            "严格模式",
 		MouseTakeoverStrictDesc:        "移动鼠标立即中断当前操作",
+		ModeBadgeFullAuto:              "全开放",
+		SafetySummaryFullAuto:          "100% 纯 AI 自动操作，跳过全部审批弹窗（适合 VM / 沙箱，按 Esc 随时急停）",
+		SafetySummaryAuto:              "常规应用与浏览器直接操作，仅终端、支付、删除等高危动作弹窗确认",
+		SafetySummaryApproval:          "关键交互操作前弹窗由你确认",
+		SafetySummaryReadOnly:          "仅看屏与语音白板指导，不控制鼠标键盘",
+		FullAutoConfirmBody:            "全开放将免除一切审批弹窗并关闭敏感窗口画面遮罩（以便在 VM 内操作密码/管理员提示），仅建议虚拟机/沙箱开启，按 Esc 随时急停。",
+		FullAutoConfirmCancel:          "取消",
+		FullAutoConfirmBtn:             "确认开启全开放",
 	},
 	LangZHTW: {
 		ThinkingOverlayBadge:           "思考中…",
@@ -125,6 +142,14 @@ var v078Catalog = map[Language]v078Copy{
 		MouseTakeoverCoexistDesc:       "移動滑鼠不中斷，按 Esc、鍵盤或點擊中斷",
 		MouseTakeoverStrict:            "嚴格模式",
 		MouseTakeoverStrictDesc:        "移動滑鼠立即中斷目前操作",
+		ModeBadgeFullAuto:              "全開放",
+		SafetySummaryFullAuto:          "100% 純 AI 自動操作，跳過全部審批彈窗（適合 VM / 沙箱，按 Esc 隨時急停）",
+		SafetySummaryAuto:              "一般應用與瀏覽器直接操作，僅終端機、付款、刪除等高危動作彈窗確認",
+		SafetySummaryApproval:          "關鍵互動操作前彈窗由你確認",
+		SafetySummaryReadOnly:          "僅看畫面與語音白板指導，不控制滑鼠鍵盤",
+		FullAutoConfirmBody:            "全開放將免除一切審批彈窗並關閉敏感視窗畫面遮罩（以便在 VM 內操作密碼/管理員提示），僅建議虛擬機/沙箱開啟，按 Esc 隨時急停。",
+		FullAutoConfirmCancel:          "取消",
+		FullAutoConfirmBtn:             "確認開啟全開放",
 	},
 	LangEN: {
 		ThinkingOverlayBadge:           "Thinking…",
@@ -165,6 +190,14 @@ var v078Catalog = map[Language]v078Copy{
 		MouseTakeoverCoexistDesc:       "Mouse moves won't stop; Esc, keys, or clicks stop",
 		MouseTakeoverStrict:            "Strict",
 		MouseTakeoverStrictDesc:        "Any mouse move stops AI execution immediately",
+		ModeBadgeFullAuto:              "Full Auto",
+		SafetySummaryFullAuto:          "100% autonomous AI control with zero approval popups (ideal for VMs; Esc stops anytime)",
+		SafetySummaryAuto:              "Operates everyday apps & browsers directly; prompts only for terminal, payment, or delete",
+		SafetySummaryApproval:          "Asks for your approval before desktop actions",
+		SafetySummaryReadOnly:          "Screen & voice guidance only; never controls mouse or keyboard",
+		FullAutoConfirmBody:            "Full Auto skips all approval popups and disables sensitive-window masking so AI can operate password/admin prompts inside VMs (press Esc anytime to stop).",
+		FullAutoConfirmCancel:          "Cancel",
+		FullAutoConfirmBtn:             "Enable Full Auto",
 	},
 	LangJA: {
 		ThinkingOverlayBadge:           "思考中…",
@@ -205,6 +238,14 @@ var v078Catalog = map[Language]v078Copy{
 		MouseTakeoverCoexistDesc:       "移動では停止せず、Esc・キー・クリックで停止",
 		MouseTakeoverStrict:            "厳格モード",
 		MouseTakeoverStrictDesc:        "マウス移動で即座に AI 操作を停止",
+		ModeBadgeFullAuto:              "完全自動",
+		SafetySummaryFullAuto:          "承認ポップアップなしの完全自動 AI 操作（VM・サンドボックス向け、Esc で即停止）",
+		SafetySummaryAuto:              "通常アプリやブラウザは直接操作し、ターミナル・決済・削除のみ確認を求めます",
+		SafetySummaryApproval:          "主なデスクトップ操作の前に承認を求めます",
+		SafetySummaryReadOnly:          "画面と音声の案内のみ。マウスやキーボードは操作しません",
+		FullAutoConfirmBody:            "完全自動は承認ポップアップを省略し、機密ウィンドウの画面マスクを解除します（VM内のパスワード/管理者操作用。Escで即停止）。",
+		FullAutoConfirmCancel:          "キャンセル",
+		FullAutoConfirmBtn:             "完全自動を有効化",
 	},
 	LangDE: {
 		ThinkingOverlayBadge:           "Denkt nach…",
@@ -245,6 +286,14 @@ var v078Catalog = map[Language]v078Copy{
 		MouseTakeoverCoexistDesc:       "Mausbewegung stoppt nicht; Esc, Tasten oder Klicks stoppen",
 		MouseTakeoverStrict:            "Strikt",
 		MouseTakeoverStrictDesc:        "Mausbewegung stoppt AI sofort",
+		ModeBadgeFullAuto:              "Vollautomatisch",
+		SafetySummaryFullAuto:          "100 % autonome KI-Steuerung ohne Freigabe-Popups (ideal für VMs; Esc stoppt jederzeit)",
+		SafetySummaryAuto:              "Bedient normale Apps & Browser direkt; fragt nur bei Terminal, Zahlung oder Löschen",
+		SafetySummaryApproval:          "Fragt vor Desktop-Aktionen nach deiner Freigabe",
+		SafetySummaryReadOnly:          "Nur Bildschirm- & Sprachhilfe; steuert nie Maus oder Tastatur",
+		FullAutoConfirmBody:            "Vollautomatisch überspringt alle Freigaben und deaktiviert die Maskierung sensibler Fenster für Passwort-/Admin-Dialoge in VMs (Esc stoppt sofort).",
+		FullAutoConfirmCancel:          "Abbrechen",
+		FullAutoConfirmBtn:             "Vollauto aktivieren",
 	},
 	LangKO: {
 		ThinkingOverlayBadge:           "생각 중…",
@@ -285,6 +334,14 @@ var v078Catalog = map[Language]v078Copy{
 		MouseTakeoverCoexistDesc:       "마우스 이동은 유지, Esc·키·클릭 시 중단",
 		MouseTakeoverStrict:            "엄격 모드",
 		MouseTakeoverStrictDesc:        "마우스 이동 시 즉시 AI 작업 중단",
+		ModeBadgeFullAuto:              "완전 자동",
+		SafetySummaryFullAuto:          "승인 팝업 없는 100% 자율 AI 조작 (VM·샌드박스 권장, Esc로 언제든 중지)",
+		SafetySummaryAuto:              "일반 앱·브라우저는 바로 조작하고 터미널·결제·삭제만 확인을 요청합니다",
+		SafetySummaryApproval:          "주요 데스크톱 작업 전 승인을 요청합니다",
+		SafetySummaryReadOnly:          "화면 및 음성 안내만 제공하며 마우스·키보드는 조작하지 않습니다",
+		FullAutoConfirmBody:            "완전 자동은 모든 승인 팝업을 생략하고 민감 창 화면 가림을 해제합니다(VM 내 비밀번호/관리자 창 조작 용도, Esc로 즉시 중지).",
+		FullAutoConfirmCancel:          "취소",
+		FullAutoConfirmBtn:             "완전 자동 켜기",
 	},
 	LangES: {
 		ThinkingOverlayBadge:           "Pensando…",
@@ -325,6 +382,14 @@ var v078Catalog = map[Language]v078Copy{
 		MouseTakeoverCoexistDesc:       "Mover no detiene; Esc, teclado o clic sí detienen",
 		MouseTakeoverStrict:            "Estricto",
 		MouseTakeoverStrictDesc:        "Mover el ratón detiene la IA de inmediato",
+		ModeBadgeFullAuto:              "Auto total",
+		SafetySummaryFullAuto:          "Control IA 100 % autónomo sin ventanas de aprobación (ideal para VMs; Esc detiene siempre)",
+		SafetySummaryAuto:              "Opera apps y navegadores directamente; solo confirma terminal, pagos o borrados",
+		SafetySummaryApproval:          "Pide tu aprobación antes de ejecutar acciones",
+		SafetySummaryReadOnly:          "Solo guía de pantalla y voz; nunca controla ratón ni teclado",
+		FullAutoConfirmBody:            "Auto total omite las aprobaciones y desactiva el ocultamiento de ventanas sensibles para contraseñas/admin en VMs (Esc detiene siempre).",
+		FullAutoConfirmCancel:          "Cancelar",
+		FullAutoConfirmBtn:             "Activar auto total",
 	},
 	LangFR: {
 		ThinkingOverlayBadge:           "Réflexion…",
@@ -365,6 +430,14 @@ var v078Catalog = map[Language]v078Copy{
 		MouseTakeoverCoexistDesc:       "Bouger n'arrête pas ; Échap, clavier ou clic arrêtent",
 		MouseTakeoverStrict:            "Strict",
 		MouseTakeoverStrictDesc:        "Tout mouvement de souris arrête l'IA",
+		ModeBadgeFullAuto:              "Auto total",
+		SafetySummaryFullAuto:          "Contrôle IA 100 % autonome sans fenêtres de validation (idéal pour VM ; Échap arrête tout)",
+		SafetySummaryAuto:              "Pilote apps et navigateurs directement ; confirme terminal, paiement ou suppression",
+		SafetySummaryApproval:          "Demande votre validation avant les actions",
+		SafetySummaryReadOnly:          "Guide écran et voix uniquement ; ne contrôle jamais souris ni clavier",
+		FullAutoConfirmBody:            "Auto total ignore les validations et désactive le masquage des fenêtres sensibles pour mots de passe/admin en VM (Échap arrête tout).",
+		FullAutoConfirmCancel:          "Annuler",
+		FullAutoConfirmBtn:             "Activer auto total",
 	},
 }
 

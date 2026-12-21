@@ -234,6 +234,7 @@ func cloneActionFeedback(fb *ActionFeedbackVisual) *ActionFeedbackVisual {
 		orig := *fb.GlideOrigin
 		cp.GlideOrigin = &orig
 	}
+	cp.Trail = slices.Clone(fb.Trail)
 	return &cp
 }
 
@@ -282,7 +283,10 @@ func equalActionFeedback(a, b *ActionFeedbackVisual) bool {
 		!equalPointPtr(a.GlideOrigin, b.GlideOrigin) ||
 		a.GlideProgress != b.GlideProgress ||
 		a.MorphFactor != b.MorphFactor ||
-		a.SpinAngleDeg != b.SpinAngleDeg {
+		a.SpinAngleDeg != b.SpinAngleDeg ||
+		a.CursorFollow != b.CursorFollow ||
+		a.SpeedPxSec != b.SpeedPxSec ||
+		!slices.Equal(a.Trail, b.Trail) {
 		return false
 	}
 	if a.TargetRect == nil || b.TargetRect == nil {

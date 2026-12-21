@@ -170,6 +170,30 @@ func applyOwnerOnlyDACLToDir(dir string, acl *windows.ACL) error {
 	return nil
 }
 
+const (
+	// Win32 reparse tags used when verifying AF_UNIX sockets inside MSIX-virtualized %TEMP% (Issue #16).
+	ioReparseTagAFUnix     uint32 = 0x80000023
+	ioReparseTagWcifs      uint32 = 0x80000018
+	ioReparseTagSymlink    uint32 = 0xA000000C
+	ioReparseTagMountPoint uint32 = 0xA0000003
+)
+
+// isSafeAFUnixReparseFindData verifies FindFirstFile metadata for an AF_UNIX socket entry
+// without opening a handle. Rejects directories, symlinks, mount points, non-reparse files,
+// and any reparse tag other than IO_REPARSE_TAG_AF_UNIX or MSIX IO_REPARSE_TAG_WCIFS.
+func isSafeAFUnixReparseFindData(attrs, reparseTag uint32) bool {
+	if attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
+		return false
+	}
+	if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+		return false
+	}
+	if reparseTag == ioReparseTagSymlink || reparseTag == ioReparseTagMountPoint {
+		return false
+	}
+	return reparseTag == ioReparseTagAFUnix || reparseTag == ioReparseTagWcifs
+}
+
 // isRetriableAFUnixDACLError reports Win32 errors emitted when Windows denies direct handle-based
 // DACL mutation on an IO_REPARSE_TAG_AF_UNIX socket inside restricted/virtualized %TEMP% (Issue #16).
 func isRetriableAFUnixDACLError(err error) bool {
@@ -227,10 +251,23 @@ func applyOwnerOnlyDACLToSocket(dir, sockPath string, acl *windows.ACL) error {
 	// PROTECTED_DACL with SUB_CONTAINERS_AND_OBJECTS_INHERIT (applied BEFORE net.Listen).
 	// Permit only if sockPath is strictly inside dir and verified to be an actual non-symlink socket.
 	if strings.EqualFold(filepath.Clean(filepath.Dir(sockPath)), filepath.Clean(dir)) {
-		if fi, statErr := os.Lstat(sockPath); statErr == nil &&
-			fi.Mode()&os.ModeSymlink == 0 &&
-			fi.Mode()&os.ModeSocket != 0 {
+		fi, statErr := os.Lstat(sockPath)
+		if statErr == nil && fi.Mode()&os.ModeSymlink == 0 && fi.Mode()&os.ModeSocket != 0 {
 			return nil
+		}
+		// Inside MSIX-virtualized %LOCALAPPDATA%\Temp (Wcifs), os.Lstat can fail with
+		// ERROR_CANT_ACCESS_FILE (1920) or omit os.ModeSocket because Wcifs wraps the reparse tag.
+		// Fall back to handle-free FindFirstFile metadata inspection (never for wildcards or confirmed symlinks).
+		if (statErr != nil || fi.Mode()&os.ModeSymlink == 0) && !strings.ContainsAny(sockPath, "*?") {
+			if p16, pErr := windows.UTF16PtrFromString(sockPath); pErr == nil {
+				var fd windows.Win32finddata
+				if hFind, fErr := windows.FindFirstFile(p16, &fd); fErr == nil {
+					_ = windows.FindClose(hFind)
+					if isSafeAFUnixReparseFindData(fd.FileAttributes, fd.Reserved0) {
+						return nil
+					}
+				}
+			}
 		}
 	}
 	return fmt.Errorf("ipc: apply owner-only DACL to %s: %w", sockPath, err)

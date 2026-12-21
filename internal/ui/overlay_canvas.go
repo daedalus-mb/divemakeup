@@ -79,10 +79,13 @@ type ActionFeedbackVisual struct {
 	PillAlpha     float64      // [0,1] pill opacity for calm fade-out (0 defaults to 1.0; <0 hides)
 	BadgeText     string       // Sanitized micro-label (NEVER plaintext typing/secrets)
 	Lang          Language
-	GlideOrigin   *domain.Point // Optional prior cursor anchor for FluidCursor comet glide
-	GlideProgress float64       // [0..1] during comet approach; 0 or >= 1 means arrived at Target
-	MorphFactor   float64       // [0..1] speed-driven comet fusion factor (0 = crisp dart/ring, 1 = sleek comet)
-	SpinAngleDeg  float64       // Continuous rotation angle in degrees for "thinking" 270° scan ring
+	GlideOrigin   *domain.Point  // Optional prior cursor anchor for FluidCursor comet glide
+	GlideProgress float64        // [0..1] during comet approach; 0 or >= 1 means arrived at Target
+	MorphFactor   float64        // [0..1] speed-driven comet fusion factor (0 = crisp dart/ring, 1 = sleek comet)
+	SpinAngleDeg  float64        // Continuous rotation angle in degrees for "thinking" 270° scan ring
+	CursorFollow  bool           // True when actively following the live mouse cursor (Option 1A companion)
+	Trail         []domain.Point // Recent sampled overlay DIP positions (oldest -> newest) for 175ms Catmull-Rom comet ribbon
+	SpeedPxSec    float64        // Instantaneous logical cursor speed (px/s) driving comet ribbon fusion
 }
 
 // SystemFluidCursorVisual renders the optional experimental Windows FluidCursor comet trail
@@ -1038,6 +1041,7 @@ func paintActionFeedback(p *ui.Painter, bounds ui.Rect, fb *ActionFeedbackVisual
 	case "thinking":
 		ringCol := s.Hex(LogoRingMidHex)
 		ringStart := s.Hex(LogoRingStartHex)
+		cursorCol := s.Hex(LogoCursorMidHex)
 		radius := float32(14.0)
 		spinDeg := float32(0)
 		if effMotion == "full" {
@@ -1045,6 +1049,26 @@ func paintActionFeedback(p *ui.Painter, bounds ui.Rect, fb *ActionFeedbackVisual
 			if isFiniteFloat64(fb.SpinAngleDeg) {
 				spinDeg = float32(math.Mod(fb.SpinAngleDeg, 360.0))
 			}
+		}
+		cx, cy := tx, ty
+		if fb.CursorFollow {
+			cx = tx + 10
+			cy = ty + 10
+			velRotRad := paintCompanionTrail(p, bounds, fb, 10, 10, cursorCol, ringCol, effMotion)
+			if arc := BuildLogoGuidanceArcPathRotated(cx, cy, radius, spinDeg, 48); arc != nil {
+				if effMotion == "full" {
+					p.StrokePath(arc, 6.8, ringStart.Alpha(0.24))
+				}
+				p.StrokePath(arc, 5.5, pal.darkRim)
+				p.StrokePath(arc, 3.8, pal.whiteHalo)
+				p.StrokePath(arc, 2.5, ringCol.Alpha(0.95))
+				if effMotion == "full" {
+					p.StrokePath(arc, 1.3, ringStart.Alpha(0.75))
+				}
+			}
+			paintLogoCursorDartRotated(p, cx, cy, 19, velRotRad, cursorCol, pal, 0.96)
+			paintActionBadgePill(p, bounds, cx+16, cy+16, badge, ringCol, pal, pillAlpha, false, cursorCol)
+			return
 		}
 		if arc := BuildLogoGuidanceArcPathRotated(tx, ty, radius, spinDeg, 48); arc != nil {
 			if effMotion == "full" {
@@ -1057,10 +1081,21 @@ func paintActionFeedback(p *ui.Painter, bounds ui.Rect, fb *ActionFeedbackVisual
 				p.StrokePath(arc, 1.3, ringStart.Alpha(0.75))
 			}
 		}
-		paintActionBadgePillCentered(p, bounds, tx, ty+22, badge, ringCol, pal, pillAlpha, true, s.Hex(LogoCursorMidHex))
+		paintActionBadgePillCentered(p, bounds, tx, ty+22, badge, ringCol, pal, pillAlpha, true, cursorCol)
 
 	case "pending_approval":
 		amber := s.Hex(ActionPendingAmberHex)
+		if fb.CursorFollow {
+			cx, cy := tx+10, ty+10
+			if ring := BuildLogoGuidanceArcPath(cx, cy, 13, 48); ring != nil {
+				p.StrokePath(ring, 5.2, pal.darkRim)
+				p.StrokePath(ring, 3.6, pal.whiteHalo)
+				p.StrokePath(ring, 2.2, amber.Alpha(0.95))
+			}
+			paintLogoCursorDart(p, cx, cy, 19, amber, pal, 0.96)
+			paintActionBadgePill(p, bounds, cx+16, cy+16, badge, amber, pal, pillAlpha, false, amber)
+			return
+		}
 		paintTargetRectOutline(p, bounds, fb.TargetRect, amber, pal, 1.0)
 		// Amber Dive Logo rounded cursor dart at target; strictly NO click ripple.
 		paintLogoCursorDart(p, tx, ty, 22, amber, pal, 1.0)
@@ -1069,6 +1104,47 @@ func paintActionFeedback(p *ui.Painter, bounds ui.Rect, fb *ActionFeedbackVisual
 	case "executing":
 		ringCol := s.Hex(LogoRingMidHex)
 		ringStart := s.Hex(LogoRingStartHex)
+		cursorCol := s.Hex(LogoCursorMidHex)
+		if fb.CursorFollow {
+			cx, cy := tx+10, ty+10
+			velRotRad := paintCompanionTrail(p, bounds, fb, 10, 10, cursorCol, ringCol, effMotion)
+			if halo := BuildLogoGuidanceArcPath(cx, cy, 13.5, 48); halo != nil {
+				p.StrokePath(halo, 5.5, pal.darkRim)
+				p.StrokePath(halo, 3.8, pal.whiteHalo)
+				p.StrokePath(halo, 2.4, ringCol.Alpha(0.95))
+				if effMotion == "full" {
+					p.StrokePath(halo, 1.4, ringStart.Alpha(0.65))
+				}
+			}
+			switch fb.ActionKind {
+			case "type":
+				caretAlpha := float32(1.0)
+				if effMotion == "full" {
+					caretAlpha = float32(0.68 + 0.32*math.Abs(math.Cos(prog*math.Pi)))
+				}
+				paintSemanticTypeIBeam(p, cx, cy, ringCol, pal, caretAlpha)
+			case "scroll":
+				chevOff := float32(0)
+				if effMotion == "full" {
+					chevOff = float32(1.4 * math.Sin(prog*2.0*math.Pi))
+				}
+				paintSemanticScrollChevrons(p, cx, cy, chevOff, ringCol, pal)
+			case "open_url", "open_app":
+				launchR := float32(19.0)
+				launchAlpha := float32(0.75)
+				if effMotion == "full" {
+					launchR = float32(14.0 + 10.0*prog)
+					launchAlpha = float32(0.85 * (1.0 - 0.55*prog))
+				}
+				if launchArc := BuildLogoGuidanceArcPath(cx, cy, launchR, 48); launchArc != nil {
+					p.StrokePath(launchArc, 3.6, s.RGBA(255, 255, 255, launchAlpha*0.75))
+					p.StrokePath(launchArc, 2.1, ringStart.Alpha(launchAlpha))
+				}
+			}
+			paintLogoCursorDartRotated(p, cx, cy, 19, velRotRad, cursorCol, pal, 0.96)
+			paintActionBadgePill(p, bounds, cx+16, cy+16, badge, ringCol, pal, pillAlpha, false, cursorCol)
+			return
+		}
 		glideProg := clamp01Finite(fb.GlideProgress, 0)
 		inFlightGlide := effMotion == "full" &&
 			fb.GlideOrigin != nil && fb.GlideOrigin.Valid() &&
@@ -1173,6 +1249,14 @@ func paintActionFeedback(p *ui.Painter, bounds ui.Rect, fb *ActionFeedbackVisual
 		paintActionBadgePill(p, bounds, tx+20, ty+18, badge, ringCol, pal, pillAlpha, true, s.Hex(LogoCursorMidHex))
 
 	case "completed":
+		cx, cy := tx, ty
+		pillX, pillY := tx+20, ty+18
+		if fb.CursorFollow {
+			cx = tx + 10
+			cy = ty + 10
+			pillX = cx + 16
+			pillY = cy + 16
+		}
 		fade := float32(1.0 - prog)
 		if effMotion == "subtle" && prog >= 1.0 {
 			fade = 0
@@ -1182,13 +1266,13 @@ func paintActionFeedback(p *ui.Painter, bounds ui.Rect, fb *ActionFeedbackVisual
 			if effMotion == "subtle" {
 				r = 14
 			}
-			if arc := BuildLogoGuidanceArcPath(tx, ty, r, 48); arc != nil {
+			if arc := BuildLogoGuidanceArcPath(cx, cy, r, 48); arc != nil {
 				p.StrokePath(arc, 4.0, s.RGBA(255, 255, 255, fade*0.75))
 				p.StrokePath(arc, 2.2, s.Hex(LogoRingMidHex).Alpha(fade))
 			}
 		}
 		if strings.TrimSpace(fb.BadgeText) != "" && pillAlpha > 0.02 {
-			paintActionBadgePill(p, bounds, tx+20, ty+18, fb.BadgeText, s.Hex(LogoRingMidHex), pal, pillAlpha, false, s.Hex(LogoCursorMidHex))
+			paintActionBadgePill(p, bounds, pillX, pillY, fb.BadgeText, s.Hex(LogoRingMidHex), pal, pillAlpha, false, s.Hex(LogoCursorMidHex))
 		}
 
 	case "denied":
@@ -1208,6 +1292,43 @@ func paintActionFeedback(p *ui.Painter, bounds ui.Rect, fb *ActionFeedbackVisual
 		calmAmber := s.Hex(ActionTakeoverAmberHex)
 		paintActionBadgePillCentered(p, bounds, tx, ty, badge, calmAmber, pal, pillAlpha, true, calmAmber)
 	}
+}
+
+func paintCompanionTrail(p *ui.Painter, bounds ui.Rect, fb *ActionFeedbackVisual, offX, offY float64, headCol, tailCol s.Color, effMotion string) (velRotRad float64) {
+	if p == nil || effMotion != "full" || fb == nil || len(fb.Trail) < 2 {
+		return 0
+	}
+	raw := make([]domain.Point, 0, len(fb.Trail)+1)
+	for _, pt := range fb.Trail {
+		if !pt.Valid() {
+			continue
+		}
+		shifted := domain.Point{X: pt.X + offX, Y: pt.Y + offY}
+		if len(raw) > 0 && math.Hypot(shifted.X-raw[len(raw)-1].X, shifted.Y-raw[len(raw)-1].Y) < 0.5 {
+			continue
+		}
+		raw = append(raw, shifted)
+	}
+	head := domain.Point{X: fb.Target.X + offX, Y: fb.Target.Y + offY}
+	if head.Valid() && (len(raw) == 0 || math.Hypot(head.X-raw[len(raw)-1].X, head.Y-raw[len(raw)-1].Y) >= 0.5) {
+		raw = append(raw, head)
+	}
+	if len(raw) < 2 {
+		return 0
+	}
+	prev := raw[len(raw)-2]
+	curr := raw[len(raw)-1]
+	dx, dy := curr.X-prev.X, curr.Y-prev.Y
+	if math.Hypot(dx, dy) > 1e-3 {
+		velRotRad = math.Atan2(dy, dx) + 3.0*math.Pi/4.0
+	}
+	morph := fluidMorphFactor(fb.SpeedPxSec)
+	if isFiniteFloat64(fb.SpeedPxSec) && fb.SpeedPxSec > 40.0 && morph < 0.35 {
+		morph = 0.35
+	}
+	smoothed := smoothCatmullRomTrail(raw, 4)
+	paintTaperedCometRibbon(p, bounds, smoothed, morph, 0.92, headCol, tailCol)
+	return velRotRad
 }
 
 func resolveFluidCursorPreset(preset string) (fill, trail, rim, dark s.Color) {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/web-casa/divemakeup/internal/config"
 	"github.com/web-casa/divemakeup/internal/domain"
 )
 
@@ -141,6 +142,9 @@ func (e *OpenAIDecisionEngine) Decide(ctx context.Context, obs *domain.Observati
 	req.Header.Set("Content-Type", "application/json")
 	if trimmedKey := bytes.TrimSpace(key); len(trimmedKey) > 0 {
 		req.Header.Set("Authorization", "Bearer "+string(trimmedKey))
+	}
+	if hk, hv, ok := config.OpenCodeSessionHeader(e.endpoint, "decision", ""); ok {
+		req.Header.Set(hk, hv)
 	}
 
 	resp, err := e.client.Do(req)

@@ -96,8 +96,12 @@ type ApprovalPrompt struct {
 	SessionID            string
 	Epoch                uint64
 	PrincipalID          string
+	PrincipalRole        domain.PrincipalRole
 	ActionID             string
 	ActionDigest         string
+	ActionKind           domain.ActionKind
+	ActionTarget         string
+	ProposerNote         string
 	TargetWindowID       string
 	TargetAppID          string
 	TargetTitle          string
@@ -111,6 +115,8 @@ type ApprovalPrompt struct {
 	SensitiveRedacted    bool
 	RequireScrollConfirm bool
 	Summary              string
+	Lang                 string
+	CurrentSafetyMode    string
 	ExpiresAt            time.Time
 }
 
@@ -120,6 +126,7 @@ type ApprovalSubmission struct {
 	ChallengeNonce string
 	Epoch          uint64
 	Approved       bool
+	SetSafetyMode  string         // Optional atomic mode switch: "full_auto" | "relaxed_safe" | "standard" | "read_only".
 	Origin         ApprovalOrigin // Defaults to OriginPhysicalPointer for RoleApproval; OriginVoice rejected for needsHand.
 	SubmittedAt    time.Time
 }
@@ -240,6 +247,9 @@ type SafetyBroker struct {
 	postApprovalFocusWait  time.Duration
 	approvalSink           func(ApprovalPrompt)
 	onChallengesEmpty      func()
+	currentLangFn          func() string
+	currentSafetyModeFn    func() string
+	onSafetyModeChange     func(mode string) error
 	telemetry              *telemetry.Recorder
 	approvalTTL            time.Duration
 	maxObservationAge      time.Duration
@@ -251,6 +261,7 @@ type SafetyBroker struct {
 	policyRevision   atomic.Uint64
 	monitorHealthy   atomic.Bool
 	conservativeMode atomic.Bool
+	readOnlyLocked   atomic.Bool
 	stopping         atomic.Bool
 	draining         atomic.Bool
 	ledgerDegraded   atomic.Bool
@@ -298,6 +309,9 @@ type Config struct {
 	PostApprovalFocusWait  time.Duration // Clamped <= MaxPostApprovalFocusWait (400ms); bounded one-shot focus recovery after approval dismissal.
 	ApprovalSink           func(ApprovalPrompt)
 	OnChallengesEmpty      func() // Invoked whenever pending approval challenges become empty (Codex P1-22).
+	CurrentLangFn          func() string
+	CurrentSafetyModeFn    func() string
+	OnSafetyModeChange     func(mode string) error
 	Telemetry              *telemetry.Recorder
 	ApprovalTTL            time.Duration
 	MaxObservationAge      time.Duration
@@ -378,6 +392,9 @@ func NewSafetyBroker(cfg Config) (*SafetyBroker, error) {
 		postApprovalFocusWait:  focusWait,
 		approvalSink:           cfg.ApprovalSink,
 		onChallengesEmpty:      cfg.OnChallengesEmpty,
+		currentLangFn:          cfg.CurrentLangFn,
+		currentSafetyModeFn:    cfg.CurrentSafetyModeFn,
+		onSafetyModeChange:     cfg.OnSafetyModeChange,
 		telemetry:              cfg.Telemetry,
 		approvalTTL:            cfg.ApprovalTTL,
 		maxObservationAge:      cfg.MaxObservationAge,
@@ -484,9 +501,20 @@ func (b *SafetyBroker) ApprovalTier() ApprovalTier {
 	return pol.Tier()
 }
 
+// SetReadOnlyLocked toggles the broker's authoritative read-only execution lock.
+// When locked, AcquireWriteLease and Propose fail closed with ErrNoWriteLease.
+func (b *SafetyBroker) SetReadOnlyLocked(locked bool) {
+	b.readOnlyLocked.Store(locked)
+}
+
+// IsReadOnlyLocked reports whether the broker is locked in read-only mode.
+func (b *SafetyBroker) IsReadOnlyLocked() bool {
+	return b.readOnlyLocked.Load()
+}
+
 // SetApprovalTier updates the active approval tier (rejecting forbidden "never" tier fail-closed
-// and rejecting updates while draining) and bumps policyRevision so pending or in-flight
-// verifications cannot bypass the updated policy.
+// and rejecting updates while draining), clears any read-only lock, and bumps policyRevision so
+// pending or in-flight verifications cannot bypass the updated policy.
 func (b *SafetyBroker) SetApprovalTier(tier ApprovalTier) error {
 	if b.draining.Load() {
 		return ErrBrokerDraining
@@ -503,7 +531,8 @@ func (b *SafetyBroker) SetApprovalTier(tier ApprovalTier) error {
 		b.mu.Unlock()
 		return err
 	}
-	b.conservativeMode.Store(tier != ApprovalTierRelaxedSafe)
+	b.conservativeMode.Store(tier != ApprovalTierRelaxedSafe && tier != ApprovalTierFullAuto)
+	b.readOnlyLocked.Store(false)
 	b.mu.Unlock()
 	b.BumpPolicyRevision()
 	return nil
@@ -548,6 +577,9 @@ func (b *SafetyBroker) acquireWriteLeaseInternal(principalID string, role domain
 	if b.draining.Load() {
 		return ErrBrokerDraining
 	}
+	if b.readOnlyLocked.Load() {
+		return ErrNoWriteLease
+	}
 	if strings.TrimSpace(principalID) == "" {
 		return errors.New("broker: non-empty principalID is required for write lease")
 	}
@@ -556,9 +588,12 @@ func (b *SafetyBroker) acquireWriteLeaseInternal(principalID string, role domain
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	// Re-check draining inside b.mu to eliminate check-then-act race with BeginDrainAndShutdown (Codex P1-11).
+	// Re-check draining/read-only inside b.mu to eliminate check-then-act race (Codex P1-11).
 	if b.draining.Load() {
 		return ErrBrokerDraining
+	}
+	if b.readOnlyLocked.Load() {
+		return ErrNoWriteLease
 	}
 	if b.writeOwnerID != "" {
 		if b.writeOwnerDisconnecting || b.writeOwnerID != principalID || b.writeOwnerRole != role || b.writeOwnerInstGen != instGen {
@@ -1329,8 +1364,8 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 	}
 
 	needsApproval := floorVerdict.HardFloor || floorVerdict.RequireApproval ||
-		riskEval.EffectiveRisk >= domain.RiskL3HighRisk ||
-		(b.conservativeMode.Load() && riskEval.EffectiveRisk >= domain.RiskL2Interactive)
+		(tier != ApprovalTierFullAuto && (riskEval.EffectiveRisk >= domain.RiskL3HighRisk ||
+			(b.conservativeMode.Load() && riskEval.EffectiveRisk >= domain.RiskL2Interactive)))
 
 	if needsApproval {
 		if b.approvalSink == nil {
@@ -1500,14 +1535,40 @@ func (b *SafetyBroker) SubmitApproval(ctx context.Context, approver ipc.Verified
 	if ch.policyRevision != b.policyRevision.Load() {
 		return failApproved("policy revision changed during approval", ErrInvalidApproval)
 	}
-	if !sub.Approved {
-		return failApproved("rejected by user in approval window", nil)
-	}
-	// Pi P1-1: Enforce needsHand voice-approval ban authoritatively inside SafetyBroker.
+
+	reqMode := strings.ToLower(strings.TrimSpace(sub.SetSafetyMode))
+	activePolicyRev := ch.policyRevision
 	origin := sub.Origin
 	if origin == "" {
 		origin = OriginPhysicalPointer
 	}
+	b.mu.Lock()
+	onModeChange := b.onSafetyModeChange
+	b.mu.Unlock()
+
+	if reqMode == "read_only" {
+		var modeErr error
+		if onModeChange != nil {
+			modeErr = onModeChange("read_only")
+		}
+		b.SetReadOnlyLocked(true)
+		b.mu.Lock()
+		b.writeOwnerID = ""
+		b.writeOwnerRole = ""
+		b.writeOwnerInstGen = 0
+		b.writeOwnerDisconnecting = false
+		b.leaseGen++
+		b.mu.Unlock()
+		if modeErr != nil {
+			return failApproved(fmt.Sprintf("switched to read-only mode (persist failed: %v)", modeErr), modeErr)
+		}
+		return failApproved("switched to read-only mode in approval window", nil)
+	}
+	if !sub.Approved && reqMode == "" {
+		return failApproved("rejected by user in approval window", nil)
+	}
+	// Pi P1-1: Enforce needsHand voice-approval ban authoritatively inside SafetyBroker
+	// BEFORE applying any tier change or dispatching.
 	if err := ValidateApprovalOrigin(ActionFloorVerdict{NeedsHand: ch.needsHand}, origin); err != nil {
 		return failApproved(err.Error(), err)
 	}
@@ -1525,13 +1586,45 @@ func (b *SafetyBroker) SubmitApproval(ctx context.Context, approver ipc.Verified
 		return failApproved(ErrNoWriteLease.Error(), ErrNoWriteLease)
 	}
 
+	switch reqMode {
+	case "":
+		// Keep active tier and ch.policyRevision unchanged.
+	case "full_auto", "relaxed_safe", "standard":
+		var nextTier ApprovalTier
+		switch reqMode {
+		case "full_auto":
+			nextTier = ApprovalTierFullAuto
+		case "relaxed_safe":
+			nextTier = ApprovalTierRelaxedSafe
+		case "standard":
+			nextTier = ApprovalTierStandard
+		}
+		if b.draining.Load() {
+			return failApproved(ErrBrokerDraining.Error(), ErrBrokerDraining)
+		}
+		if onModeChange != nil {
+			if mErr := onModeChange(reqMode); mErr != nil {
+				return failApproved("failed to persist safety mode change", mErr)
+			}
+		}
+		if err := b.SetApprovalTier(nextTier); err != nil {
+			return failApproved(err.Error(), err)
+		}
+		activePolicyRev = b.policyRevision.Load()
+		if !sub.Approved {
+			return failApproved("rejected by user in approval window", nil)
+		}
+	default:
+		return failApproved(ErrInvalidApprovalTier.Error(), ErrInvalidApprovalTier)
+	}
+
 	// Pre-dispatch re-verification happens INSIDE dispatchMu right before OS Execute (Pi P0-1)
 	// with strict post-approval observation freshness bound to approvedAt from b.nowFn() (Codex P1-4).
 	l3HumanApproved := ch.effectiveRisk >= domain.RiskL3HighRisk && origin == OriginPhysicalPointer
-	res, err := b.dispatch(ctx, ch.proposal, &ch.target, ch.policyRevision, ch.leaseGen, ch.irreversible, true, l3HumanApproved, now)
+	res, err := b.dispatch(ctx, ch.proposal, &ch.target, activePolicyRev, ch.leaseGen, ch.irreversible, true, l3HumanApproved, now)
 	var esc *repeatClickEscalationError
 	if errors.As(err, &esc) {
-		return b.escalateRepeatClickChallenge(ctx, ch.proposal, esc.obs, ch.target.BeforeFrame, ch.policyRevision, ch.leaseGen, ch.irreversible, failApproved)
+		return b.escalateRepeatClickChallenge(ctx, ch.proposal, esc.obs, ch.target.BeforeFrame, activePolicyRev, ch.leaseGen, ch.irreversible, failApproved)
 	}
 	return res, err
 }
@@ -1539,6 +1632,9 @@ func (b *SafetyBroker) SubmitApproval(ctx context.Context, approver ipc.Verified
 func (b *SafetyBroker) checkGlobalGates(proposal domain.ActionProposal) error {
 	if b.draining.Load() {
 		return ErrBrokerDraining
+	}
+	if b.readOnlyLocked.Load() {
+		return ErrNoWriteLease
 	}
 	if b.stopping.Load() {
 		return ErrStaleEpoch
@@ -1559,6 +1655,16 @@ func (b *SafetyBroker) checkGlobalGates(proposal domain.ActionProposal) error {
 }
 
 func (b *SafetyBroker) verifyTarget(ctx context.Context, proposal domain.ActionProposal, expected *approvalTarget) (domain.ObservationSnapshot, error) {
+	return b.verifyTargetWithOpts(ctx, proposal, expected, false, false)
+}
+
+func (b *SafetyBroker) verifyTargetWithOpts(
+	ctx context.Context,
+	proposal domain.ActionProposal,
+	expected *approvalTarget,
+	fromApproval bool,
+	deferPixelDigestToPatch bool,
+) (domain.ObservationSnapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return domain.ObservationSnapshot{}, fmt.Errorf("%w: %v", ErrTargetVerification, err)
 	}
@@ -1582,11 +1688,17 @@ func (b *SafetyBroker) verifyTarget(ctx context.Context, proposal domain.ActionP
 	if obs.SelfPolluted {
 		return domain.ObservationSnapshot{}, fmt.Errorf("%w: capture self-polluted by own overlay", ErrTargetVerification)
 	}
-	if obs.ActiveWindow.IsSecureInput || obs.ActiveWindow.SensitiveApp {
-		return domain.ObservationSnapshot{}, fmt.Errorf("%w: active target is secure input or sensitive app", ErrTargetVerification)
+	fullAuto := b.ApprovalTier() == ApprovalTierFullAuto
+	if isLockscreenWindow(obs.ActiveWindow) {
+		return domain.ObservationSnapshot{}, fmt.Errorf("%w: active target is OS lockscreen", ErrTargetVerification)
 	}
-	if obs.TopModalWindow != nil && obs.TopModalWindow.IsModal {
-		return domain.ObservationSnapshot{}, fmt.Errorf("%w: unexpected modal window occluding target", ErrTargetVerification)
+	if !fullAuto {
+		if obs.ActiveWindow.IsSecureInput || obs.ActiveWindow.SensitiveApp {
+			return domain.ObservationSnapshot{}, fmt.Errorf("%w: active target is secure input or sensitive app", ErrTargetVerification)
+		}
+		if obs.TopModalWindow != nil && obs.TopModalWindow.IsModal {
+			return domain.ObservationSnapshot{}, fmt.Errorf("%w: unexpected modal window occluding target", ErrTargetVerification)
+		}
 	}
 	if proposal.Action.Kind == domain.ActionFocusWindow {
 		// Dedicated ActionFocusWindow verification branch (v0.5.1 Batch 3.2):
@@ -1596,7 +1708,10 @@ func (b *SafetyBroker) verifyTarget(ctx context.Context, proposal domain.ActionP
 		if targetWin.WindowID == "" || targetWin.PID <= 0 || targetWin.ProcessStartUnixNano <= 0 {
 			return domain.ObservationSnapshot{}, fmt.Errorf("%w: incomplete focus target window identity", ErrTargetVerification)
 		}
-		if targetWin.IsSecureInput || targetWin.SensitiveApp {
+		if isLockscreenWindow(targetWin) {
+			return domain.ObservationSnapshot{}, fmt.Errorf("%w: focus target is OS lockscreen", ErrTargetVerification)
+		}
+		if !fullAuto && (targetWin.IsSecureInput || targetWin.SensitiveApp) {
 			return domain.ObservationSnapshot{}, fmt.Errorf("%w: focus target is secure input or sensitive app", ErrTargetVerification)
 		}
 		if targetWin.Integrity == domain.IntegrityUnknown || targetWin.Integrity >= domain.IntegrityHigh {
@@ -1615,7 +1730,17 @@ func (b *SafetyBroker) verifyTarget(ctx context.Context, proposal domain.ActionP
 			if !expected.Window.SameInstance(targetWin) {
 				return domain.ObservationSnapshot{}, fmt.Errorf("%w: focus target window instance changed before dispatch", ErrTargetVerification)
 			}
-			if obs.DisplayRevision != expected.DisplayRevision || obs.TargetRevision != expected.TargetRevision {
+			if obs.DisplayRevision != expected.DisplayRevision {
+				return domain.ObservationSnapshot{}, fmt.Errorf("%w: target display/revision drifted before dispatch", ErrTargetVerification)
+			}
+			if fromApproval {
+				if obs.TargetRevision < expected.TargetRevision {
+					return domain.ObservationSnapshot{}, fmt.Errorf("%w: target display/revision drifted before dispatch", ErrTargetVerification)
+				}
+				if expected.Window.Bounds.Valid() && targetWin.Bounds != expected.Window.Bounds {
+					return domain.ObservationSnapshot{}, fmt.Errorf("%w: focus target window bounds changed before dispatch", ErrTargetVerification)
+				}
+			} else if obs.TargetRevision != expected.TargetRevision {
 				return domain.ObservationSnapshot{}, fmt.Errorf("%w: target display/revision drifted before dispatch", ErrTargetVerification)
 			}
 		}
@@ -1678,9 +1803,20 @@ func (b *SafetyBroker) verifyTarget(ctx context.Context, proposal domain.ActionP
 		if !expected.Window.SameInstance(obs.ActiveWindow) {
 			return domain.ObservationSnapshot{}, fmt.Errorf("%w: target window instance changed before dispatch", ErrTargetVerification)
 		}
-		if obs.DisplayRevision != expected.DisplayRevision ||
-			obs.TargetRevision != expected.TargetRevision ||
-			obs.TargetRegionDigest != expected.RegionDigest {
+		if obs.DisplayRevision != expected.DisplayRevision {
+			return domain.ObservationSnapshot{}, fmt.Errorf("%w: target display/revision/visual digest drifted before dispatch", ErrTargetVerification)
+		}
+		if fromApproval {
+			if obs.TargetRevision < expected.TargetRevision {
+				return domain.ObservationSnapshot{}, fmt.Errorf("%w: target display/revision/visual digest drifted before dispatch", ErrTargetVerification)
+			}
+			if expected.Window.Bounds.Valid() && obs.ActiveWindow.Bounds != expected.Window.Bounds {
+				return domain.ObservationSnapshot{}, fmt.Errorf("%w: target window bounds changed before dispatch", ErrTargetVerification)
+			}
+		} else if obs.TargetRevision != expected.TargetRevision {
+			return domain.ObservationSnapshot{}, fmt.Errorf("%w: target display/revision/visual digest drifted before dispatch", ErrTargetVerification)
+		}
+		if !deferPixelDigestToPatch && obs.TargetRegionDigest != expected.RegionDigest {
 			return domain.ObservationSnapshot{}, fmt.Errorf("%w: target display/revision/visual digest drifted before dispatch", ErrTargetVerification)
 		}
 	}
@@ -1793,10 +1929,15 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 	var verifiedObs domain.ObservationSnapshot
 	var hasVerifiedObs bool
 	if proposal.Action.Kind != domain.ActionRelease {
+		usePatchVerify := expected != nil && expected.BeforeFrame != nil && isPointerPatchAction(proposal.Action.Kind)
+		settleDelay := b.preDispatchSettleDelay
+		if fromApproval && settleDelay > 0 && settleDelay < 90*time.Millisecond {
+			settleDelay = 90 * time.Millisecond
+		}
 		// Check strict post-approval observation freshness: when fromApproval is true, obs MUST be
 		// captured strictly at or after approvedAt (zero pre-approval cache reuse; Codex P1-4).
 		verifyFresh := func(sctx context.Context) (domain.ObservationSnapshot, error) {
-			obs, err := b.verifyTarget(sctx, proposal, expected)
+			obs, err := b.verifyTargetWithOpts(sctx, proposal, expected, fromApproval, usePatchVerify)
 			if err != nil {
 				return domain.ObservationSnapshot{}, err
 			}
@@ -1815,7 +1956,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 
 		// Register cancelable verification context on ALL write paths (pointer & non-pointer) so
 		// HandleTakeover aborts settle or slow capture in <1ms and bounded by MaxPreDispatchSampleTimeout.
-		verifyCtx, verifyCancel := context.WithTimeout(ctx, MaxPreDispatchSampleTimeout+b.preDispatchSettleDelay)
+		verifyCtx, verifyCancel := context.WithTimeout(ctx, MaxPreDispatchSampleTimeout+settleDelay)
 		b.cancelMu.Lock()
 		if b.draining.Load() || b.stopping.Load() || !b.monitorHealthy.Load() || !b.epochs.IsValid(proposal.Epoch) || policyRev != b.policyRevision.Load() {
 			revChanged := !b.draining.Load() && !b.stopping.Load() && b.monitorHealthy.Load() && b.epochs.IsValid(proposal.Epoch) && policyRev != b.policyRevision.Load()
@@ -1833,9 +1974,22 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 		b.cancelMu.Unlock()
 		activeVerifyCancel = verifyCancel
 
-		if expected != nil && expected.BeforeFrame != nil && isPointerPatchAction(proposal.Action.Kind) {
+		if usePatchVerify {
 			var verifyErr error
-			targetPt := image.Pt(int(math.Round(proposal.Action.TargetPoint.X)), int(math.Round(proposal.Action.TargetPoint.Y)))
+			var targetPt image.Point
+			if len(expected.Layout.Tiles) > 0 {
+				fb := expected.BeforeFrame.Bounds()
+				mappedPt, mOK := mapDesktopPointToFramePixel(proposal, expected.Layout, fb, b.physicalCoords)
+				if !mOK {
+					err := fmt.Errorf("%w: target point outside composition layout or frame bounds", ErrTargetVerification)
+					return failDispatch(err.Error(), err)
+				}
+				px := min(max(int(math.Round(mappedPt.X)), fb.Min.X), fb.Max.X-1)
+				py := min(max(int(math.Round(mappedPt.Y)), fb.Min.Y), fb.Max.Y-1)
+				targetPt = image.Pt(px, py)
+			} else {
+				targetPt = image.Pt(int(math.Round(proposal.Action.TargetPoint.X)), int(math.Round(proposal.Action.TargetPoint.Y)))
+			}
 			matched, _, changedRatio, pErr := VerifyTargetPatchStable(
 				verifyCtx,
 				expected.BeforeFrame,
@@ -1862,7 +2016,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 				},
 				targetPt,
 				DefaultPatchChannelDelta,
-				b.preDispatchSettleDelay,
+				settleDelay,
 			)
 
 			var esc *repeatClickEscalationError
@@ -2251,30 +2405,42 @@ func (b *SafetyBroker) mintChallenge(
 	}
 
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.pruneExpiredChallengesLocked(now)
 
 	if b.draining.Load() || b.stopping.Load() || !b.monitorHealthy.Load() || !b.epochs.IsValid(proposal.Epoch) {
+		b.mu.Unlock()
 		return ApprovalPrompt{}, ErrStaleEpoch
 	}
 	if policyRev != b.policyRevision.Load() {
+		b.mu.Unlock()
 		return ApprovalPrompt{}, ErrInvalidApproval
 	}
 	if b.writeOwnerID != proposal.PrincipalID || b.writeOwnerRole != proposal.PrincipalRole || b.leaseGen != leaseGen {
+		b.mu.Unlock()
 		return ApprovalPrompt{}, ErrNoWriteLease
 	}
 	// Single active interactive challenge at a time prevents silent overwrite in Approval UI (Codex P1-20).
 	if len(b.challenges) >= 1 || len(b.challenges) >= b.maxPendingChallenges {
+		b.mu.Unlock()
 		return ApprovalPrompt{}, ErrTooManyPending
 	}
 	rec, exists := b.actions[proposal.ActionID]
 	if !exists || rec.state != actionPending {
+		b.mu.Unlock()
 		return ApprovalPrompt{}, ErrDuplicateActionID
 	}
 	rec.challengeID = ch.challengeID
 	b.actions[proposal.ActionID] = rec
 	b.challenges[ch.challengeID] = ch
 	b.recordActionVisualLocked("pending_approval", ch.epoch, ch.proposal, &target.Window, target.Layout, "Pending")
+
+	langFn := b.currentLangFn
+	modeFn := b.currentSafetyModeFn
+	activeTier := ApprovalTierStandard
+	if b.approvalPolicy != nil {
+		activeTier = b.approvalPolicy.Tier()
+	}
+	b.mu.Unlock()
 
 	sensitiveTarget := target.Window.IsSecureInput || target.Window.SensitiveApp || privacy.DefaultPolicy().ClassifyWindow(target.Window).HardFloor
 	typedEcho := ch.proposal.Action.Text
@@ -2283,6 +2449,20 @@ func (b *SafetyBroker) mintChallenge(
 	}
 	reqScroll := len(typedEcho) > 240
 	targetX, targetY, hasTarget := approvalPromptTargetPoint(ch.proposal.Action, layout, b.physicalCoords)
+	var lang string
+	if langFn != nil {
+		lang = strings.TrimSpace(langFn())
+	}
+	currentSafetyMode := safetyModeFromApprovalTier(activeTier)
+	if modeFn != nil {
+		if m := strings.TrimSpace(modeFn()); m != "" {
+			currentSafetyMode = m
+		}
+	}
+	proposerNote := ""
+	if note := strings.TrimSpace(telemetry.RedactString(ch.proposal.Action.Summary)); note != "" {
+		proposerNote = truncateUTF8Runes(note, 120, 360)
+	}
 
 	return ApprovalPrompt{
 		ChallengeID:          ch.challengeID,
@@ -2290,8 +2470,12 @@ func (b *SafetyBroker) mintChallenge(
 		SessionID:            ch.sessionID,
 		Epoch:                ch.epoch,
 		PrincipalID:          ch.principalID,
+		PrincipalRole:        ch.principalRole,
 		ActionID:             ch.actionID,
 		ActionDigest:         ch.actionDigest,
+		ActionKind:           ch.proposal.Action.Kind,
+		ActionTarget:         formatApprovalActionTarget(ch.proposal.Action),
+		ProposerNote:         proposerNote,
 		TargetWindowID:       target.Window.WindowID,
 		TargetAppID:          target.Window.AppID,
 		TargetTitle:          target.Window.Title,
@@ -2305,8 +2489,96 @@ func (b *SafetyBroker) mintChallenge(
 		SensitiveRedacted:    sensitiveTarget,
 		RequireScrollConfirm: reqScroll,
 		Summary:              canonicalApprovalSummary(ch.proposal.Action, target.Window),
+		Lang:                 lang,
+		CurrentSafetyMode:    currentSafetyMode,
 		ExpiresAt:            expiresAt.UTC(),
 	}, nil
+}
+
+func isLockscreenWindow(win domain.WindowIdentity) bool {
+	return domain.IsOSLockscreenWindow(win)
+}
+
+func mapDesktopPointToFramePixel(p domain.ActionProposal, layout domain.CompositionLayout, bounds image.Rectangle, physicalSpace bool) (domain.Point, bool) {
+	pt := p.Action.TargetPoint
+	if !pt.Valid() || bounds.Empty() || layout.Validate() != nil {
+		return domain.Point{}, false
+	}
+	inImage := func(mapped domain.Point) bool {
+		return mapped.X >= float64(bounds.Min.X) && mapped.X < float64(bounds.Max.X) &&
+			mapped.Y >= float64(bounds.Min.Y) && mapped.Y < float64(bounds.Max.Y)
+	}
+	if d := strings.TrimSpace(p.Action.DisplayID); d != "" {
+		for _, tile := range layout.Tiles {
+			if tile.DisplayID != d {
+				continue
+			}
+			if !tile.ContainsDesktopPoint(pt, physicalSpace) {
+				return domain.Point{}, false
+			}
+			mapped, err := layout.MapDesktopPointToModel(d, pt, physicalSpace)
+			if err == nil && inImage(mapped) {
+				return mapped, true
+			}
+			return domain.Point{}, false
+		}
+		return domain.Point{}, false
+	}
+	for _, tile := range layout.Tiles {
+		if !tile.ContainsDesktopPoint(pt, physicalSpace) {
+			continue
+		}
+		mapped, err := layout.MapDesktopPointToModel(tile.DisplayID, pt, physicalSpace)
+		if err == nil && inImage(mapped) {
+			return mapped, true
+		}
+	}
+	return domain.Point{}, false
+}
+
+func safetyModeFromApprovalTier(tier ApprovalTier) string {
+	switch tier {
+	case ApprovalTierFullAuto:
+		return "full_auto"
+	case ApprovalTierRelaxedSafe:
+		return "relaxed_safe"
+	default:
+		return "standard"
+	}
+}
+
+func formatApprovalActionTarget(act domain.Action) string {
+	var out string
+	switch act.Kind {
+	case domain.ActionOpenApp:
+		out = strings.TrimSpace(act.Text)
+	case domain.ActionOpenURL:
+		if u, err := url.Parse(strings.TrimSpace(act.Text)); err == nil && u.Scheme != "" && u.Host != "" {
+			if u.Path == "" || u.Path == "/" {
+				out = u.Scheme + "://" + u.Host
+			} else {
+				out = u.Scheme + "://" + u.Host + "/*"
+			}
+		} else {
+			out = "invalid-url"
+		}
+	case domain.ActionHotkey, domain.ActionPress:
+		out = strings.Join(act.Keys, "+")
+	case domain.ActionFocusWindow:
+		out = strings.TrimSpace(act.TargetWindowID)
+	case domain.ActionDrag:
+		out = fmt.Sprintf("(%.0f, %.0f) -> (%.0f, %.0f)", act.TargetPoint.X, act.TargetPoint.Y, act.EndPoint.X, act.EndPoint.Y)
+	case domain.ActionClick, domain.ActionDoubleClick, domain.ActionRightClick:
+		out = fmt.Sprintf("(%.0f, %.0f)", act.TargetPoint.X, act.TargetPoint.Y)
+	}
+	if act.Hold {
+		if out != "" {
+			out += " [HOLD]"
+		} else {
+			out = "[HOLD]"
+		}
+	}
+	return out
 }
 
 // canonicalApprovalSummary generates a broker-authoritative action description from verified
@@ -2417,6 +2689,7 @@ func (b *SafetyBroker) waitForPostApprovalFocus(
 		waitCancel()
 	}()
 
+	deferPixelDigest := expected != nil && expected.BeforeFrame != nil && isPointerPatchAction(proposal.Action.Kind)
 	var lastErr error
 	for {
 		if err := b.checkGlobalGates(proposal); err != nil {
@@ -2434,7 +2707,7 @@ func (b *SafetyBroker) waitForPostApprovalFocus(
 			}
 			return fmt.Errorf("%w: %v", ErrTargetVerification, err)
 		}
-		_, err := b.verifyTarget(waitCtx, proposal, expected)
+		_, err := b.verifyTargetWithOpts(waitCtx, proposal, expected, true, deferPixelDigest)
 		if err == nil {
 			return nil
 		}
@@ -2766,7 +3039,7 @@ func (b *SafetyBroker) pruneExpiredClicksLocked(now time.Time) {
 // L3 physically-pointer-approved actions are exempt.
 // Caller must hold dispatchMu (lock order: dispatchMu -> mu).
 func (b *SafetyBroker) shouldEscalateRepeatClick(proposal domain.ActionProposal, obs domain.ObservationSnapshot, l3HumanApproved bool) bool {
-	if !isRepeatClickGuardAction(proposal.Action.Kind) || l3HumanApproved {
+	if b.ApprovalTier() == ApprovalTierFullAuto || !isRepeatClickGuardAction(proposal.Action.Kind) || l3HumanApproved {
 		return false
 	}
 	winID := resolvedTargetWindow(proposal, obs).WindowID

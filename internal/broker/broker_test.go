@@ -484,7 +484,10 @@ func TestApprovalTargetInstanceChanged(t *testing.T) {
 		{"pid_changed", func(o *domain.ObservationSnapshot) { o.ActiveWindow.PID = 99 }},
 		{"proc_start_changed", func(o *domain.ObservationSnapshot) { o.ActiveWindow.ProcessStartUnixNano = 2000 }},
 		{"display_rev_changed", func(o *domain.ObservationSnapshot) { o.DisplayRevision = 2 }},
-		{"target_rev_changed", func(o *domain.ObservationSnapshot) { o.TargetRevision = 11 }},
+		{"target_rev_regressed", func(o *domain.ObservationSnapshot) { o.TargetRevision = 9 }},
+		{"bounds_changed", func(o *domain.ObservationSnapshot) {
+			o.ActiveWindow.Bounds = domain.Rect{X: 50, Y: 0, Width: 1000, Height: 800}
+		}},
 		{"region_digest_changed", func(o *domain.ObservationSnapshot) { o.TargetRegionDigest = "sha256:changed" }},
 		{"integrity_unknown", func(o *domain.ObservationSnapshot) { o.ActiveWindow.Integrity = domain.IntegrityUnknown }},
 	}
@@ -509,6 +512,7 @@ func TestApprovalTargetInstanceChanged(t *testing.T) {
 						PID:                  42,
 						ProcessStartUnixNano: 1000,
 						Integrity:            domain.IntegrityMedium,
+						Bounds:               domain.Rect{X: 0, Y: 0, Width: 1000, Height: 800},
 					},
 				}
 				if calls.Add(1) > 1 {

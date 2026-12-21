@@ -343,6 +343,7 @@ func BuildSanitizedSupportReport(
 		config.SecretKeyDeepSeekAPIKey,
 		config.SecretKeyAnthropicAPIKey,
 		config.SecretKeyOpenRouterAPIKey,
+		config.SecretKeyOpenCodeGoAPIKey,
 		config.SecretKeyGroqAPIKey,
 		config.SecretKeySiliconFlowAPIKey,
 		config.SecretKeyCustomAPIKey,

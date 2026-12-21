@@ -241,3 +241,73 @@ func TestV078MouseButtonHeldTrackingTTLExpiryAndReset(t *testing.T) {
 		t.Fatal("watcher stop must clear mouseButtonHeld")
 	}
 }
+
+func TestIssue16CoexistPassiveMoveSheddingVsStrictOverflow(t *testing.T) {
+	// 1. In MouseModeCoexist with no mouse button held, bursting >rawEventQueueSize passive moves
+	//    while the dispatcher is blocked sheds excess moves cleanly without latching a fatal fault.
+	fr1 := &fakeRunner{}
+	w1 := newWithRunner(fr1, Options{HeartbeatInterval: 20 * time.Millisecond, HeartbeatTimeout: 500 * time.Millisecond})
+	w1.SetMouseMode(MouseModeCoexist)
+	block1 := make(chan struct{})
+	var closeBlock1 sync.Once
+	unlock1 := func() { closeBlock1.Do(func() { close(block1) }) }
+	entered1 := make(chan struct{}, 1)
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer func() {
+		unlock1()
+		cancel1()
+		w1.Wait()
+	}()
+	if err := w1.Start(ctx1, func(ports.TakeoverSignal) {
+		select {
+		case entered1 <- struct{}{}:
+		default:
+		}
+		<-block1
+	}); err != nil {
+		t.Fatalf("Start coexist: %v", err)
+	}
+	// Block the dispatcher with a key press (keeping IsMouseButtonHeld() == false).
+	fr1.send(rawInputEvent{kind: rawKeyDown, detail: "key"})
+	<-entered1
+	for i := 0; i < rawEventQueueSize*4; i++ {
+		fr1.send(rawInputEvent{kind: rawPointerMove, hasPoint: true, point: domain.Point{X: float64(i), Y: float64(i)}})
+	}
+	if !w1.Healthy() {
+		t.Fatal("passive pointer move burst in MouseModeCoexist must NOT latch fatal overflow fault")
+	}
+	unlock1()
+
+	// 2. In MouseModeStrict, flooding moves while dispatcher is blocked MUST still fail closed.
+	fr2 := &fakeRunner{}
+	w2 := newWithRunner(fr2, Options{HeartbeatInterval: 20 * time.Millisecond, HeartbeatTimeout: 500 * time.Millisecond})
+	w2.SetMouseMode(MouseModeStrict)
+	block2 := make(chan struct{})
+	var closeBlock2 sync.Once
+	unlock2 := func() { closeBlock2.Do(func() { close(block2) }) }
+	entered2 := make(chan struct{}, 1)
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer func() {
+		unlock2()
+		cancel2()
+		w2.Wait()
+	}()
+	if err := w2.Start(ctx2, func(ports.TakeoverSignal) {
+		select {
+		case entered2 <- struct{}{}:
+		default:
+		}
+		<-block2
+	}); err != nil {
+		t.Fatalf("Start strict: %v", err)
+	}
+	fr2.send(rawInputEvent{kind: rawMouseClick, hasPoint: true, point: domain.Point{X: 2, Y: 2}})
+	<-entered2
+	for i := 0; i < rawEventQueueSize*2; i++ {
+		fr2.send(rawInputEvent{kind: rawPointerMove, hasPoint: true, point: domain.Point{X: float64(i), Y: float64(i)}})
+	}
+	if w2.Healthy() {
+		t.Fatal("queue overflow in MouseModeStrict must latch fail-closed unhealthy fault")
+	}
+	unlock2()
+}

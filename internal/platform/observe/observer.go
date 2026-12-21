@@ -126,14 +126,37 @@ type Observer struct {
 	// Serializes consistency-checked captures so Revision snapshots and pixel buffers match atomically.
 	capMu sync.Mutex
 
-	mu              sync.Mutex
-	lastTopoHash    string
-	displayRev      atomic.Uint64
-	lastTargetHash  string
-	targetRev       atomic.Uint64
-	excludeRev      atomic.Uint64
-	warmCaptureDone atomic.Bool
-	coldRetryUsed   atomic.Bool
+	mu                    sync.Mutex
+	lastTopoHash          string
+	displayRev            atomic.Uint64
+	lastTargetHash        string
+	targetRev             atomic.Uint64
+	excludeRev            atomic.Uint64
+	warmCaptureDone       atomic.Bool
+	coldRetryUsed         atomic.Bool
+	allowSensitiveCapture atomic.Bool
+}
+
+// SetAllowSensitiveCapture toggles capturing sensitive/secure-input windows (e.g. UAC, password
+// dialogs, setup wizards, Terminal) in unattended full_auto VM mode. Actual OS lockscreens
+// ("lockscreen", "winlogon") remain blocked fail-closed.
+func (o *Observer) SetAllowSensitiveCapture(allow bool) {
+	if o == nil {
+		return
+	}
+	o.allowSensitiveCapture.Store(allow)
+}
+
+// AllowSensitiveCapture reports whether sensitive/secure-input window capture is enabled.
+func (o *Observer) AllowSensitiveCapture() bool {
+	if o == nil {
+		return false
+	}
+	return o.allowSensitiveCapture.Load()
+}
+
+func isLockscreenWindow(win domain.WindowIdentity) bool {
+	return domain.IsOSLockscreenWindow(win)
 }
 
 var _ ports.Observer = (*Observer)(nil)
@@ -479,10 +502,16 @@ func (o *Observer) captureAttempt(ctx context.Context, req ports.CaptureRequest)
 		modalBefore = &mc
 	}
 	targetRevBefore := o.updateTargetRevision(winBefore, modalBefore)
+	allowSensitive := o.allowSensitiveCapture.Load()
 
-	// Short-circuit BEFORE touching raw screen pixels if foreground or modal target is sensitive.
-	if winBefore.IsSecureInput || winBefore.SensitiveApp ||
-		(modalBefore != nil && (modalBefore.IsSecureInput || modalBefore.SensitiveApp)) {
+	// Short-circuit BEFORE touching raw screen pixels if foreground or modal target is sensitive
+	// (or, in full_auto VM mode, strictly on OS lockscreens).
+	blockedBefore := winBefore.IsSecureInput || winBefore.SensitiveApp ||
+		(modalBefore != nil && (modalBefore.IsSecureInput || modalBefore.SensitiveApp))
+	if allowSensitive {
+		blockedBefore = isLockscreenWindow(winBefore) || (modalBefore != nil && isLockscreenWindow(*modalBefore))
+	}
+	if blockedBefore {
 		return domain.ObservationSnapshot{
 			SessionID:       req.SessionID,
 			Epoch:           req.Epoch,
@@ -500,8 +529,12 @@ func (o *Observer) captureAttempt(ctx context.Context, req ports.CaptureRequest)
 		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, false, err
 	}
 
+	sensitiveClassifier := pol.IsSensitiveWindow
+	if allowSensitive {
+		sensitiveClassifier = func(domain.WindowIdentity) bool { return false }
+	}
 	tCap := time.Now()
-	rawFrames, err := o.backend.CaptureDisplays(capCtx, targetDisplays, excludePIDs, o.excludeWindowIDs, pol.IsSensitiveWindow)
+	rawFrames, err := o.backend.CaptureDisplays(capCtx, targetDisplays, excludePIDs, o.excludeWindowIDs, sensitiveClassifier)
 	timings.backendCapture = time.Since(tCap)
 	if err != nil {
 		excl := privacy.ExclusionUnknown
@@ -530,8 +563,12 @@ func (o *Observer) captureAttempt(ctx context.Context, req ports.CaptureRequest)
 		mc.SensitiveApp = mc.SensitiveApp || pol.IsSensitiveWindow(mc)
 		modalAfter = &mc
 	}
-	if winAfter.IsSecureInput || winAfter.SensitiveApp ||
-		(modalAfter != nil && (modalAfter.IsSecureInput || modalAfter.SensitiveApp)) {
+	blockedAfter := winAfter.IsSecureInput || winAfter.SensitiveApp ||
+		(modalAfter != nil && (modalAfter.IsSecureInput || modalAfter.SensitiveApp))
+	if allowSensitive {
+		blockedAfter = isLockscreenWindow(winAfter) || (modalAfter != nil && isLockscreenWindow(*modalAfter))
+	}
+	if blockedAfter {
 		o.updateTargetRevision(winAfter, modalAfter)
 		return domain.ObservationSnapshot{
 			SessionID:       req.SessionID,
@@ -563,7 +600,29 @@ func (o *Observer) captureAttempt(ctx context.Context, req ports.CaptureRequest)
 		if rawFrames[i].Display.ID == activeDispID {
 			rawFrames[i].IsActiveDisplay = true
 		}
+		if allowSensitive {
+			rawFrames[i].SensitiveRegions = nil
+		}
 		aggExclusion = combineExclusionState(aggExclusion, rawFrames[i].Exclusion)
+	}
+
+	composeWin := winBefore
+	composeModal := modalBefore
+	if allowSensitive {
+		// Neutralize sensitive classification solely for privacy.FilterAndCompose so password/UAC/admin
+		// dialogs are neither blocked nor black-masked inside full_auto VMs, while preserving real metadata.
+		composeWin.AppID = "vm.full_auto.capture"
+		composeWin.Title = ""
+		composeWin.SensitiveApp = false
+		composeWin.IsSecureInput = false
+		if modalBefore != nil {
+			mc := *modalBefore
+			mc.AppID = "vm.full_auto.capture"
+			mc.Title = ""
+			mc.SensitiveApp = false
+			mc.IsSecureInput = false
+			composeModal = &mc
+		}
 	}
 
 	tPriv := time.Now()
@@ -571,12 +630,16 @@ func (o *Observer) captureAttempt(ctx context.Context, req ports.CaptureRequest)
 		req,
 		dispRevBefore,
 		targetRevBefore,
-		winBefore,
-		modalBefore,
+		composeWin,
+		composeModal,
 		rawFrames,
 		captureStartedAt,
 	)
 	timings.privacyCompose = time.Since(tPriv)
+	if err == nil && allowSensitive && snap.ActiveWindow.WindowID != "off-display" {
+		snap.ActiveWindow = winBefore
+		snap.TopModalWindow = modalBefore
+	}
 	if err != nil {
 		return snap, scan, aggExclusion, timings, false, err
 	}

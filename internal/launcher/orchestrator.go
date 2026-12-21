@@ -30,7 +30,7 @@ import (
 )
 
 // Version is stamped at release build time via -ldflags "-X github.com/web-casa/divemakeup/internal/launcher.Version=...".
-var Version = "0.7.8"
+var Version = "0.7.9"
 
 const (
 	defaultControlHeartbeat = 5 * time.Second
@@ -189,15 +189,16 @@ func DiscoverSiblingBinaries(binDir string) (SiblingBinaries, error) {
 
 // Config configures the zero-MyGo dive-launcher process orchestrator (ADR-0004).
 type Config struct {
-	BinDir                 string
-	LauncherBinary         string
-	ConfigPath             string
-	RuntimeDir             string
-	StateDir               string
-	SessionID              string
-	RequireHealthyTakeover bool
-	PeerInspector          func(conn net.Conn) (ipc.PeerIdentity, error)
-	Logger                 *slog.Logger
+	BinDir                   string
+	LauncherBinary           string
+	ConfigPath               string
+	RuntimeDir               string
+	StateDir                 string
+	IsolateStateInRuntimeDir bool
+	SessionID                string
+	RequireHealthyTakeover   bool
+	PeerInspector            func(conn net.Conn) (ipc.PeerIdentity, error)
+	Logger                   *slog.Logger
 }
 
 // ExecutionStatus reports the sanitized state of the controlled-execution plane.
@@ -456,9 +457,13 @@ func New(cfg Config) (*Orchestrator, error) {
 		return nil, fmt.Errorf("launcher: broker socket path invalid: %w", err)
 	}
 
-	// Codex P2-06: Never fall back durable StateDir to ephemeral runtimeDir (fail closed instead).
+	// Codex P2-06: Never fall back durable StateDir to ephemeral runtimeDir unless explicitly
+	// requested for isolated concurrent --mcp-stdio sessions.
 	// On Windows, let dive-broker's store.Open create/harden stateDir ACLs rather than pre-creating with default ACLs.
 	stateDir := strings.TrimSpace(cfg.StateDir)
+	if stateDir == "" && cfg.IsolateStateInRuntimeDir {
+		stateDir = filepath.Join(rtDir, "state")
+	}
 	if stateDir == "" {
 		cfgDir, uErr := os.UserConfigDir()
 		if uErr != nil || strings.TrimSpace(cfgDir) == "" {
@@ -673,6 +678,8 @@ func (o *Orchestrator) StartTutorUI(uiArgs []string) (*managedProc, error) {
 
 func normalizeExecApprovalTier(raw string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(config.ApprovalPolicyFullAuto):
+		return string(config.ApprovalPolicyFullAuto), nil
 	case string(config.ApprovalPolicyRelaxedSafe):
 		return string(config.ApprovalPolicyRelaxedSafe), nil
 	case string(config.ApprovalPolicyStandard):
@@ -680,8 +687,27 @@ func normalizeExecApprovalTier(raw string) (string, error) {
 	case string(config.ApprovalPolicyStrict):
 		return string(config.ApprovalPolicyStrict), nil
 	default:
-		return "", fmt.Errorf("launcher: unsupported approval tier %q (allowed: relaxed_safe, standard, strict)", raw)
+		return "", fmt.Errorf("launcher: unsupported approval tier %q (allowed: full_auto, relaxed_safe, standard, strict)", raw)
 	}
+}
+
+func (o *Orchestrator) configuredUILang() string {
+	o.mu.Lock()
+	cfgPath := strings.TrimSpace(o.configPath)
+	o.mu.Unlock()
+	cs, err := config.NewStore(cfgPath)
+	if err != nil {
+		return ""
+	}
+	res, err := cs.Load()
+	if err != nil {
+		return ""
+	}
+	norm := config.NormalizeLanguageCode(res.Config.UI.Language)
+	if norm == "" || norm == "system" || norm == "auto" {
+		return ""
+	}
+	return norm
 }
 
 // RunUI starts cmd/dive in read-only Tutor mode, optionally enables controlled execution if
@@ -846,25 +872,24 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context, tier string) (
 			activeTier = string(config.ApprovalPolicyStandard)
 		}
 		o.mu.Unlock()
-		if normTier != activeTier {
-			o.tierMu.Lock()
-			confirmedTier, swErr := o.setLiveBrokerTier(ctx, bc, normTier)
-			o.tierMu.Unlock()
-			if swErr != nil {
-				return ExecutionStatus{
-					Mode:         "controlled_exec",
-					BrokerReady:  true,
-					ApprovalPID:  appPID,
-					ApprovalTier: activeTier,
-				}, swErr
-			}
-			activeTier = confirmedTier
+		// Always push/confirm normTier against the live broker because dive-approval may mutate
+		// the broker mode externally (e.g. standard -> full_auto -> read_only) without updating o.approvalTier.
+		o.tierMu.Lock()
+		confirmedTier, swErr := o.setLiveBrokerTier(ctx, bc, normTier)
+		o.tierMu.Unlock()
+		if swErr != nil {
+			return ExecutionStatus{
+				Mode:         "controlled_exec",
+				BrokerReady:  true,
+				ApprovalPID:  appPID,
+				ApprovalTier: activeTier,
+			}, swErr
 		}
 		return ExecutionStatus{
 			Mode:         "controlled_exec",
 			BrokerReady:  true,
 			ApprovalPID:  appPID,
-			ApprovalTier: activeTier,
+			ApprovalTier: confirmedTier,
 		}, nil
 	}
 	o.transitionGen++
@@ -923,8 +948,13 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context, tier string) (
 	if brokerCustomCfg != "" {
 		brokerArgs = append(brokerArgs, "-config", brokerCustomCfg)
 	}
+	uiLang := o.configuredUILang()
 	brokerCmd := exec.Command(bins.Broker, brokerArgs...)
-	brokerCmd.Env = replaceOrAppendEnv(os.Environ(), config.LocalLLMTokenFileEnv, o.localLLM.TokenFilePath())
+	brokerEnv := replaceOrAppendEnv(os.Environ(), config.LocalLLMTokenFileEnv, o.localLLM.TokenFilePath())
+	if uiLang != "" {
+		brokerEnv = replaceOrAppendEnv(brokerEnv, "DIVE_LANG", uiLang)
+	}
+	brokerCmd.Env = brokerEnv
 	configureBackgroundCmd(brokerCmd)
 	brokerStderr := newBoundedStderrCapture(4096)
 	brokerCmd.Stderr = io.MultiWriter(os.Stderr, brokerStderr)
@@ -1053,6 +1083,9 @@ func (o *Orchestrator) enableExecutionLocked(ctx context.Context, tier string) (
 
 	// 4. Spawn persistent isolated cmd/dive-approval (MUST attach to ChildGuard on Windows; Codex P1-17).
 	appCmd := exec.Command(bins.Approval, "-ticket-stdin")
+	if uiLang != "" {
+		appCmd.Env = replaceOrAppendEnv(os.Environ(), "DIVE_LANG", uiLang)
+	}
 	appCmd.Stderr = os.Stderr
 	appStdin, err := appCmd.StdinPipe()
 	if err != nil {
