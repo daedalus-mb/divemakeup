@@ -587,6 +587,7 @@ type DesktopApp struct {
 	pttStateMu               sync.Mutex
 	liveBarPTTSeq            uint64
 	liveBarOpening           bool
+	liveBarLatched           bool
 	liveBarToken             uint64
 	liveBarAutoCancel        context.CancelFunc
 	togglePTTSeq             uint64
@@ -782,6 +783,7 @@ type DesktopApp struct {
 	windowLockEnabled                  atomic.Bool
 	lockedAppLabel                     atomic.Value // string
 	brokerMonitorHealthy               atomic.Bool
+	brokerLockdownMode                 atomic.Bool
 	selfCheckRunning                   atomic.Bool
 	hideFromScreenShare                atomic.Bool
 	liveSharingActive                  atomic.Bool
@@ -1007,6 +1009,10 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 		MarkerEnabled:   opts.EnableSelfPollutionMarker,
 		Callbacks: SessionCoreCallbacks{
 			OnIssue: func(iss control.Issue) {
+				app.setVoiceConnecting(PTTSourceAny, false)
+				if !app.turnBusy.Load() || iss.Severity == control.IssueSeverityError || iss.Severity == control.IssueSeverityCritical {
+					app.setVoiceTranscribing(false)
+				}
 				// Avoid popping a redundant floating LiveBar permission card directly over the
 				// Onboarding wizard when Onboarding already renders the exact advisory inline.
 				if app.onboardingVisible.Load() && (iss.Code == control.IssueScreenPermissionRequired ||
@@ -1088,6 +1094,15 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 					}
 					if stopped {
 						app.LiveBar.SetTranscript("")
+						if app.LiveBar.VoiceConnecting != nil {
+							app.pttStateMu.Lock()
+							wantConn := app.liveBarOpening || app.toggleOpening
+							app.pttStateMu.Unlock()
+							app.LiveBar.VoiceConnecting.Set(wantConn)
+						}
+						if app.LiveBar.VoiceTranscribing != nil {
+							app.LiveBar.VoiceTranscribing.Set(false)
+						}
 						if app.LiveBar.Busy != nil {
 							app.LiveBar.Busy.Set(false)
 						}
@@ -1098,6 +1113,15 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 							app.LiveBar.OrbOverride.Set(OrbIdle)
 						}
 					} else if phase == control.SessionPhasePaused {
+						if app.LiveBar.VoiceConnecting != nil {
+							app.pttStateMu.Lock()
+							wantConn := app.liveBarOpening || app.toggleOpening
+							app.pttStateMu.Unlock()
+							app.LiveBar.VoiceConnecting.Set(wantConn)
+						}
+						if app.LiveBar.VoiceTranscribing != nil {
+							app.LiveBar.VoiceTranscribing.Set(false)
+						}
 						if app.LiveBar.Busy != nil {
 							app.LiveBar.Busy.Set(false)
 						}
@@ -1115,6 +1139,15 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 						return
 					}
 					if stopped {
+						if app.QuickInput.VoiceConnecting != nil {
+							app.pttStateMu.Lock()
+							wantConn := app.quickInputOpening || app.toggleOpening
+							app.pttStateMu.Unlock()
+							app.QuickInput.VoiceConnecting.Set(wantConn)
+						}
+						if app.QuickInput.VoiceTranscribing != nil {
+							app.QuickInput.VoiceTranscribing.Set(false)
+						}
 						if app.QuickInput.Busy != nil {
 							app.QuickInput.Busy.Set(false)
 						}
@@ -1122,8 +1155,19 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 							app.QuickInput.MicRMS.Set(0)
 						}
 						app.QuickInput.UpdateStreamingReply("")
-					} else if phase == control.SessionPhasePaused && app.QuickInput.Busy != nil {
-						app.QuickInput.Busy.Set(false)
+					} else if phase == control.SessionPhasePaused {
+						if app.QuickInput.VoiceConnecting != nil {
+							app.pttStateMu.Lock()
+							wantConn := app.quickInputOpening || app.toggleOpening
+							app.pttStateMu.Unlock()
+							app.QuickInput.VoiceConnecting.Set(wantConn)
+						}
+						if app.QuickInput.VoiceTranscribing != nil {
+							app.QuickInput.VoiceTranscribing.Set(false)
+						}
+						if app.QuickInput.Busy != nil {
+							app.QuickInput.Busy.Set(false)
+						}
 					}
 				})
 				app.triggerTrayRefresh()
@@ -1134,7 +1178,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 						tok := app.Core.HandleSpeechOnset()
 						app.recordPTTOnset(src, tok)
 					}
-					if src == PTTSourceQuickInput || src == PTTSourceGlobalToggle {
+					if src == PTTSourceQuickInput || src == PTTSourceGlobalToggle || (src == PTTSourceLiveBar && app.isLiveBarLatched()) {
 						app.silenceVAD.Start(time.Now())
 					}
 					app.playEarcon(EarconListening)
@@ -1145,18 +1189,31 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 					switch src {
 					case PTTSourceLiveBar:
 						app.liveBarToken = 0
+						app.liveBarLatched = false
 					case PTTSourceGlobalToggle:
 						app.toggleToken = 0
 					case PTTSourceQuickInput:
 						app.quickInputToken = 0
 					default:
 						app.liveBarToken = 0
+						app.liveBarLatched = false
 						app.toggleToken = 0
 						app.quickInputToken = 0
 					}
 					app.pttStateMu.Unlock()
 				}
 				app.Dispatcher.Post(WindowRoleLiveBar, func() {
+					if app.LiveBar.VoiceConnecting != nil {
+						app.pttStateMu.Lock()
+						wantConn := app.liveBarOpening || app.toggleOpening
+						app.pttStateMu.Unlock()
+						if app.LiveBar.VoiceConnecting.Get() != wantConn {
+							app.LiveBar.VoiceConnecting.Set(wantConn)
+						}
+					}
+					if active && app.LiveBar.VoiceTranscribing != nil && app.LiveBar.VoiceTranscribing.Get() {
+						app.LiveBar.VoiceTranscribing.Set(false)
+					}
 					if app.LiveBar.Listening.Get() != active {
 						app.LiveBar.Listening.Set(active)
 					}
@@ -1167,6 +1224,17 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 				app.Dispatcher.Post(WindowRoleQuickInput, func() {
 					if app.QuickInput == nil {
 						return
+					}
+					if app.QuickInput.VoiceConnecting != nil {
+						app.pttStateMu.Lock()
+						wantConn := app.quickInputOpening || app.toggleOpening
+						app.pttStateMu.Unlock()
+						if app.QuickInput.VoiceConnecting.Get() != wantConn {
+							app.QuickInput.VoiceConnecting.Set(wantConn)
+						}
+					}
+					if active && app.QuickInput.VoiceTranscribing != nil && app.QuickInput.VoiceTranscribing.Get() {
+						app.QuickInput.VoiceTranscribing.Set(false)
 					}
 					if app.QuickInput.Listening != nil && app.QuickInput.Listening.Get() != active {
 						app.QuickInput.Listening.Set(active)
@@ -1181,6 +1249,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 				if delta == "" {
 					return
 				}
+				app.setVoiceTranscribing(false)
 				if app.turnBusy.CompareAndSwap(false, true) {
 					app.triggerTrayRefresh()
 				}
@@ -1210,6 +1279,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 			},
 			OnTranscriptDone: func(ep uint64, turnID, full string) {
 				app.Logger.Info("tutor turn transcript done", "epoch", ep, "turn", turnID)
+				app.setVoiceTranscribing(false)
 				app.turnBusy.Store(false)
 				if strings.TrimSpace(full) != "" {
 					playDone := false
@@ -1270,6 +1340,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 				})
 			},
 			OnShortUtterance: func(transcript string) {
+				app.setVoiceTranscribing(false)
 				app.turnBusy.Store(false)
 				app.triggerTrayRefresh()
 				app.resetLiveBarOrb()
@@ -1298,6 +1369,7 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 				})
 			},
 			OnEmptyUtterance: func() {
+				app.setVoiceTranscribing(false)
 				app.turnBusy.Store(false)
 				app.triggerTrayRefresh()
 				app.cancelOrbDoneTimer()
@@ -1620,6 +1692,9 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 	lb.OnTogglePTT = func(listening bool) {
 		app.handleLiveBarTogglePTT(lb, listening)
 	}
+	lb.OnLatchPTT = func() {
+		app.handleLiveBarLatchPTT()
+	}
 	lb.OnAbortPTT = func() {
 		app.handleLiveBarAbortPTT()
 	}
@@ -1630,8 +1705,8 @@ func NewDesktopAppWithOptions(opts DesktopAppOptions) *DesktopApp {
 		if cfg.Provider.Active != config.ProviderMock {
 			if cfg.Provider.Active == config.ProviderCustom && config.IsLoopbackEndpoint(cfg.Provider.CustomBaseURL) {
 				ready = true
-			} else if sk := cfg.Provider.ActiveSecretKey(); sk != "" {
-				if has, err := app.Core.HasAPIKey(sk); err == nil && has {
+			} else if cfg.Provider.ActiveSecretKey() != "" {
+				if has, err := app.Core.HasPrimaryAPIKey(cfg.Provider); err == nil && has {
 					ready = true
 				}
 			}
@@ -3838,6 +3913,7 @@ func (a *DesktopApp) setExecStatus(enabled bool, tier string, permNeeded string,
 		a.clearPendingConsentExec()
 		a.applyWindowLockState(false, "")
 		a.brokerMonitorHealthy.Store(false)
+		a.brokerLockdownMode.Store(false)
 	}
 	if normTier != "" {
 		a.execTierAtomic.Store(normTier)
@@ -5172,6 +5248,19 @@ func (a *DesktopApp) submitControlledExecTaskWithOrigin(ctx context.Context, tex
 		})
 	}
 
+	if a.Dispatcher != nil && a.LiveBar != nil {
+		a.Dispatcher.Post(WindowRoleLiveBar, func() {
+			if a.LiveBar == nil || a.LiveBar.ActiveIssue == nil {
+				return
+			}
+			if cur := a.LiveBar.ActiveIssue.Get(); cur != nil && cur.Severity != control.IssueSeverityCritical {
+				switch cur.Code {
+				case control.IssueOfflineSandboxTextOnly, control.IssueCustomHTTPTextOnly, control.IssueSessionNotStarted:
+					a.LiveBar.SetIssue(nil)
+				}
+			}
+		})
+	}
 	submitThinkingTok := a.showPreExecutionThinkingVisual(trimmed)
 	a.showPreExecutionLiveBarThinking()
 	a.beginExecTrayTimer()
@@ -6704,6 +6793,7 @@ func mergeUserTranscriptChunk(prev, next string) string {
 }
 
 func (a *DesktopApp) handleUserTranscript(ep uint64, turnID, text string) {
+	a.setVoiceTranscribing(false)
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return
@@ -7115,6 +7205,7 @@ func (a *DesktopApp) applyExecutionVisualStatus(ctx context.Context, st uiclient
 		return false
 	}
 	a.brokerMonitorHealthy.Store(st.MonitorHealthy)
+	a.brokerLockdownMode.Store(st.LockdownModeEnabled)
 	a.applyWindowLockState(st.WindowLockEnabled, st.LockedAppLabel)
 	if a.OverlayManager == nil {
 		return false
@@ -7675,6 +7766,9 @@ func (a *DesktopApp) resetLiveBarOrb() {
 		if a.LiveBar == nil {
 			return
 		}
+		if a.LiveBar.VoiceTranscribing != nil {
+			a.LiveBar.VoiceTranscribing.Set(false)
+		}
 		if a.LiveBar.Speaking != nil {
 			a.LiveBar.Speaking.Set(false)
 		}
@@ -7835,6 +7929,7 @@ func (a *DesktopApp) cancelQuickInputPTT() {
 	autoCancel := a.quickInputAutoCancel
 	a.quickInputAutoCancel = nil
 	a.pttStateMu.Unlock()
+	a.setVoiceConnecting(PTTSourceQuickInput, false)
 	if autoCancel != nil {
 		autoCancel()
 	}
@@ -7862,6 +7957,8 @@ func (a *DesktopApp) handleCancelUnifiedMic() {
 	tgCancel := a.toggleAutoCancel
 	a.toggleAutoCancel = nil
 	a.pttStateMu.Unlock()
+	a.setVoiceConnecting(PTTSourceAny, false)
+	a.setVoiceTranscribing(false)
 	if qiCancel != nil {
 		qiCancel()
 	}
@@ -7882,7 +7979,8 @@ func (a *DesktopApp) handleRawMicRMS(ep uint64, rms float64) {
 	if !lease.Active || (ep != 0 && lease.Epoch != ep) {
 		return
 	}
-	if lease.Source != PTTSourceQuickInput && lease.Source != PTTSourceGlobalToggle {
+	latchedLiveBar := lease.Source == PTTSourceLiveBar && a.isLiveBarLatched()
+	if lease.Source != PTTSourceQuickInput && lease.Source != PTTSourceGlobalToggle && !latchedLiveBar {
 		return
 	}
 	if !a.Core.ShouldClientAutoEndpoint() {
@@ -7899,14 +7997,45 @@ func (a *DesktopApp) handleRawMicRMS(ep uint64, rms float64) {
 		} else if src == PTTSourceGlobalToggle && a.toggleToken != 0 && a.toggleToken == lease.Token {
 			tok = a.toggleToken
 			a.toggleToken = 0
+		} else if src == PTTSourceLiveBar && a.liveBarLatched && a.liveBarToken != 0 && a.liveBarToken == lease.Token {
+			tok = a.liveBarToken
+			a.liveBarToken = 0
+			a.liveBarLatched = false
 		}
 		a.pttStateMu.Unlock()
 		if tok != 0 {
+			a.setVoiceTranscribing(true)
 			go func(s PTTSource, t uint64) {
-				_, _, _ = a.Core.CommitPTT(context.Background(), s, t)
+				_, submitted, err := a.Core.CommitPTT(context.Background(), s, t)
+				if !submitted || err != nil {
+					a.setVoiceTranscribing(false)
+				}
 			}(src, tok)
 		}
 	case EndpointActionIdleTimeout:
+		if lease.Source == PTTSourceLiveBar {
+			a.handleLiveBarAbortPTT()
+			if a.Dispatcher != nil && a.LiveBar != nil {
+				a.Dispatcher.Post(WindowRoleLiveBar, func() {
+					if a.LiveBar == nil {
+						return
+					}
+					if a.LiveBar.VoiceConnecting != nil {
+						a.pttStateMu.Lock()
+						wantConn := a.liveBarOpening || a.toggleOpening
+						a.pttStateMu.Unlock()
+						a.LiveBar.VoiceConnecting.Set(wantConn)
+					}
+					if a.LiveBar.Listening != nil {
+						a.LiveBar.Listening.Set(false)
+					}
+					if a.LiveBar.MicRMS != nil {
+						a.LiveBar.MicRMS.Set(0)
+					}
+				})
+			}
+			return
+		}
 		a.handleCancelUnifiedMic()
 		if a.Dispatcher != nil && a.QuickInput != nil {
 			a.Dispatcher.Post(WindowRoleQuickInput, func() {
@@ -8274,6 +8403,88 @@ func (a *DesktopApp) resolveFollowUpOrBadgePrompt(raw string) (resolved string, 
 	return raw, false, ""
 }
 
+// setVoiceConnecting projects LiveBar/QuickInput VoiceConnecting strictly from the
+// authoritative opening flags under pttStateMu so stale/superseded PTT goroutines
+// and non-fatal issues can never clobber a newer open gesture's connecting indicator.
+func (a *DesktopApp) setVoiceConnecting(src PTTSource, _ bool) {
+	if a == nil || a.Dispatcher == nil {
+		return
+	}
+	if src == PTTSourceAny || src == PTTSourceLiveBar || src == PTTSourceGlobalToggle {
+		if a.LiveBar != nil {
+			a.Dispatcher.Post(WindowRoleLiveBar, func() {
+				a.pttStateMu.Lock()
+				want := a.liveBarOpening || a.toggleOpening
+				a.pttStateMu.Unlock()
+				if a.LiveBar != nil && a.LiveBar.VoiceConnecting != nil && a.LiveBar.VoiceConnecting.Get() != want {
+					a.LiveBar.VoiceConnecting.Set(want)
+				}
+			})
+		}
+	}
+	if src == PTTSourceAny || src == PTTSourceQuickInput || src == PTTSourceGlobalToggle {
+		if a.QuickInput != nil {
+			a.Dispatcher.Post(WindowRoleQuickInput, func() {
+				a.pttStateMu.Lock()
+				want := a.quickInputOpening || a.toggleOpening
+				a.pttStateMu.Unlock()
+				if a.QuickInput != nil && a.QuickInput.VoiceConnecting != nil && a.QuickInput.VoiceConnecting.Get() != want {
+					a.QuickInput.VoiceConnecting.Set(want)
+				}
+			})
+		}
+	}
+}
+
+func (a *DesktopApp) setVoiceTranscribing(transcribing bool) {
+	if a == nil || a.Dispatcher == nil {
+		return
+	}
+	if a.LiveBar != nil {
+		a.Dispatcher.Post(WindowRoleLiveBar, func() {
+			if a.LiveBar != nil && a.LiveBar.VoiceTranscribing != nil && a.LiveBar.VoiceTranscribing.Get() != transcribing {
+				a.LiveBar.VoiceTranscribing.Set(transcribing)
+			}
+		})
+	}
+	if a.QuickInput != nil {
+		a.Dispatcher.Post(WindowRoleQuickInput, func() {
+			if a.QuickInput != nil && a.QuickInput.VoiceTranscribing != nil && a.QuickInput.VoiceTranscribing.Get() != transcribing {
+				a.QuickInput.VoiceTranscribing.Set(transcribing)
+			}
+		})
+	}
+}
+
+func (a *DesktopApp) isLiveBarLatched() bool {
+	if a == nil {
+		return false
+	}
+	a.pttStateMu.Lock()
+	v := a.liveBarLatched
+	a.pttStateMu.Unlock()
+	return v
+}
+
+func (a *DesktopApp) handleLiveBarLatchPTT() {
+	if a == nil {
+		return
+	}
+	a.pttStateMu.Lock()
+	opening := a.liveBarOpening
+	tok := a.liveBarToken
+	if !opening && tok == 0 {
+		a.pttStateMu.Unlock()
+		return
+	}
+	a.liveBarLatched = true
+	a.pttStateMu.Unlock()
+	if tok != 0 && a.Core != nil {
+		a.Core.ArmPTTWatchdog(PTTSourceLiveBar, tok)
+		a.silenceVAD.Start(time.Now())
+	}
+}
+
 func (a *DesktopApp) handleLiveBarTogglePTT(lb *LiveBarState, listening bool) {
 	if a == nil || a.Core == nil {
 		return
@@ -8285,9 +8496,13 @@ func (a *DesktopApp) handleLiveBarTogglePTT(lb *LiveBarState, listening bool) {
 		a.Dispatcher.Post(WindowRoleLiveBar, func() {
 			a.pttStateMu.Lock()
 			superseded := a.liveBarPTTSeq != seq || a.liveBarOpening || a.liveBarToken != 0
+			wantConn := a.liveBarOpening || a.toggleOpening
 			a.pttStateMu.Unlock()
 			if superseded || a.Core.PTTLeaseSnapshot().Active {
 				return
+			}
+			if lb.VoiceConnecting != nil {
+				lb.VoiceConnecting.Set(wantConn)
 			}
 			lb.Listening.Set(false)
 		})
@@ -8301,17 +8516,21 @@ func (a *DesktopApp) handleLiveBarTogglePTT(lb *LiveBarState, listening bool) {
 		a.liveBarPTTSeq++
 		mySeq := a.liveBarPTTSeq
 		a.liveBarOpening = true
+		a.liveBarLatched = false
 		a.liveBarAutoCancel = autoCancel
 		a.pttStateMu.Unlock()
 		if prevAutoCancel != nil {
 			prevAutoCancel()
 		}
+		a.setVoiceTranscribing(false)
+		a.setVoiceConnecting(PTTSourceLiveBar, true)
 
 		go func(seq uint64, ctx context.Context, cancel context.CancelFunc) {
 			defer cancel()
 			clearAutoCancel := func() {
 				if a.liveBarPTTSeq == seq {
 					a.liveBarOpening = false
+					a.liveBarLatched = false
 					a.liveBarAutoCancel = nil
 				}
 			}
@@ -8333,6 +8552,7 @@ func (a *DesktopApp) handleLiveBarTogglePTT(lb *LiveBarState, listening bool) {
 					a.pttStateMu.Lock()
 					clearAutoCancel()
 					a.pttStateMu.Unlock()
+					a.setVoiceConnecting(PTTSourceLiveBar, false)
 					postClearListeningIfInactive(seq)
 					return
 				}
@@ -8344,6 +8564,7 @@ func (a *DesktopApp) handleLiveBarTogglePTT(lb *LiveBarState, listening bool) {
 				}
 				a.pttStateMu.Unlock()
 				if canceled {
+					a.setVoiceConnecting(PTTSourceLiveBar, false)
 					return
 				}
 				lease := a.Core.PTTLeaseSnapshot()
@@ -8351,6 +8572,7 @@ func (a *DesktopApp) handleLiveBarTogglePTT(lb *LiveBarState, listening bool) {
 					a.pttStateMu.Lock()
 					clearAutoCancel()
 					a.pttStateMu.Unlock()
+					a.setVoiceConnecting(PTTSourceLiveBar, false)
 					// Leave lb.Listening reflecting the active Hands-Free lease instead of clearing it.
 					return
 				}
@@ -8364,6 +8586,7 @@ func (a *DesktopApp) handleLiveBarTogglePTT(lb *LiveBarState, listening bool) {
 				if errors.Is(err, tutor.ErrAudioInputNotSupported) {
 					a.handleTextOnlyVoiceFallback()
 				}
+				a.setVoiceConnecting(PTTSourceLiveBar, false)
 				postClearListeningIfInactive(seq)
 				return
 			}
@@ -8371,13 +8594,20 @@ func (a *DesktopApp) handleLiveBarTogglePTT(lb *LiveBarState, listening bool) {
 				// User released or aborted before hardware finished opening: abort cleanly!
 				clearAutoCancel()
 				a.pttStateMu.Unlock()
+				a.setVoiceConnecting(PTTSourceLiveBar, false)
 				a.Core.AbortPTT(PTTSourceLiveBar, tok, false)
 				return
 			}
+			latched := a.liveBarLatched
 			a.liveBarOpening = false
 			a.liveBarAutoCancel = nil
 			a.liveBarToken = tok
 			a.pttStateMu.Unlock()
+			a.setVoiceConnecting(PTTSourceLiveBar, false)
+			if latched {
+				a.Core.ArmPTTWatchdog(PTTSourceLiveBar, tok)
+				a.silenceVAD.Start(time.Now())
+			}
 		}(mySeq, autoCtx, autoCancel)
 		return
 	}
@@ -8385,6 +8615,7 @@ func (a *DesktopApp) handleLiveBarTogglePTT(lb *LiveBarState, listening bool) {
 	a.pttStateMu.Lock()
 	a.liveBarPTTSeq++
 	a.liveBarOpening = false
+	a.liveBarLatched = false
 	lbAutoCancel := a.liveBarAutoCancel
 	a.liveBarAutoCancel = nil
 	lbTok := a.liveBarToken
@@ -8403,6 +8634,7 @@ func (a *DesktopApp) handleLiveBarTogglePTT(lb *LiveBarState, listening bool) {
 		a.toggleToken = 0
 	}
 	a.pttStateMu.Unlock()
+	a.setVoiceConnecting(PTTSourceAny, false)
 	if lbAutoCancel != nil {
 		lbAutoCancel()
 	}
@@ -8411,14 +8643,22 @@ func (a *DesktopApp) handleLiveBarTogglePTT(lb *LiveBarState, listening bool) {
 	}
 
 	if lbTok != 0 {
+		a.setVoiceTranscribing(true)
 		go func(t uint64) {
-			_, _, _ = a.Core.CommitPTT(context.Background(), PTTSourceLiveBar, t)
+			_, submitted, err := a.Core.CommitPTT(context.Background(), PTTSourceLiveBar, t)
+			if !submitted || err != nil {
+				a.setVoiceTranscribing(false)
+			}
 		}(lbTok)
 		return
 	}
 	if gTok != 0 {
+		a.setVoiceTranscribing(true)
 		go func(t uint64) {
-			_, _, _ = a.Core.CommitPTT(context.Background(), PTTSourceGlobalToggle, t)
+			_, submitted, err := a.Core.CommitPTT(context.Background(), PTTSourceGlobalToggle, t)
+			if !submitted || err != nil {
+				a.setVoiceTranscribing(false)
+			}
 		}(gTok)
 	}
 }
@@ -8430,10 +8670,13 @@ func (a *DesktopApp) handleLiveBarAbortPTT() {
 	a.pttStateMu.Lock()
 	a.liveBarPTTSeq++
 	a.liveBarOpening = false
+	a.liveBarLatched = false
 	a.liveBarToken = 0
 	autoCancel := a.liveBarAutoCancel
 	a.liveBarAutoCancel = nil
 	a.pttStateMu.Unlock()
+	a.setVoiceConnecting(PTTSourceLiveBar, false)
+	a.setVoiceTranscribing(false)
 	if autoCancel != nil {
 		autoCancel()
 	}
@@ -8452,9 +8695,10 @@ func (a *DesktopApp) handleLiveBarBlur(ignoreBlur bool) {
 	if a.Core != nil {
 		leaseSource = a.Core.PTTLeaseSnapshot().Source
 	}
-	// Codex P1 #5 + Shard B P1-4: Handing focus from LiveBar -> IslandSheet OR losing focus during
-	// PTTSourceGlobalToggle MUST NOT kill active listening!
-	if !ignoreBlur && a.islandHandoff.ShouldAbortMicOnLiveBarBlur(leaseSource) {
+	// Codex P1 #5 + Shard B P1-4 + v0.7.11 Tap-to-Toggle:
+	// Handing focus from LiveBar -> IslandSheet, losing focus during PTTSourceGlobalToggle,
+	// OR clicking target apps while LiveBar voice is latched MUST NOT kill active listening!
+	if !ignoreBlur && a.islandHandoff.ShouldAbortMicOnLiveBarBlur(leaseSource) && !a.isLiveBarLatched() {
 		if a.LiveBar != nil {
 			a.LiveBar.AbortListening()
 		}
@@ -8487,6 +8731,7 @@ func (a *DesktopApp) handleInputHide() {
 	autoCancel := a.quickInputAutoCancel
 	a.quickInputAutoCancel = nil
 	a.pttStateMu.Unlock()
+	a.setVoiceConnecting(PTTSourceQuickInput, false)
 	if autoCancel != nil {
 		autoCancel()
 	}
@@ -8509,6 +8754,7 @@ func (a *DesktopApp) handleQuickInputToggleMic() {
 		autoCancel := a.quickInputAutoCancel
 		a.quickInputAutoCancel = nil
 		a.pttStateMu.Unlock()
+		a.setVoiceConnecting(PTTSourceQuickInput, false)
 		if autoCancel != nil {
 			autoCancel()
 		}
@@ -8519,8 +8765,12 @@ func (a *DesktopApp) handleQuickInputToggleMic() {
 		if lease.Source == PTTSourceQuickInput && curTok != 0 && lease.Token == curTok {
 			a.quickInputToken = 0
 			a.pttStateMu.Unlock()
+			a.setVoiceTranscribing(true)
 			go func(t uint64) {
-				_, _, _ = a.Core.CommitPTT(context.Background(), PTTSourceQuickInput, t)
+				_, submitted, err := a.Core.CommitPTT(context.Background(), PTTSourceQuickInput, t)
+				if !submitted || err != nil {
+					a.setVoiceTranscribing(false)
+				}
 			}(curTok)
 			return
 		}
@@ -8548,6 +8798,8 @@ func (a *DesktopApp) handleQuickInputToggleMic() {
 	if prevAutoCancel != nil {
 		prevAutoCancel()
 	}
+	a.setVoiceTranscribing(false)
+	a.setVoiceConnecting(PTTSourceQuickInput, true)
 
 	postQIError := func(seq uint64, err error) {
 		if errors.Is(err, context.Canceled) || a.Dispatcher == nil {
@@ -8590,6 +8842,7 @@ func (a *DesktopApp) handleQuickInputToggleMic() {
 					a.pttStateMu.Lock()
 					clearAutoCancel()
 					a.pttStateMu.Unlock()
+					a.setVoiceConnecting(PTTSourceQuickInput, false)
 					return
 				}
 				if !errors.Is(err, context.Canceled) && a.Logger != nil {
@@ -8598,6 +8851,7 @@ func (a *DesktopApp) handleQuickInputToggleMic() {
 				a.pttStateMu.Lock()
 				clearAutoCancel()
 				a.pttStateMu.Unlock()
+				a.setVoiceConnecting(PTTSourceQuickInput, false)
 				postQIError(seq, err)
 				return
 			}
@@ -8609,6 +8863,7 @@ func (a *DesktopApp) handleQuickInputToggleMic() {
 			}
 			a.pttStateMu.Unlock()
 			if canceled {
+				a.setVoiceConnecting(PTTSourceQuickInput, false)
 				return
 			}
 			lease := a.Core.PTTLeaseSnapshot()
@@ -8616,6 +8871,7 @@ func (a *DesktopApp) handleQuickInputToggleMic() {
 				a.pttStateMu.Lock()
 				clearAutoCancel()
 				a.pttStateMu.Unlock()
+				a.setVoiceConnecting(PTTSourceQuickInput, false)
 				return
 			}
 		}
@@ -8625,6 +8881,7 @@ func (a *DesktopApp) handleQuickInputToggleMic() {
 		if err != nil {
 			clearAutoCancel()
 			a.pttStateMu.Unlock()
+			a.setVoiceConnecting(PTTSourceQuickInput, false)
 			if errors.Is(err, tutor.ErrAudioInputNotSupported) {
 				a.handleTextOnlyVoiceFallback()
 				return
@@ -8635,6 +8892,7 @@ func (a *DesktopApp) handleQuickInputToggleMic() {
 		if a.quickInputPTTSeq != seq || !a.quickInputOpening || !a.islandHandoff.IsActive() || ctx.Err() != nil {
 			clearAutoCancel()
 			a.pttStateMu.Unlock()
+			a.setVoiceConnecting(PTTSourceQuickInput, false)
 			a.Core.AbortPTT(PTTSourceQuickInput, tok, false)
 			return
 		}
@@ -8642,6 +8900,7 @@ func (a *DesktopApp) handleQuickInputToggleMic() {
 		a.quickInputAutoCancel = nil
 		a.quickInputToken = tok
 		a.pttStateMu.Unlock()
+		a.setVoiceConnecting(PTTSourceQuickInput, false)
 	}(mySeq, autoCtx, autoCancel)
 }
 
@@ -8678,6 +8937,7 @@ func (a *DesktopApp) handleTogglePTTHotkey(showLiveBar func(), openPrompt func()
 		a.quickInputAutoCancel = nil
 		a.pttStateMu.Unlock()
 		a.silenceVAD.Reset()
+		a.setVoiceConnecting(PTTSourceQuickInput, false)
 		if qiCancel != nil {
 			qiCancel()
 		}
@@ -8690,6 +8950,7 @@ func (a *DesktopApp) handleTogglePTTHotkey(showLiveBar func(), openPrompt func()
 		a.toggleAutoCancel = nil
 		a.pttStateMu.Unlock()
 		a.silenceVAD.Reset()
+		a.setVoiceConnecting(PTTSourceGlobalToggle, false)
 		if autoCancel != nil {
 			autoCancel()
 		}
@@ -8699,8 +8960,12 @@ func (a *DesktopApp) handleTogglePTTHotkey(showLiveBar func(), openPrompt func()
 		a.quickInputToken = 0
 		a.pttStateMu.Unlock()
 		a.silenceVAD.Reset()
+		a.setVoiceTranscribing(true)
 		go func(t uint64) {
-			_, _, _ = a.Core.CommitPTT(context.Background(), PTTSourceQuickInput, t)
+			_, submitted, err := a.Core.CommitPTT(context.Background(), PTTSourceQuickInput, t)
+			if !submitted || err != nil {
+				a.setVoiceTranscribing(false)
+			}
 		}(qiTok)
 		return
 	}
@@ -8708,8 +8973,12 @@ func (a *DesktopApp) handleTogglePTTHotkey(showLiveBar func(), openPrompt func()
 		a.toggleToken = 0
 		a.pttStateMu.Unlock()
 		a.silenceVAD.Reset()
+		a.setVoiceTranscribing(true)
 		go func(t uint64) {
-			_, _, _ = a.Core.CommitPTT(context.Background(), PTTSourceGlobalToggle, t)
+			_, submitted, err := a.Core.CommitPTT(context.Background(), PTTSourceGlobalToggle, t)
+			if !submitted || err != nil {
+				a.setVoiceTranscribing(false)
+			}
 		}(tok)
 		return
 	}
@@ -8743,6 +9012,8 @@ func (a *DesktopApp) handleTogglePTTHotkey(showLiveBar func(), openPrompt func()
 	if prevAutoCancel != nil {
 		prevAutoCancel()
 	}
+	a.setVoiceTranscribing(false)
+	a.setVoiceConnecting(PTTSourceGlobalToggle, true)
 
 	go func(seq uint64, ctx context.Context, cancel context.CancelFunc) {
 		defer cancel()
@@ -8770,6 +9041,7 @@ func (a *DesktopApp) handleTogglePTTHotkey(showLiveBar func(), openPrompt func()
 				a.pttStateMu.Lock()
 				clearAutoCancel()
 				a.pttStateMu.Unlock()
+				a.setVoiceConnecting(PTTSourceGlobalToggle, false)
 				return
 			}
 			a.triggerTrayRefresh()
@@ -8780,6 +9052,7 @@ func (a *DesktopApp) handleTogglePTTHotkey(showLiveBar func(), openPrompt func()
 			}
 			a.pttStateMu.Unlock()
 			if canceled {
+				a.setVoiceConnecting(PTTSourceGlobalToggle, false)
 				return
 			}
 			lease := a.Core.PTTLeaseSnapshot()
@@ -8787,6 +9060,7 @@ func (a *DesktopApp) handleTogglePTTHotkey(showLiveBar func(), openPrompt func()
 				a.pttStateMu.Lock()
 				clearAutoCancel()
 				a.pttStateMu.Unlock()
+				a.setVoiceConnecting(PTTSourceGlobalToggle, false)
 				return
 			}
 		}
@@ -8796,6 +9070,7 @@ func (a *DesktopApp) handleTogglePTTHotkey(showLiveBar func(), openPrompt func()
 		if err != nil {
 			clearAutoCancel()
 			a.pttStateMu.Unlock()
+			a.setVoiceConnecting(PTTSourceGlobalToggle, false)
 			if errors.Is(err, tutor.ErrAudioInputNotSupported) {
 				a.handleTextOnlyVoiceFallback()
 			}
@@ -8804,6 +9079,7 @@ func (a *DesktopApp) handleTogglePTTHotkey(showLiveBar func(), openPrompt func()
 		if a.togglePTTSeq != seq || !a.toggleOpening || ctx.Err() != nil {
 			clearAutoCancel()
 			a.pttStateMu.Unlock()
+			a.setVoiceConnecting(PTTSourceGlobalToggle, false)
 			a.Core.AbortPTT(PTTSourceGlobalToggle, tok, false)
 			return
 		}
@@ -8811,6 +9087,7 @@ func (a *DesktopApp) handleTogglePTTHotkey(showLiveBar func(), openPrompt func()
 		a.toggleAutoCancel = nil
 		a.toggleToken = tok
 		a.pttStateMu.Unlock()
+		a.setVoiceConnecting(PTTSourceGlobalToggle, false)
 	}(mySeq, autoCtx, autoCancel)
 }
 
@@ -12019,7 +12296,11 @@ func (a *DesktopApp) Run() error {
 			case control.ActionTryOfflineSandbox:
 				go func() { _ = a.StartSandbox(context.Background(), tutor.SandboxFlyerAnnotateID) }()
 			case control.ActionRetrySession, control.ActionResumeWhenSafe:
-				a.enqueueSessionAction(func() { _ = a.Core.StartLiveSession(context.Background()) })
+				a.enqueueSessionAction(func() {
+					a.retryLiveSessionWithDraftSync(context.Background(), func() {
+						a.Dispatcher.Post(WindowRoleSettings, openSettings)
+					})
+				})
 			case control.ActionEndSession:
 				a.clearLastSubmittedDraftAndUI()
 				a.propagateEmergencyStop("Issue Banner End Session")

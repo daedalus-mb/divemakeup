@@ -83,17 +83,17 @@ func TestLiveBarCompactIslandMiniOrbRMSAndDesiredSize(t *testing.T) {
 		t.Fatalf("expected idle Mic button on compact LiveBar; texts=%v", tt.Texts())
 	}
 
-	// Switch to Busy/Listening -> White Stop ■ must occupy the EXACT same pixel coordinate.
+	// Switch to Listening -> Teal tap-to-send button must occupy the EXACT same pixel coordinate.
 	lb.Listening.Set(true)
 	lb.MicRMS.Set(0.0)
 	tt.Frame()
 	imgLow := tt.Image()
-	stopRect, ok := tt.Find(copyFor(LangZH).Stop)
+	sendRect, ok := tt.Find(v0711Label(LangZH, "voice_tap_to_send"))
 	if !ok {
-		t.Fatalf("expected Stop button while listening on compact LiveBar")
+		t.Fatalf("expected tap-to-send button while listening on compact LiveBar; texts=%v", tt.Texts())
 	}
-	if micRect != stopRect {
-		t.Fatalf("right action slot jumped! micRect=%+v stopRect=%+v", micRect, stopRect)
+	if micRect != sendRect {
+		t.Fatalf("right action slot jumped! micRect=%+v sendRect=%+v", micRect, sendRect)
 	}
 
 	// Raising real MicRMS must visibly change the rendered wave bars.
@@ -104,12 +104,12 @@ func TestLiveBarCompactIslandMiniOrbRMSAndDesiredSize(t *testing.T) {
 		t.Fatalf("expected MicRMS 0.0 -> 0.92 to visibly change wave bars, diff=%.6f", diff)
 	}
 
-	// Clicking Stop while listening MUST call OnAbortPTT + OnStop without OnTogglePTT(false).
-	tt.Press(stopRect.Center(), 0)
-	tt.Release(stopRect.Center())
+	// Clicking the active voice button MUST commit via OnTogglePTT(false) WITHOUT calling OnAbortPTT or OnStop.
+	tt.Press(sendRect.Center(), 0)
+	tt.Release(sendRect.Center())
 	tt.Frame()
-	if stopCalls != 1 || abortCalls != 1 || len(pttStates) != 0 || lb.Listening.Get() {
-		t.Fatalf("unexpected stop semantics: stop=%d abort=%d ptt=%v listening=%v", stopCalls, abortCalls, pttStates, lb.Listening.Get())
+	if stopCalls != 0 || abortCalls != 0 || len(pttStates) != 1 || pttStates[0] || lb.Listening.Get() {
+		t.Fatalf("unexpected voice-send semantics: stop=%d abort=%d ptt=%v listening=%v", stopCalls, abortCalls, pttStates, lb.Listening.Get())
 	}
 
 	// Prompt & hover Gear clicks route cleanly to OnOpenIslandSheet.
@@ -455,7 +455,7 @@ func TestQuickSettingsEightRowsAndAllSevenSubpages(t *testing.T) {
 	tt.Frame()
 
 	// Root 8 rows check (ZH) + honest amber unconfigured & missing-permission labels + zero Save button.
-	for _, want := range []string{"你的 AI", "尚未配置", "桌面技能", "语音与音效", "操作安全", "权限", "有项目未打开", "快捷键", "显示在", "登录时打开", "更多", "v0.7.10"} {
+	for _, want := range []string{"你的 AI", "尚未配置", "桌面技能", "语音与音效", "操作安全", "权限", "有项目未打开", "快捷键", "显示在", "登录时打开", "更多", "v0.7.11"} {
 		if !tt.HasText(want) {
 			t.Fatalf("root ZH missing %q; texts=%v", want, tt.Texts())
 		}

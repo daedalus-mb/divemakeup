@@ -5,29 +5,28 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"image"
 	_ "image/jpeg"
 	"image/png"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
-	"github.com/web-casa/divemakeup/internal/domain"
 	"github.com/web-casa/divemakeup/internal/engine/classic"
 	"github.com/web-casa/divemakeup/internal/ipc"
 )
 
 const (
 	cliBridgeClassicSystemPrompt = `You are Dive Makeup's bounded desktop planning model running over an isolated read-only CLI bridge.
-Given the user's goal, active window metadata, and recent step transcript, choose ONE concrete next desktop action, request a read-only 2x zoom inspection of a dense UI region, ask a brief clarification question when blocked by ambiguity, or finish the task.
+Given the user's goal, active window metadata, interactive AX controls, and recent step transcript, choose the next desktop action (or a short deterministic micro-batch of 1 to 4 actions), request a read-only 2x zoom inspection of a dense UI region, ask a brief clarification question when blocked by ambiguity, or finish the task.
 Return ONLY valid JSON matching:
-{"done":false,"summary":"short step summary","thought":"brief reasoning","clarify_question":"","inspect_roi":null,"action":{"kind":"move|click|double_click|right_click|drag|scroll|text|press|hotkey|release|focus_window","x":0,"y":0,"end_x":0,"end_y":0,"delta_x":0,"delta_y":0,"text":"","keys":[],"mouse_button":"","target_window_id":"","summary":""}}
-To zoom into a small/dense area without performing any OS action, set "inspect_roi":{"x":0,"y":0,"width":200,"height":150} and omit "action".
-If user clarification is needed, set "clarify_question" and omit "action". If the goal is complete, set "done":true and omit "action". Never fabricate verification of an unconfirmed action.`
-	maxCLIBridgePlanTextRunes = 512
+{"done":false,"summary":"short step summary","thought":"brief reasoning","clarify_question":"","inspect_roi":null,"action":{"kind":"open_url|open_app|move|click|double_click|right_click|drag|scroll|text|press|hotkey|release|focus_window","element_id":0,"x":0,"y":0,"end_x":0,"end_y":0,"delta_x":0,"delta_y":0,"text":"","keys":[],"mouse_button":"","target_window_id":"","summary":""}}
+Or return a bounded single-turn sequence of 1..4 actions inside the current view via "actions":[ ... ] (preferred for deterministic chains like [click search input, text "query", press "return"] or [hotkey ["command","l"], text "https://google.com", press "return"]).
+Required fields: kind="open_url" MUST put the full http:// or https:// URL in "text"; kind="open_app" MUST put the application name in "text"; kind="text" requires non-empty "text"; kind="press" or "hotkey" requires non-empty "keys"; kind="focus_window" requires "target_window_id".
+Prefer {"kind":"open_url","text":"https://..."} to open any HTTP/HTTPS URL directly in 1 step instead of multiple Spotlight/hotkey steps.
+Prefer {"kind":"open_app","text":"App Name"} to launch or switch to an application directly in 1 step.
+When "Interactive Controls" are listed, prefer setting 1-based "element_id" on pointer actions (click, double_click, right_click, move) to hit the exact control center.
+To zoom into a small/dense area without performing any OS action, set "inspect_roi":{"x":0,"y":0,"width":200,"height":150} and omit "action"/"actions".
+If user clarification is needed, set "clarify_question" and omit "action"/"actions". If the goal is complete, set "done":true and omit "action"/"actions". Never fabricate verification of an unconfirmed action.`
 )
 
 // cliBridgeClassicPlanner adapts ExecutePlannerCLIBridgeWithImage to classic.Planner so CLI bridge
@@ -56,7 +55,7 @@ func cliBridgeMaySupportVision(agentID string) bool {
 }
 
 func selectCLIBridgeSourceImage(req classic.PlanRequest) []byte {
-	if req.Observation.SelfPolluted {
+	if req.OmitScreenshot || req.Observation.SelfPolluted {
 		return nil
 	}
 	if len(req.InspectJPEG) > 0 {
@@ -193,6 +192,9 @@ func buildCLIBridgePlanPrompt(req classic.PlanRequest) string {
 	w := req.Observation.ActiveWindow
 	fmt.Fprintf(&b, "Active Window: id=%q app=%q title=%q bounds=(%.0f,%.0f %.0fx%.0f)\n",
 		w.WindowID, w.AppID, w.Title, w.Bounds.X, w.Bounds.Y, w.Bounds.Width, w.Bounds.Height)
+	if tbl := classic.FormatAXElementsTable(req.AXElements); tbl != "" {
+		b.WriteString(tbl)
+	}
 	if len(req.History) > 0 {
 		b.WriteString("Recent Steps:\n")
 		start := 0
@@ -217,123 +219,19 @@ func buildCLIBridgePlanPrompt(req classic.PlanRequest) string {
 	return b.String()
 }
 
-type cliBridgePlanActionWire struct {
-	Kind           string   `json:"kind"`
-	X              float64  `json:"x,omitempty"`
-	Y              float64  `json:"y,omitempty"`
-	EndX           float64  `json:"end_x,omitempty"`
-	EndY           float64  `json:"end_y,omitempty"`
-	DeltaX         float64  `json:"delta_x,omitempty"`
-	DeltaY         float64  `json:"delta_y,omitempty"`
-	Text           string   `json:"text,omitempty"`
-	Keys           []string `json:"keys,omitempty"`
-	MouseButton    string   `json:"mouse_button,omitempty"`
-	TargetWindowID string   `json:"target_window_id,omitempty"`
-	DisplayID      string   `json:"display_id,omitempty"`
-	Summary        string   `json:"summary,omitempty"`
-}
-
-type cliBridgePlanROIWire struct {
-	X      float64 `json:"x"`
-	Y      float64 `json:"y"`
-	Width  float64 `json:"width"`
-	Height float64 `json:"height"`
-}
-
-type cliBridgePlanWire struct {
-	Done            bool                     `json:"done"`
-	Summary         string                   `json:"summary"`
-	Thought         string                   `json:"thought,omitempty"`
-	ClarifyQuestion string                   `json:"clarify_question,omitempty"`
-	Refused         bool                     `json:"refused,omitempty"`
-	InspectROI      *cliBridgePlanROIWire    `json:"inspect_roi,omitempty"`
-	Action          *cliBridgePlanActionWire `json:"action,omitempty"`
-}
-
-func stripCLIBridgeMarkdownFence(s string) string {
-	s = strings.TrimSpace(s)
-	if strings.HasPrefix(s, "```") {
-		if idx := strings.IndexByte(s, '\n'); idx >= 0 {
-			s = s[idx+1:]
-		} else {
-			s = strings.TrimPrefix(s, "```")
-			s = strings.TrimPrefix(s, "json")
-		}
-		s = strings.TrimSuffix(strings.TrimSpace(s), "```")
-	}
-	return strings.TrimSpace(s)
-}
-
-func sanitizeCLIBridgePlanText(raw string) string {
-	if !utf8.ValidString(raw) {
-		raw = strings.ToValidUTF8(raw, "")
-	}
-	var b strings.Builder
-	for _, r := range strings.TrimSpace(raw) {
-		if r == '\r' || r == '\n' || r == '\t' {
-			b.WriteByte(' ')
-			continue
-		}
-		if unicode.IsControl(r) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	clean := strings.Join(strings.Fields(b.String()), " ")
-	runes := []rune(clean)
-	if len(runes) > maxCLIBridgePlanTextRunes {
-		return string(runes[:maxCLIBridgePlanTextRunes])
-	}
-	return clean
-}
+type (
+	cliBridgePlanActionWire = classic.ActionWire
+	cliBridgePlanROIWire    = classic.InspectROIWire
+	cliBridgePlanWire       = classic.PlanWire
+)
 
 func parseCLIBridgePlanDecision(raw string) (classic.PlanDecision, error) {
-	cleaned := stripCLIBridgeMarkdownFence(raw)
-	if cleaned == "" {
-		return classic.PlanDecision{}, errors.New("cli-bridge planner: empty reply")
+	if strings.TrimSpace(raw) == "" {
+		return classic.PlanDecision{}, fmt.Errorf("cli-bridge planner: %w", &classic.SchemaValidationError{Reason: "empty reply"})
 	}
-	var wire cliBridgePlanWire
-	if err := json.Unmarshal([]byte(cleaned), &wire); err != nil {
-		return classic.PlanDecision{}, fmt.Errorf("cli-bridge planner: decode plan JSON: %w", err)
-	}
-	dec := classic.PlanDecision{
-		Done:            wire.Done,
-		Summary:         sanitizeCLIBridgePlanText(wire.Summary),
-		Thought:         sanitizeCLIBridgePlanText(wire.Thought),
-		ClarifyQuestion: sanitizeCLIBridgePlanText(wire.ClarifyQuestion),
-		Refused:         wire.Refused,
-	}
-	if dec.Done || dec.ClarifyQuestion != "" || dec.Refused {
-		return dec, nil
-	}
-	if wire.InspectROI != nil {
-		roi := domain.Rect{
-			X:      wire.InspectROI.X,
-			Y:      wire.InspectROI.Y,
-			Width:  wire.InspectROI.Width,
-			Height: wire.InspectROI.Height,
-		}
-		if !roi.Valid() {
-			return classic.PlanDecision{}, errors.New("cli-bridge planner: invalid inspect_roi")
-		}
-		dec.InspectROI = &roi
-		return dec, nil
-	}
-	if wire.Action == nil || strings.TrimSpace(wire.Action.Kind) == "" {
-		return classic.PlanDecision{}, errors.New("cli-bridge planner: done=false without a valid action")
-	}
-	dec.Action = &domain.Action{
-		Kind:           domain.ActionKind(strings.TrimSpace(wire.Action.Kind)),
-		TargetPoint:    domain.Point{X: wire.Action.X, Y: wire.Action.Y},
-		EndPoint:       domain.Point{X: wire.Action.EndX, Y: wire.Action.EndY},
-		DeltaX:         wire.Action.DeltaX,
-		DeltaY:         wire.Action.DeltaY,
-		Text:           wire.Action.Text,
-		Keys:           wire.Action.Keys,
-		MouseButton:    strings.TrimSpace(wire.Action.MouseButton),
-		TargetWindowID: strings.TrimSpace(wire.Action.TargetWindowID),
-		DisplayID:      strings.TrimSpace(wire.Action.DisplayID),
-		Summary:        strings.TrimSpace(wire.Action.Summary),
+	dec, err := classic.ParsePlanJSON(raw)
+	if err != nil {
+		return classic.PlanDecision{}, fmt.Errorf("cli-bridge planner: %w", err)
 	}
 	return dec, nil
 }

@@ -24,7 +24,7 @@
 <p>
   <a href="#auf-der-suche-nach-einer-source-available-skydive-alternative">Skydive-Vergleich</a> ·
   <a href="#produkt-screenshots">Screenshots</a> ·
-  <a href="#neu-in-v0710">Neu in v0.7.10</a> ·
+  <a href="#neu-in-v0711">Neu in v0.7.11</a> ·
   <a href="https://dive.makeup/de/skills">Skills-Katalog</a> ·
   <a href="#downloads--plattformunterstützung">Downloads</a> ·
   <a href="#schnellstart">Schnellstart</a> ·
@@ -49,7 +49,7 @@
 
 Wenn Sie den Live-Bildschirm-Annotations- und Sprach-Workflow von **OpenAI Skydive** schätzen, aber **Windows 10/11- &amp; Linux-Unterstützung**, **macOS 14+-Kompatibilität**, **Quellcode-Prüfbarkeit** oder **BYOK (eigene API-Keys) &amp; lokale 0-€-Modelle** benötigen, wurde **Dive Makeup** sauber von Grund auf genau dafür entwickelt:
 
-| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.7.10 (Source-Available-Alternative) |
+| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.7.11 (Source-Available-Alternative) |
 | :--- | :--- | :--- |
 | **Betriebssysteme** | Zum Start nur macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **Lizenz &amp; Laufzeit** | Geschlossener Client in ChatGPT | **100 % Clean-Room MITNC-1.0** (`LicenseRef-MITNC-1.0`, Source-Available), reines Go + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RAM, kein Electron/WebView) |
@@ -62,7 +62,7 @@ Wenn Sie den Live-Bildschirm-Annotations- und Sprach-Workflow von **OpenAI Skydi
 
 ## Produkt-Screenshots
 
-Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.10` nativ auf macOS (2× Retina CoreText) und Windows 11 24H2 (Direct3D 11).
+Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.11` nativ auf macOS (2× Retina CoreText) und Windows 11 24H2 (Direct3D 11).
 
 <table>
   <tr>
@@ -157,6 +157,22 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.10` nativ auf ma
 
 ---
 
+## Neu in v0.7.11
+
+`v0.7.11` überarbeitet die **Spracheingabe &amp; transparente Echtzeit-Wiederverbindung** und stärkt die **Browser- &amp; macOS-Zuverlässigkeit (Issue `#18`)**, aufbauend auf `v0.7.10`:
+
+| Säule | Funktionen in v0.7.11 |
+| :--- | :--- |
+| **Hybrides Tap-to-Talk &amp; Hold-to-Talk** | Kurzer Klick (`&lt;300ms`) verriegelt durchgehendes Zuhören auf der `LiveBar` (übersteht Fokuswechsel für Point-and-Speak; 45s `MaxTogglePTTDurationSec`-Watchdog + Stille-VAD); Gedrückthalten (`&gt;=300ms`) behält Release-to-Send bei. Blaues `[🎤]` bleibt im Leerlauf der gesteuerten Ausführung dauerhaft verfügbar. |
+| **3-Stufen-Sprachfeedback &amp; stille Wiederverbindung** | **Sprache vorbereiten → Live-Wellenform → Transkription** beseitigt abgeschnittene Wortanfänge und Wartezeiten. Stille Freigabe inaktiver WebSockets mit automatischer Wiederverbindung bei Bedarf (Qwen Omni, OpenAI Realtime, Gemini Live, Doubao), automatischer Entwurfssync beim Wiederholen, Bailian/Qwen-Schlüssel-Fallback und strikte Trennung von `IssueCaptureTransientBusy` und `IssueNetworkDisconnected`. |
+| **Planner-Alias-Normalisierung &amp; atomare Mikro-Batches (`#18`)** | Gemeinsamer HTTP- + CLI-Bridge-Alias-Fallback (`url`/`href`/`app`/`app_name`/`target`/`value` → `text` mit strenger `ValidateOpenURLTarget`/`ValidateOpenAppTarget`-Prüfung), atomare Vorabprüfung vor `SafetyBroker` und bis zu 2 Zero-Screenshot-Reparaturversuche. |
+| **Nicht-blockierendes `ErrObservationChanged`-Retry (`#18`)** | `Observer` gibt `capMu` frei und wiederholt transiente Änderungen mit `60ms → 110ms → 160ms` Backoff; Datenschutzsperren (`ErrCaptureBlockedSensitive`) brechen sofort fail-closed ab; `coldRetryUsed`-Reihenfolge korrigiert. |
+| **macOS Stage Manager &amp; Lockdown Mode (`#18`)** | Filtert `WindowManager`/`Dock`-Ebenen mit minimal-privilegiertem `"desktop"`-Startrouting (nur nicht-Zeiger-Aktionen `ActionOpenApp`/`ActionOpenURL`/Start-Hotkeys) und 2-Sample-`Bounds`-Stabilitätsprüfung; ergänzt `AXFrontmost`-Fallback und schreibgeschützte `LDMGlobalEnabled`-Diagnose in der 5-Zeilen-Selbstdiagnose. |
+| **`220ms` Klick-Nachprüfung &amp; Schutzschalter (`#18`)** | Normale Klicks (nicht L3) prüfen nach `220ms` erneut, setzen einmalig sanft fort (`OutcomeSubmittedUnverifiedContinued`) mit Anti-Repeat-Hinweis und pausieren bei erneutem Stillstand (`RunPausedUnchangedScreen`). |
+
+<details>
+<summary><strong>Rückblick v0.7.10 (Vollduplex-Sprachschutz, 9-Linien-Scroll, Fenstersperre, MCP Observe-First &amp; SenseVoice-Small)</strong></summary>
+
 ## Neu in v0.7.10
 
 `v0.7.10` liefert den **4-teiligen Vollduplex-Sprachschutz**, **9-Linien-Scroll-Richtungsverifikation &amp; 120ms-Settle**, **`One window only`-Fokussperre &amp; 5-Zeilen-Selbstdiagnose `Check my computer`**, **Chunked-Typing-Nachgiebigkeit bei physischen Tasten &amp; Windows-`GetWindowBand`-UAC-Nachgiebigkeit**, **MCP Observe-First (`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`) mit Cooldown-Fallback, Sitzungskosten-HUD &amp; OpenAI `Priority`-Stufe** sowie **`SenseVoice-Small int8` (~166 MB) Offline-Spracherkennung**, aufbauend auf `v0.7.9`:
@@ -169,6 +185,8 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.10` nativ auf ma
 | **Chunked-Typing- &amp; `GetWindowBand`-UAC-Nachgiebigkeit** | Stückweise Texteingabe mit Live-Verfolgung physischer Unterbrechungen (`DispatchedRunes`, `ProgressUnconfirmed`, semantischer Anti-Replay-Schutz) sowie Windows-`GetWindowBand`-Erkennung und sichere Übergabe bei UAC-/Admin-Fenstern. |
 | **MCP Observe-First, Cooldown, Kosten-HUD &amp; OpenAI `Priority`** | Neues 9. MCP-Werkzeug `divemakeup_observe` mit einmaligem 30s-`obs-...`-Token (auch in `full_auto` datenschutzbereinigt) + Inline-`observe: true`, `--print-mcp-config --mcp-host antigravity|agy|claude|cursor|codex|opencode|all`, Cooldown-Fallback bei temporären Fehlern (HTTP 429/502/503/504/529 &amp; Timeouts), Nanodollar-Kosten-HUD und OpenAI `Priority`. |
 | **`SenseVoice-Small int8` (~166 MB) Offline-Sprache** | SHA-256-verifiziertes `sherpa-onnx` (`v2.0.4`, `Apache-2.0`) für lokale mehrsprachige STT ohne Netzwerkport (nur Direct-Builds; in MAS/MSStore deaktiviert). |
+
+</details>
 
 <details>
 <summary><strong>Rückblick v0.7.9 (4-Modi-Sicherheit, 60fps-KI-Cursor, OpenCode Go &amp; #16/#17/#18)</strong></summary>
@@ -358,9 +376,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.10 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.10 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.10 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.11 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.11 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.11 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -413,7 +431,8 @@ Details zur echten Desktop-Verifikation finden Sie in **[`qa/README.md`](qa/READ
 | **`v0.7.6`** | Veröffentlicht | **KI-Automatik als Standard in Direkt-Builds** (`controlled_exec` + `ApprovalTierRelaxedSafe`; `SafetyBroker`-Untergrenzen; MAS strikt Nur-Lesen), **Ein-Klick-Modusumschalter** (LiveBar/QuickInput-Badge, QuickSettings-3-Segment-Schalter, Kontrollzentrum-Karte), **automatische Ausführungs-Screenshots** (Loopback oder `&lt;provider&gt;:screen`; `ax_only` beachtet), **Ein-Klick-macOS-Berechtigungen** (Allowlist-IPC + sofortiger Retry) &amp; **atomare `policyRevision` / Fail-Closed-Config / `--mcp-stdio`-Tier / `reconcileBrokerTier` / `ClassifyRemoteAIProviderID`** |
 | **`v0.7.8`** | Veröffentlicht | **10x Skydive-Ausführungsengine** (`open_url`/`open_app` `<100ms`, `actions[1..4]`-Batches, Top-40-AX `element_id`, Multi-Signal-`PostVerifier`, Schleifenschutz, Single-Key-Vision-Defaults), **FluidCursor 2D-Komet** (`0ms` 270°-Ring, `240–1050 px/s`-Spur, 5 Formen, ruhiger Toast, experimenteller Windows Direct System FluidCursor), **Echtzeit-Sprachsteuerung** (Qwen Omni/OpenAI Realtime `0ms`, `<30ms` 8-Sprachen-Stopp, Rückfrage-Fortsetzung, Whisper-Fallback, Live-Timer), **Plattform-Härtung** (macOS `excludingApplications`, `UCKeyTranslate` AZERTY/QWERTZ/Dvorak, Windows Dual-Monitor-Fokus, Linux reines Go Wayland/X11 + `evdev`) &amp; **`MITNC-1.0`** *(integriert `v0.7.7`)* |
 | **`v0.7.9`** | Veröffentlicht | **4-Modi-Betriebssicherheit** (`Full Auto` für VMs mit Zeiger-Bestätigung, reibungsloses `AI Auto`, Inline-4-Modi-Schalter in Floating-Bar-Einstellungen &amp; `dive-approval`, 8 Sprachen), **60fps Mausverfolgungs-KI-Cursor** (Pfeil + 2D-Komet + Phasen-Pille, `28ms`-Polling, `0%` Leerlauf), **Windows 11 MSIX &amp; `--mcp-stdio`-Pool-Härtung (`#16`)** (`FindFirstFile`-Reparse-Prüfung, isolierte SQLite/`InputLedger`-Verzeichnisse + `--data-dir`/`DIVE_DATA_DIR`, 1000Hz-Hook-Queue), **OpenCode Go Preset &amp; Reasoning-Modell-Kompatibilität (`#17`)** (`opencode.ai/inference/go/v1`, 5 Presets + eigenes Modell, anonyme `x-opencode-session`-Header, Reasoning-Unterdrückung &amp; `&lt;think&gt;`-Stripping, 2048-Token / 45s, Text + Top-40-AX-Fallback) &amp; **macOS Fokus-Wiederherstellung, Patch-Toleranz &amp; Trackpad-Härtung (`#18`)** (Pre-RPC-Schließen, `TargetRevision`-Bounce-Resilienz, `240x108`-RGB-Patch-Prüfung mit 90ms-Settle, Mikro-Drag-Ausschluss im Dialog) |
-| **`v0.7.10`** | **Veröffentlicht (Aktuell)** | **4-teiliger Vollduplex-Sprachschutz** (Gating, `0.15` Ducking, ehrliche Fehlerhinweise &amp; Onset-Guard), **9-Linien-Scroll-Verifikation &amp; 120ms-Settle** (erkennt umgekehrte/wirkungslose Scrolls), **`One window only`-Sperre &amp; 5-Zeilen-Selbstdiagnose** (`ipc.MsgSetWindowLock`, bereinigtes `locked_app_label`), **Chunked-Typing- &amp; `GetWindowBand`-UAC-Nachgiebigkeit** (`DispatchedRunes`, Anti-Replay), **MCP Observe-First (`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`), Cooldown, Kosten-HUD &amp; OpenAI `Priority`** &amp; **`SenseVoice-Small int8` (~166 MB) Offline-Sprache** (`sherpa-onnx` `v2.0.4`, Direct-Builds) |
+| **`v0.7.10`** | Veröffentlicht | **4-teiliger Vollduplex-Sprachschutz** (Gating, `0.15` Ducking, ehrliche Fehlerhinweise &amp; Onset-Guard), **9-Linien-Scroll-Verifikation &amp; 120ms-Settle** (erkennt umgekehrte/wirkungslose Scrolls), **`One window only`-Sperre &amp; 5-Zeilen-Selbstdiagnose** (`ipc.MsgSetWindowLock`, bereinigtes `locked_app_label`), **Chunked-Typing- &amp; `GetWindowBand`-UAC-Nachgiebigkeit** (`DispatchedRunes`, Anti-Replay), **MCP Observe-First (`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`), Cooldown, Kosten-HUD &amp; OpenAI `Priority`** &amp; **`SenseVoice-Small int8` (~166 MB) Offline-Sprache** (`sherpa-onnx` `v2.0.4`, Direct-Builds) |
+| **`v0.7.11`** | **Veröffentlicht (Aktuell)** | **Spracheingabe &amp; Echtzeit-Wiederverbindung** (hybrides Tap `&lt;300ms`/Hold `&gt;=300ms`, blaues `[🎤]` im Leerlauf, 3-Stufen-Feedback, stille WebSocket-Freigabe &amp; Auto-Reconnect, Entwurfssync, Bailian/Qwen-Fallback &amp; `IssueCaptureTransientBusy`) &amp; **Browser-/macOS-Zuverlässigkeit (`#18`)** (HTTP+CLI-Bridge-Alias-Normalisierung &amp; atomare Mikro-Batches, nicht-blockierendes `ErrObservationChanged`-Retry, Stage Manager-Filter + `"desktop"`-Start + `Bounds`-Settle, Lockdown Mode `AXFrontmost` &amp; `LDMGlobalEnabled`, `220ms` Klick-Nachprüfung) |
 | **`v0.8` – `v0.9`** | Geplant | Aufgabenbezogener verschlüsselter Kontextspeicher, **`Dive Runtime`** Headless-Go-SDK für KI-Harnesses &amp; **`Dive Benchmark`** reproduzierbare öffentliche Evaluation |
 | **`v1.0`** | Geplant | Plattformübergreifende Zertifizierung, externes Sicherheitsaudit &amp; vollständige Store-/Paketmanager-Verteilung |
 
@@ -427,7 +446,7 @@ Dive Makeup ist eine **100 % Clean-Room**-Implementierung unter der **MIT + NO C
 - [Datenschutzerklärung (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [Support-Center (`dive.makeup/support`)](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass Design-Spezifikation](docs/DESIGN.md)
-- [Produkt-Roadmap (`v0.7.10` – `v1.0`)](docs/ROADMAP.md)
+- [Produkt-Roadmap (`v0.7.11` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: Architektur-Baseline](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 Read-Only-Grenzen](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 Kontrollierte Ausführung &amp; SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

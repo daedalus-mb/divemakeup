@@ -57,6 +57,8 @@ type QuickInputState struct {
 	Mode                   *ui.Signal[IslandSheetMode]
 	Busy                   *ui.Signal[bool]
 	Listening              *ui.Signal[bool]
+	VoiceConnecting        *ui.Signal[bool]
+	VoiceTranscribing      *ui.Signal[bool]
 	MicRMS                 *ui.Signal[float32]
 	StatusHint             *ui.Signal[string]
 	ActionHintLabel        *ui.Signal[string]
@@ -113,6 +115,8 @@ func NewQuickInputStateWithLang(langSig *ui.Signal[Language]) *QuickInputState {
 		Mode:                ui.NewSignal(IslandModePrompt),
 		Busy:                ui.NewSignal(false),
 		Listening:           ui.NewSignal(false),
+		VoiceConnecting:     ui.NewSignal(false),
+		VoiceTranscribing:   ui.NewSignal(false),
 		MicRMS:              ui.NewSignal(float32(0)),
 		StatusHint:          ui.NewSignal(""),
 		ActionHintLabel:     ui.NewSignal(""),
@@ -516,11 +520,18 @@ func RenderQuickInput(state *QuickInputState) {
 			if state.OnDraftNonEmpty != nil {
 				state.OnDraftNonEmpty()
 			}
-			if state.Listening != nil && state.Listening.Peek() {
+			listeningNow := state.Listening != nil && state.Listening.Peek()
+			connectingNow := state.VoiceConnecting != nil && state.VoiceConnecting.Peek()
+			if listeningNow || connectingNow {
+				if state.Listening != nil {
+					state.Listening.Set(false)
+				}
+				if state.VoiceConnecting != nil {
+					state.VoiceConnecting.Set(false)
+				}
 				if state.OnCancelMic != nil {
 					state.OnCancelMic()
 				}
-				state.Listening.Set(false)
 			}
 		}
 	})
@@ -600,12 +611,17 @@ func RenderQuickInput(state *QuickInputState) {
 	}
 	handleEscape := func() {
 		busy := state.Busy != nil && state.Busy.Get()
-		listening := state.Listening != nil && state.Listening.Peek()
+		listening := (state.Listening != nil && state.Listening.Peek()) || (state.VoiceConnecting != nil && state.VoiceConnecting.Peek())
 		if listening && !busy {
+			if state.Listening != nil {
+				state.Listening.Set(false)
+			}
+			if state.VoiceConnecting != nil {
+				state.VoiceConnecting.Set(false)
+			}
 			if state.OnCancelMic != nil {
 				state.OnCancelMic()
 			}
-			state.Listening.Set(false)
 			if state.MicRMS != nil {
 				state.MicRMS.Set(0)
 			}
@@ -676,8 +692,14 @@ func RenderQuickInput(state *QuickInputState) {
 	isBusyFn := func() bool {
 		return state.Busy != nil && state.Busy.Get()
 	}
+	isVoiceConnectingFn := func() bool {
+		return state.VoiceConnecting != nil && state.VoiceConnecting.Get()
+	}
+	isVoiceTranscribingFn := func() bool {
+		return state.VoiceTranscribing != nil && state.VoiceTranscribing.Get()
+	}
 	isListeningFn := func() bool {
-		return state.Listening != nil && state.Listening.Get()
+		return (state.Listening != nil && state.Listening.Get()) || isVoiceConnectingFn()
 	}
 	hasDraftFn := func() bool {
 		return strings.TrimSpace(state.Draft.Get()) != ""
@@ -708,6 +730,11 @@ func RenderQuickInput(state *QuickInputState) {
 			}
 		case hasDraftFn():
 			submit()
+		case isVoiceConnectingFn() && state.OnCancelMic != nil:
+			state.OnCancelMic()
+			if state.VoiceConnecting != nil {
+				state.VoiceConnecting.Set(false)
+			}
 		case isListeningFn() && state.OnToggleMic != nil:
 			state.OnToggleMic()
 		case state.OnToggleMic != nil:
@@ -723,6 +750,12 @@ func RenderQuickInput(state *QuickInputState) {
 			}
 		}
 		lang := state.Lang.Get()
+		if isVoiceConnectingFn() {
+			return v0711Label(lang, "voice_preparing")
+		}
+		if isVoiceTranscribingFn() {
+			return v0711Label(lang, "voice_transcribing")
+		}
 		if state.ReplyParagraphs != nil && len(state.ReplyParagraphs.Get()) > 0 {
 			return v070For(lang).IslandFollowUpPH
 		}
@@ -768,9 +801,11 @@ func RenderQuickInput(state *QuickInputState) {
 			ui.Show(func() bool { return state.showExecModeBadge(true) }, func() {
 				renderExecModePillBadge(state.Lang, state.ExecMode, state.ApprovalTier, state.OnQuickToggleExec)
 			})
-			ui.Show(func() bool { return state.Listening != nil && state.Listening.Get() }, func() {
+			ui.Show(func() bool {
+				return state.Listening != nil && state.Listening.Get() && !isVoiceConnectingFn()
+			}, func() {
 				RenderVoiceWaveWithRMS(
-					func() bool { return state.Listening != nil && state.Listening.Get() },
+					func() bool { return state.Listening != nil && state.Listening.Get() && !isVoiceConnectingFn() },
 					func() float32 {
 						if state.MicRMS == nil {
 							return 0
@@ -834,7 +869,7 @@ func RenderQuickInput(state *QuickInputState) {
 				}
 				radCircle := r.H * 0.5
 				busyPeek := state.Busy != nil && state.Busy.Peek()
-				listenPeek := state.Listening != nil && state.Listening.Peek()
+				listenPeek := (state.Listening != nil && state.Listening.Peek()) || (state.VoiceConnecting != nil && state.VoiceConnecting.Peek())
 				draftPeek := strings.TrimSpace(state.Draft.Peek()) != ""
 				if busyPeek || draftPeek {
 					p.Fill(r, s.Hex("#FFFFFF"), radCircle)

@@ -62,6 +62,7 @@ const (
 	nsAppActivateIgnoringOtherApps uint64 = 1 << 1
 	darwinActivationTimeout               = 1200 * time.Millisecond
 	darwinActivationPoll                  = 15 * time.Millisecond
+	darwinAXFrontmostFallbackDelay        = 240 * time.Millisecond
 
 	kCFStringEncodingUTF8         uint32  = 0x08000100
 	kAXValueTypeCGPoint           int32   = 1
@@ -108,21 +109,28 @@ type darwinExecSyms struct {
 	axCreateApplication          func(pid int32) uintptr
 	axCopyElementAtPosition      func(application uintptr, x float32, y float32, element *uintptr) int32
 	axCopyAttributeValue         func(element uintptr, attribute uintptr, value *uintptr) int32
+	axSetAttributeValue          func(element uintptr, attribute uintptr, value uintptr) int32
 	axPerformAction              func(element uintptr, action uintptr) int32
 	axSetMessagingTimeout        func(element uintptr, timeoutInSeconds float32) int32
 	axGetPid                     func(element uintptr, pid *int32) int32
 	axValueGetValue              func(value uintptr, valueType int32, valuePtr unsafe.Pointer) bool
 	axValueGetTypeID             func() uintptr
+	cfPreferencesCopyAppValue    func(key uintptr, applicationID uintptr) uintptr
 	cfArrayGetCount              func(theArray uintptr) int64
 	cfArrayGetValueAtIndex       func(theArray uintptr, idx int64) uintptr
 	cfDictGetValue               func(theDict uintptr, key uintptr) uintptr
 	cfNumberGetValue             func(number uintptr, theType int64, valuePtr unsafe.Pointer) bool
+	cfNumberGetTypeID            func() uintptr
+	cfBooleanGetTypeID           func() uintptr
+	cfBooleanGetValue            func(b uintptr) bool
 	cfDataGetBytePtr             func(data uintptr) uintptr
 	cfDataGetLength              func(data uintptr) int64
 	cfStringCreateWithCString    func(alloc uintptr, cStr *byte, enc uint32) uintptr
 	cfStringGetCString           func(str uintptr, buf *byte, maxLen int64, enc uint32) bool
 	cfStringGetTypeID            func() uintptr
 	cfGetTypeID                  func(cf uintptr) uintptr
+	kCFBooleanTrue               uintptr
+	kCFPrefsAnyApplication       uintptr
 
 	// Optional Carbon HIToolbox layout & Secure Keyboard Entry symbols.
 	tisCopyCurrentKeyboardLayout          func() uintptr
@@ -268,10 +276,14 @@ func (d *darwinExecSyms) init() error {
 			dst  any
 			name string
 		}{
+			{&d.cfPreferencesCopyAppValue, "CFPreferencesCopyAppValue"},
 			{&d.cfArrayGetCount, "CFArrayGetCount"},
 			{&d.cfArrayGetValueAtIndex, "CFArrayGetValueAtIndex"},
 			{&d.cfDictGetValue, "CFDictionaryGetValue"},
 			{&d.cfNumberGetValue, "CFNumberGetValue"},
+			{&d.cfNumberGetTypeID, "CFNumberGetTypeID"},
+			{&d.cfBooleanGetTypeID, "CFBooleanGetTypeID"},
+			{&d.cfBooleanGetValue, "CFBooleanGetValue"},
 			{&d.cfStringCreateWithCString, "CFStringCreateWithCString"},
 			{&d.cfStringGetCString, "CFStringGetCString"},
 			{&d.cfStringGetTypeID, "CFStringGetTypeID"},
@@ -280,6 +292,12 @@ func (d *darwinExecSyms) init() error {
 			if sym, sErr := purego.Dlsym(cf, item.name); sErr == nil && sym != 0 {
 				purego.RegisterFunc(item.dst, sym)
 			}
+		}
+		if sym, sErr := purego.Dlsym(cf, "kCFBooleanTrue"); sErr == nil && sym != 0 {
+			d.kCFBooleanTrue = *(*uintptr)(unsafe.Pointer(sym))
+		}
+		if sym, sErr := purego.Dlsym(cf, "kCFPreferencesAnyApplication"); sErr == nil && sym != 0 {
+			d.kCFPrefsAnyApplication = *(*uintptr)(unsafe.Pointer(sym))
 		}
 		for _, item := range []struct {
 			dst  any
@@ -302,6 +320,7 @@ func (d *darwinExecSyms) init() error {
 				{&d.axCreateApplication, "AXUIElementCreateApplication"},
 				{&d.axCopyElementAtPosition, "AXUIElementCopyElementAtPosition"},
 				{&d.axCopyAttributeValue, "AXUIElementCopyAttributeValue"},
+				{&d.axSetAttributeValue, "AXUIElementSetAttributeValue"},
 				{&d.axPerformAction, "AXUIElementPerformAction"},
 				{&d.axSetMessagingTimeout, "AXUIElementSetMessagingTimeout"},
 				{&d.axGetPid, "AXUIElementGetPid"},
@@ -368,7 +387,83 @@ func (d *darwinExecSyms) init() error {
 	return d.initErr
 }
 
-// DiagnoseDarwinInputPermissions inspects Accessibility, Input Monitoring, and Secure Keyboard Entry.
+// DetectDarwinLockdownMode returns true if macOS global Lockdown Mode (LDMGlobalEnabled)
+// is enabled in global preferences. Strictly read-only diagnostic signal — never weakens any security check.
+func DetectDarwinLockdownMode() bool {
+	_ = globalDarwinExec.init()
+	enabled, _ := globalDarwinExec.detectLockdownModeState()
+	return enabled
+}
+
+func (d *darwinExecSyms) detectLockdownModeState() (enabled bool, available bool) {
+	if d.cfPreferencesCopyAppValue == nil ||
+		d.kCFPrefsAnyApplication == 0 ||
+		d.cfStringCreateWithCString == nil ||
+		d.cfGetTypeID == nil ||
+		d.cfRelease == nil ||
+		d.cfBooleanGetTypeID == nil ||
+		d.cfBooleanGetValue == nil {
+		return false, false
+	}
+	appID := d.kCFPrefsAnyApplication
+	key := d.makeCFString("LDMGlobalEnabled")
+	if key == 0 {
+		return false, false
+	}
+	defer d.cfRelease(key)
+
+	val := d.cfPreferencesCopyAppValue(key, appID)
+	if val == 0 {
+		return false, true
+	}
+	defer d.cfRelease(val)
+
+	tid := d.cfGetTypeID(val)
+	if tid == d.cfBooleanGetTypeID() {
+		return d.cfBooleanGetValue(val), true
+	}
+	if d.cfNumberGetTypeID != nil && d.cfNumberGetValue != nil && tid == d.cfNumberGetTypeID() {
+		const (
+			kCFNumberSInt32Type int64 = 3
+			kCFNumberSInt64Type int64 = 4
+		)
+		var n int64
+		if d.cfNumberGetValue(val, kCFNumberSInt64Type, unsafe.Pointer(&n)) {
+			return n == 1, true
+		}
+		var n32 int32
+		if d.cfNumberGetValue(val, kCFNumberSInt32Type, unsafe.Pointer(&n32)) {
+			return n32 == 1, true
+		}
+	}
+	return false, true
+}
+
+func (d *darwinExecSyms) tryAXFrontmost(targetPID int) bool {
+	if targetPID <= 0 || targetPID > math.MaxInt32 ||
+		d.axIsProcessTrusted == nil || !d.axIsProcessTrusted() ||
+		d.axCreateApplication == nil || d.axSetAttributeValue == nil ||
+		d.cfStringCreateWithCString == nil || d.cfRelease == nil ||
+		d.kCFBooleanTrue == 0 {
+		return false
+	}
+	axApp := d.axCreateApplication(int32(targetPID))
+	if axApp == 0 {
+		return false
+	}
+	defer d.cfRelease(axApp)
+	if d.axSetMessagingTimeout != nil {
+		_ = d.axSetMessagingTimeout(axApp, darwinAXPressTimeoutSec)
+	}
+	cfAttrFrontmost := d.makeCFString("AXFrontmost")
+	if cfAttrFrontmost == 0 {
+		return false
+	}
+	defer d.cfRelease(cfAttrFrontmost)
+	return d.axSetAttributeValue(axApp, cfAttrFrontmost, d.kCFBooleanTrue) == 0
+}
+
+// DiagnoseDarwinInputPermissions inspects Accessibility, Input Monitoring, Secure Keyboard Entry, and Lockdown Mode.
 func DiagnoseDarwinInputPermissions() DarwinInputPermissions {
 	_ = globalDarwinExec.init()
 	return globalDarwinExec.permissions()
@@ -388,6 +483,9 @@ func (d *darwinExecSyms) permissions() DarwinInputPermissions {
 		p.SecureCheckAvailable = true
 		p.SecureInputActive = d.isSecureEventInputEnabled()
 	}
+	enabled, avail := d.detectLockdownModeState()
+	p.LockdownCheckAvailable = avail
+	p.LockdownModeEnabled = enabled
 	return p
 }
 
@@ -697,13 +795,24 @@ func (e *darwinExecutor) ensureAppActivated(ctx context.Context, targetPID int) 
 	if !globalDarwinExec.objcMsgSendBoolU64(app, globalDarwinExec.selActivateWithOpt, nsAppActivateIgnoringOtherApps) {
 		return fmt.Errorf("darwin executor: failed to activate target pid %d", targetPID)
 	}
-	deadline := time.Now().Add(darwinActivationTimeout)
+	started := time.Now()
+	deadline := started.Add(darwinActivationTimeout)
+	axTried := false
 	for {
 		if e.frontmostPID() == targetPID {
 			return nil
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("darwin executor: target pid %d activation timed out (frontmost=%d)", targetPID, e.frontmostPID())
+		now := time.Now()
+		if !axTried && now.Sub(started) >= darwinAXFrontmostFallbackDelay {
+			axTried = true
+			_ = globalDarwinExec.tryAXFrontmost(targetPID)
+			if e.frontmostPID() == targetPID {
+				return nil
+			}
+		}
+		if now.After(deadline) {
+			lockdown, _ := globalDarwinExec.detectLockdownModeState()
+			return formatDarwinActivationTimeoutErr(targetPID, e.frontmostPID(), lockdown)
 		}
 		if err := sleepContext(ctx, darwinActivationPoll); err != nil {
 			return err

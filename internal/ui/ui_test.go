@@ -55,6 +55,7 @@ func TestLiveBarHoldToTalkSharedLanguageAndStopNotification(t *testing.T) {
 	if !lb.Listening.Get() || len(pttStates) != 1 || !pttStates[0] {
 		t.Fatalf("expected listening=true while PTT pressed, got listening=%v states=%v", lb.Listening.Get(), pttStates)
 	}
+	time.Sleep(330 * time.Millisecond)
 	tester.Release(pttRect.Center())
 	if lb.Listening.Get() || len(pttStates) != 2 || pttStates[1] {
 		t.Fatalf("expected listening=false after PTT released, got listening=%v states=%v", lb.Listening.Get(), pttStates)

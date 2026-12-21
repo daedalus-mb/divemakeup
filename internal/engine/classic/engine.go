@@ -38,6 +38,8 @@ const (
 	highMotionMeanBucketDelta     = 18
 	highMotionMaxBucketDelta      = 36
 	maxPlannerAXElements          = 40
+	maxSchemaRepairRetries        = 2
+	outcomeSubmittedNoVisualDelta = "submitted_no_visual_delta"
 	sameActionAdvisoryText        = "Exact previous action produced zero screen change; DO NOT repeat the same click/scroll/key — try open_url/open_app, a different control, or ask clarify_question"
 )
 
@@ -71,12 +73,16 @@ const (
 // ResumeFromCheckpoint refuses to resume whenever HasAmbiguousPending is true or any
 // transcript step is unverified-submitted, pending, or unknown (Codex P0-3).
 type CheckpointState struct {
-	TaskID              string           `json:"task_id"`
-	Prompt              string           `json:"prompt"`
-	NextSeq             int              `json:"next_seq"`
-	Transcript          []StepTranscript `json:"transcript"`
-	HasAmbiguousPending bool             `json:"has_ambiguous_pending"`
-	SafeToResume        bool             `json:"safe_to_resume"`
+	TaskID                 string           `json:"task_id"`
+	Prompt                 string           `json:"prompt"`
+	NextSeq                int              `json:"next_seq"`
+	Transcript             []StepTranscript `json:"transcript"`
+	HasAmbiguousPending    bool             `json:"has_ambiguous_pending"`
+	SafeToResume           bool             `json:"safe_to_resume"`
+	ConsecutiveUnchanged   int              `json:"consecutive_unchanged,omitempty"`
+	SameActionUnchanged    int              `json:"same_action_unchanged,omitempty"`
+	LastUnchangedActionKey string           `json:"last_unchanged_action_key,omitempty"`
+	AntiRepeatAdvisory     string           `json:"anti_repeat_advisory,omitempty"`
 }
 
 // ValidateForResume fails closed if checkpoint metadata is invalid, NextSeq regresses below
@@ -86,6 +92,9 @@ func (c CheckpointState) ValidateForResume() error {
 		return errors.New("classic: invalid checkpoint metadata")
 	}
 	if c.HasAmbiguousPending || !c.SafeToResume {
+		return ErrCheckpointAmbiguousPending
+	}
+	if c.ConsecutiveUnchanged < 0 || c.SameActionUnchanged < 0 {
 		return ErrCheckpointAmbiguousPending
 	}
 	maxSeq := 0
@@ -103,6 +112,12 @@ func (c CheckpointState) ValidateForResume() error {
 			if !st.Verified {
 				return ErrCheckpointAmbiguousPending
 			}
+		case outcomeSubmittedNoVisualDelta:
+			// Completed Broker dispatch cleanly with valid post-action observation and zero visual delta;
+			// never allow forged Verified=true or non-click ActionKind on a no-delta step.
+			if st.Verified || !isDiscretePointerClick(domain.ActionKind(st.ActionKind)) {
+				return ErrCheckpointAmbiguousPending
+			}
 		case "rejected", "failed":
 			// Safely unexecuted or definitively failed prior steps are non-ambiguous.
 		default:
@@ -112,6 +127,11 @@ func (c CheckpointState) ValidateForResume() error {
 	}
 	if maxSeq > 0 && c.NextSeq <= maxSeq {
 		return ErrCheckpointAmbiguousPending
+	}
+	if len(c.Transcript) > 0 && c.Transcript[len(c.Transcript)-1].Outcome == outcomeSubmittedNoVisualDelta {
+		if c.ConsecutiveUnchanged < 1 || strings.TrimSpace(c.LastUnchangedActionKey) == "" {
+			return ErrCheckpointAmbiguousPending
+		}
 	}
 	return nil
 }
@@ -137,6 +157,20 @@ type StepPersistence interface {
 // effect of an OutcomeSubmitted OS action (Codex P0-2 & P1-1).
 type PostVerifier func(ctx context.Context, before, after domain.ObservationSnapshot, act domain.Action) (verified bool, detail string)
 
+// PostVerifyResult carries structured post-action verification outcome, optional async-resampled
+// observation snapshot, and whether a single non-high-risk discrete pointer click may take the
+// checkpoint-safe soft-unchanged recovery turn.
+type PostVerifyResult struct {
+	OK             bool
+	SoftUnchanged  bool
+	Detail         string
+	LatestSnapshot *domain.ObservationSnapshot
+}
+
+// PostVerifierEx extends PostVerifier with structured async-resample snapshot return and
+// soft-unchanged recovery signaling. When non-nil, PostVerifierEx takes precedence over PostVerifier.
+type PostVerifierEx func(ctx context.Context, before, after domain.ObservationSnapshot, act domain.Action) PostVerifyResult
+
 // Config configures a pure-Go Classic discrete observe->plan->propose->verify engine.
 type Config struct {
 	SessionID              string
@@ -154,6 +188,7 @@ type Config struct {
 	Decider                decision.Engine
 	Steps                  StepPersistence
 	PostVerifier           PostVerifier
+	PostVerifierEx         PostVerifierEx
 	ExclusionHealthy       func() bool
 	Epochs                 *domain.EpochController
 	EpochCheck             func(expectedEpoch uint64) bool // Optional remote broker epoch check (Codex P1-7).
@@ -393,11 +428,18 @@ func formatSanitizedSurfaceDiag(win domain.WindowIdentity) string {
 	)
 }
 
+type resumeAntiRepeatState struct {
+	consecutiveUnchanged   int
+	sameActionUnchanged    int
+	lastUnchangedActionKey string
+	antiRepeatAdvisory     string
+}
+
 // Run executes up to cfg.MaxSteps bounded iterations for taskID starting at startEpoch.
 // It NEVER auto-retries OutcomeSubmitted (without fresh verification), OutcomeUnknown,
 // ApprovalRequired, persistence failures, or epoch revocations (Codex P0-2, P0-3, P1-2, P2-3).
 func (e *Engine) Run(ctx context.Context, taskID, prompt string, startEpoch uint64) (RunResult, error) {
-	return e.runInternal(ctx, taskID, prompt, startEpoch, e.cfg.StartSeq, nil)
+	return e.runInternal(ctx, taskID, prompt, startEpoch, e.cfg.StartSeq, nil, nil)
 }
 
 // ResumeFromCheckpoint validates cp fail-closed before resuming from cp.NextSeq with prior transcript.
@@ -412,7 +454,13 @@ func (e *Engine) ResumeFromCheckpoint(ctx context.Context, cp CheckpointState, s
 			Checkpoint: cp,
 		}, err
 	}
-	return e.runInternal(ctx, cp.TaskID, cp.Prompt, startEpoch, cp.NextSeq, cp.Transcript)
+	rs := &resumeAntiRepeatState{
+		consecutiveUnchanged:   cp.ConsecutiveUnchanged,
+		sameActionUnchanged:    cp.SameActionUnchanged,
+		lastUnchangedActionKey: cp.LastUnchangedActionKey,
+		antiRepeatAdvisory:     cp.AntiRepeatAdvisory,
+	}
+	return e.runInternal(ctx, cp.TaskID, cp.Prompt, startEpoch, cp.NextSeq, cp.Transcript, rs)
 }
 
 func (e *Engine) runInternal(
@@ -421,6 +469,7 @@ func (e *Engine) runInternal(
 	startEpoch uint64,
 	startSeq int,
 	priorTranscript []StepTranscript,
+	resumeState *resumeAntiRepeatState,
 ) (RunResult, error) {
 	if strings.TrimSpace(taskID) == "" || strings.TrimSpace(prompt) == "" {
 		return RunResult{TaskID: taskID, Status: RunFailed}, errors.New("classic: taskID and prompt are required")
@@ -438,6 +487,24 @@ func (e *Engine) runInternal(
 	e.initSteerState(prompt, priorTranscript)
 	lastPromptSeen := e.ActivePrompt()
 
+	consecutiveRefusals := 0
+	consecutiveUnchanged := 0
+	sameActionUnchanged := 0
+	lastUnchangedActionKey := ""
+	advisoryHint := ""
+	softUnchangedAntiRepeatActive := false
+	if resumeState != nil {
+		consecutiveUnchanged = resumeState.consecutiveUnchanged
+		sameActionUnchanged = resumeState.sameActionUnchanged
+		lastUnchangedActionKey = resumeState.lastUnchangedActionKey
+		advisoryHint = resumeState.antiRepeatAdvisory
+		if consecutiveUnchanged > 0 && strings.TrimSpace(lastUnchangedActionKey) != "" &&
+			((len(priorTranscript) > 0 && priorTranscript[len(priorTranscript)-1].Outcome == outcomeSubmittedNoVisualDelta) ||
+				strings.TrimSpace(advisoryHint) != "") {
+			softUnchangedAntiRepeatActive = true
+		}
+	}
+
 	nextSeq := startSeq
 	buildCheckpoint := func(ambiguous bool, safe bool) CheckpointState {
 		curPrompt := e.ActivePrompt()
@@ -445,12 +512,16 @@ func (e *Engine) runInternal(
 			curPrompt = prompt
 		}
 		return CheckpointState{
-			TaskID:              taskID,
-			Prompt:              curPrompt,
-			NextSeq:             nextSeq,
-			Transcript:          slices.Clone(res.Transcript),
-			HasAmbiguousPending: ambiguous,
-			SafeToResume:        safe && !ambiguous,
+			TaskID:                 taskID,
+			Prompt:                 curPrompt,
+			NextSeq:                nextSeq,
+			Transcript:             slices.Clone(res.Transcript),
+			HasAmbiguousPending:    ambiguous,
+			SafeToResume:           safe && !ambiguous,
+			ConsecutiveUnchanged:   consecutiveUnchanged,
+			SameActionUnchanged:    sameActionUnchanged,
+			LastUnchangedActionKey: lastUnchangedActionKey,
+			AntiRepeatAdvisory:     advisoryHint,
 		}
 	}
 
@@ -467,12 +538,7 @@ func (e *Engine) runInternal(
 		windowTitle string
 		actionKey   string
 	}
-	consecutiveRefusals := 0
-	consecutiveUnchanged := 0
-	sameActionUnchanged := 0
-	lastUnchangedActionKey := ""
 	var pendingVerifiedBefore *verifiedScreenBaseline
-	advisoryHint := ""
 	evaluateUnchanged := func(prevBaseline verifiedScreenBaseline, curObs domain.ObservationSnapshot) (shouldPause bool, detail string) {
 		sameWindow := curObs.ActiveWindow.WindowID == prevBaseline.windowID &&
 			curObs.ActiveWindow.Title == prevBaseline.windowTitle
@@ -481,6 +547,7 @@ func (e *Engine) runInternal(
 			sameActionUnchanged = 0
 			lastUnchangedActionKey = ""
 			advisoryHint = ""
+			softUnchangedAntiRepeatActive = false
 			return false, ""
 		}
 		curDigest := computeInteriorPerceptualDigest(curObs.EncodedJPEG)
@@ -489,6 +556,7 @@ func (e *Engine) runInternal(
 			sameActionUnchanged = 0
 			lastUnchangedActionKey = ""
 			advisoryHint = ""
+			softUnchangedAntiRepeatActive = false
 			return false, ""
 		}
 		consecutiveUnchanged++
@@ -664,39 +732,269 @@ func (e *Engine) runInternal(
 			}
 			lastPromptSeen = curPrompt
 		}
+		resolveActionTarget := func(bi int, rawAct domain.Action, elemID int, stepBefore domain.ObservationSnapshot, planSummary string) (domain.Action, bool, error) {
+			act := rawAct
+			isPointerAction := act.Kind == domain.ActionClick || act.Kind == domain.ActionDoubleClick || act.Kind == domain.ActionRightClick || act.Kind == domain.ActionMove
+			canResolveElementID := isPointerAction || act.Kind == domain.ActionScroll
+			resolvedByElementID := false
+			if canResolveElementID && elemID != 0 {
+				if elemID < 1 || elemID > len(topAX) {
+					return domain.Action{}, false, fmt.Errorf("classic: planner returned out-of-range element_id %d", elemID)
+				}
+				if bi > 0 {
+					// Codex P1-3: Re-verify element_id against a fresh AX snapshot before executing
+					// sub-action i > 0 so menus/popups/reflows cleanly end the micro-batch instead of
+					// clicking stale coordinates.
+					if stepBefore.ActiveWindow.WindowID != before.ActiveWindow.WindowID ||
+						stepBefore.ActiveWindow.PID != before.ActiveWindow.PID ||
+						e.cfg.AXSnapshotFn == nil {
+						return domain.Action{}, true, nil
+					}
+					origEl := topAX[elemID-1]
+					freshEls, _ := e.cfg.AXSnapshotFn(ctx, before.ActiveWindow.PID)
+					matchedEl, ok := findFreshMatchingAXElement(freshEls, origEl, maxBatchAXDriftPx)
+					if !ok {
+						return domain.Action{}, true, nil
+					}
+					act.TargetPoint = matchedEl.Center()
+					if act.Summary == "" && matchedEl.Name != "" {
+						act.Summary = sanitizePlannerText(matchedEl.Name)
+					}
+				} else {
+					if stepBefore.ActiveWindow.WindowID != before.ActiveWindow.WindowID {
+						return domain.Action{}, false, fmt.Errorf("classic: planner returned stale element_id %d", elemID)
+					}
+					el := topAX[elemID-1]
+					act.TargetPoint = el.Center()
+					if act.Summary == "" && el.Name != "" {
+						act.Summary = sanitizePlannerText(el.Name)
+					}
+				}
+				resolvedByElementID = true
+			}
+			// Deterministic crop -> full-frame coordinate unprojection when the planner acted on a
+			// 2x inspect zoom image (Codex B P1-2, ZCode B P1-1).
+			if bi == 0 && inspectTransform != nil && !resolvedByElementID {
+				if err := mapActionCropToFull(&act, *inspectTransform); err != nil {
+					return domain.Action{}, false, fmt.Errorf("classic: map inspect crop coordinates to full frame failed: %w", err)
+				}
+			}
+			if act.TargetWindowID == "" && act.Kind != domain.ActionOpenURL && act.Kind != domain.ActionOpenApp {
+				act.TargetWindowID = stepBefore.ActiveWindow.WindowID
+			}
+			if act.Summary == "" {
+				act.Summary = planSummary
+			}
+			// 3a. Hybrid AX / L2 VLM grounding refinement when configured (fail-closed in ax_only mode,
+			// propagating SnapshotTruncated from AXSnapshotFn — Pi Shard 2 P1-1 & P2-4).
+			if e.cfg.GroundingMode != "" && isPointerAction && !resolvedByElementID {
+				var els []grounding.Element
+				var axTruncated bool
+				if axFetched && stepBefore.ActiveWindow.PID == before.ActiveWindow.PID {
+					els = rawAXEls
+					axTruncated = rawAXTruncated
+				} else if e.cfg.AXSnapshotFn != nil {
+					els, axTruncated = e.cfg.AXSnapshotFn(ctx, stepBefore.ActiveWindow.PID)
+				} else if e.cfg.AXElementsFn != nil {
+					els = e.cfg.AXElementsFn(ctx, stepBefore.ActiveWindow.PID)
+				}
+				pt := act.TargetPoint
+				gReq := grounding.ResolveRequest{
+					Mode:              e.cfg.GroundingMode,
+					Target:            act.Summary,
+					RawPoint:          &pt,
+					Elements:          els,
+					SnapshotTruncated: axTruncated,
+					FrameJPEG:         stepBefore.EncodedJPEG,
+				}
+				if stepBefore.Layout.EncodedSize.Valid() {
+					gReq.FrameWidth = int(stepBefore.Layout.EncodedSize.Width)
+					gReq.FrameHeight = int(stepBefore.Layout.EncodedSize.Height)
+					if len(stepBefore.Layout.Tiles) == 1 {
+						if stepBefore.Layout.Tiles[0].LogicalBounds.Valid() {
+							gReq.DisplayBounds = stepBefore.Layout.Tiles[0].LogicalBounds
+						} else if stepBefore.Layout.Tiles[0].PhysicalBounds.Valid() {
+							gReq.DisplayBounds = stepBefore.Layout.Tiles[0].PhysicalBounds
+						}
+					}
+				}
+				gRes, gErr := grounding.ResolveTarget(ctx, e.cfg.VLMGrounder, gReq)
+				if gErr != nil {
+					return domain.Action{}, false, gErr
+				}
+				act.TargetPoint = gRes.Point
+			}
+			return act, false, nil
+		}
+
 		e.emitProgress("planning", seq, fmt.Sprintf("step %d", seq))
-		tInf := time.Now()
-		plan, err := e.cfg.Planner.Plan(ctx, PlanRequest{
-			TaskID:           taskID,
-			Prompt:           curPrompt,
-			StepSeq:          seq,
-			History:          res.Transcript,
-			Observation:      plannerObs,
-			AXElements:       topAX,
-			InspectJPEG:      inspectJPEG,
-			InspectTransform: inspectTransform,
-			AdvisoryHint:     stepAdvisory,
-		})
-		if e.cfg.Clocks != nil {
-			e.cfg.Clocks.Record(telemetry.ClockInf, time.Since(tInf))
+		var (
+			plan          PlanDecision
+			batchActions  []domain.Action
+			batchElemIDs  []int
+			resolvedFirst domain.Action
+			hasFirst      bool
+			repairHint    = stepAdvisory
+		)
+		planTerminal := false
+		planRefused := false
+		schemaRetries := 0
+		antiRepeatRetried := false
+		for planAttempt := 0; ; planAttempt++ {
+			if err := ctx.Err(); err != nil {
+				res.Status = RunStoppedEpoch
+				res.Detail = err.Error()
+				res.Checkpoint = buildCheckpoint(false, true)
+				return res, err
+			}
+			if planAttempt > 0 && !e.epochValid(startEpoch) {
+				res.Status = RunStoppedEpoch
+				res.Detail = "execution epoch revoked before schema repair retry"
+				res.Checkpoint = buildCheckpoint(false, true)
+				return res, nil
+			}
+			reqObs := plannerObs
+			reqInspectJPEG := inspectJPEG
+			reqInspectTransform := inspectTransform
+			omitScreenshot := false
+			if planAttempt > 0 {
+				// Privacy & budget invariant: inline schema-repair and anti-repeat retries NEVER resend screenshots.
+				reqObs.EncodedJPEG = nil
+				reqInspectJPEG = nil
+				reqInspectTransform = nil
+				omitScreenshot = true
+			}
+			tInf := time.Now()
+			var pErr error
+			plan, pErr = e.cfg.Planner.Plan(ctx, PlanRequest{
+				TaskID:           taskID,
+				Prompt:           curPrompt,
+				StepSeq:          seq,
+				History:          res.Transcript,
+				Observation:      reqObs,
+				AXElements:       topAX,
+				InspectJPEG:      reqInspectJPEG,
+				InspectTransform: reqInspectTransform,
+				AdvisoryHint:     repairHint,
+				OmitScreenshot:   omitScreenshot,
+			})
+			if e.cfg.Clocks != nil {
+				e.cfg.Clocks.Record(telemetry.ClockInf, time.Since(tInf))
+			}
+			if pErr != nil {
+				if IsRecoverableSchemaError(pErr) {
+					if schemaRetries < maxSchemaRepairRetries {
+						schemaRetries++
+						repairHint = formatSchemaRepairHint(pErr)
+						continue
+					}
+					res.Status = RunPausedRejected
+					res.Detail = fmt.Sprintf("planner returned invalid action schema after %d repair retries: %v", maxSchemaRepairRetries, pErr)
+					res.Checkpoint = buildCheckpoint(false, true)
+					return res, pErr
+				}
+				res.Status = RunFailed
+				res.Detail = pErr.Error()
+				res.Checkpoint = buildCheckpoint(false, true)
+				return res, pErr
+			}
+			if cq := sanitizePlannerText(plan.ClarifyQuestion); cq != "" {
+				res.Status = RunPausedClarification
+				res.ClarifyQuestion = cq
+				res.Summary = sanitizePlannerText(plan.Summary)
+				res.Detail = "planner requested user clarification before acting"
+				res.Checkpoint = buildCheckpoint(false, true)
+				return res, nil
+			}
+			// 3-turn consecutive UNSUBMITTED planner refusal circuit breaker (Codex P0-3: applies ONLY
+			// before any OS action is proposed; NEVER retries broker denials, unknown, or unverified steps).
+			if plan.Refused {
+				planRefused = true
+				break
+			}
+			consecutiveRefusals = 0
+			if plan.Done {
+				res.Status = RunCompleted
+				res.Summary = plan.Summary
+				res.Checkpoint = buildCheckpoint(false, true)
+				return res, nil
+			}
+			if plan.InspectROI != nil && plan.Action == nil {
+				planTerminal = true
+				break
+			}
+			if len(plan.Actions) > 0 {
+				if len(plan.Actions) > MaxBatchActions {
+					vErr := &SchemaValidationError{
+						Reason: fmt.Sprintf("actions batch has %d items, exceeding maximum %d (return 1..%d actions)", len(plan.Actions), MaxBatchActions, MaxBatchActions),
+					}
+					if schemaRetries < maxSchemaRepairRetries {
+						schemaRetries++
+						repairHint = formatSchemaRepairHint(vErr)
+						continue
+					}
+					res.Status = RunPausedRejected
+					res.Detail = fmt.Sprintf("planner returned invalid action schema after %d repair retries: %v", maxSchemaRepairRetries, vErr)
+					res.Checkpoint = buildCheckpoint(false, true)
+					return res, vErr
+				}
+				batchActions = plan.Actions
+				batchElemIDs = make([]int, len(plan.Actions))
+				for i := 0; i < len(plan.Actions) && i < len(plan.ActionElementIDs); i++ {
+					batchElemIDs[i] = plan.ActionElementIDs[i]
+				}
+			} else if plan.Action != nil {
+				batchActions = []domain.Action{*plan.Action}
+				batchElemIDs = []int{plan.TargetElementID}
+			} else {
+				vErr := &SchemaValidationError{Reason: "done=false requires a valid \"action\" or \"actions\" array"}
+				if schemaRetries < maxSchemaRepairRetries {
+					schemaRetries++
+					repairHint = formatSchemaRepairHint(vErr)
+					continue
+				}
+				res.Status = RunPausedRejected
+				res.Detail = fmt.Sprintf("planner returned invalid action schema after %d repair retries: %v", maxSchemaRepairRetries, vErr)
+				res.Checkpoint = buildCheckpoint(false, true)
+				return res, vErr
+			}
+			if vErr := validatePlannedBatch(batchActions, batchElemIDs, len(topAX)); vErr != nil {
+				if schemaRetries < maxSchemaRepairRetries {
+					schemaRetries++
+					repairHint = formatSchemaRepairHint(vErr)
+					continue
+				}
+				res.Status = RunPausedRejected
+				res.Detail = fmt.Sprintf("planner returned invalid action schema after %d repair retries: %v", maxSchemaRepairRetries, vErr)
+				res.Checkpoint = buildCheckpoint(false, true)
+				return res, vErr
+			}
+			if softUnchangedAntiRepeatActive && consecutiveUnchanged > 0 && strings.TrimSpace(lastUnchangedActionKey) != "" {
+				candFirst, _, rErr := resolveActionTarget(0, batchActions[0], batchElemIDs[0], before, plan.Summary)
+				if rErr != nil {
+					res.Status = RunPausedRejected
+					res.Detail = rErr.Error()
+					res.Checkpoint = buildCheckpoint(false, true)
+					return res, rErr
+				}
+				resolvedFirst = candFirst
+				hasFirst = true
+				if isDiscretePointerClick(resolvedFirst.Kind) && actionBucketKey(resolvedFirst) == lastUnchangedActionKey {
+					if !antiRepeatRetried {
+						antiRepeatRetried = true
+						hasFirst = false
+						repairHint = fmt.Sprintf("Coordinate (%.0f,%.0f) is blocked because the previous click there produced no UI change; pick a different target, scroll, or finish", resolvedFirst.TargetPoint.X, resolvedFirst.TargetPoint.Y)
+						continue
+					}
+					res.Status = RunPausedUnchangedScreen
+					res.Detail = fmt.Sprintf("coordinate (%.0f,%.0f) is blocked because the previous click there produced no UI change", resolvedFirst.TargetPoint.X, resolvedFirst.TargetPoint.Y)
+					res.Checkpoint = buildCheckpoint(false, true)
+					return res, nil
+				}
+			}
+			break
 		}
-		if err != nil {
-			res.Status = RunFailed
-			res.Detail = err.Error()
-			res.Checkpoint = buildCheckpoint(false, true)
-			return res, err
-		}
-		if cq := sanitizePlannerText(plan.ClarifyQuestion); cq != "" {
-			res.Status = RunPausedClarification
-			res.ClarifyQuestion = cq
-			res.Summary = sanitizePlannerText(plan.Summary)
-			res.Detail = "planner requested user clarification before acting"
-			res.Checkpoint = buildCheckpoint(false, true)
-			return res, nil
-		}
-		// 3-turn consecutive UNSUBMITTED planner refusal circuit breaker (Codex P0-3: applies ONLY
-		// before any OS action is proposed; NEVER retries broker denials, unknown, or unverified steps).
-		if plan.Refused {
+		if planRefused {
 			consecutiveRefusals++
 			if consecutiveRefusals >= e.cfg.MaxConsecutiveRefusals {
 				res.Status = RunPausedConsecutiveRefusals
@@ -708,16 +1006,9 @@ func (e *Engine) runInternal(
 			advisoryHint = "Previous planning turn refused without proposing a safe action; either propose a valid bounded action, ask a clarification question, or return done=true."
 			continue
 		}
-		consecutiveRefusals = 0
-		if plan.Done {
-			res.Status = RunCompleted
-			res.Summary = plan.Summary
-			res.Checkpoint = buildCheckpoint(false, true)
-			return res, nil
-		}
 		// 2a. Zero-side-effect read-only 2x zoom inspect step (v0.5.3): consumes 1 step budget,
 		// NEVER proposes an OS write action, and fails closed if ROI intersects any sensitive region.
-		if plan.InspectROI != nil && plan.Action == nil {
+		if planTerminal && plan.InspectROI != nil && plan.Action == nil {
 			if e.cfg.GroundingMode == "ax_only" {
 				res.Status = RunPausedPrivacy
 				res.Detail = "classic: inspect screenshot crop is forbidden in ax_only mode"
@@ -779,24 +1070,6 @@ func (e *Engine) runInternal(
 			seq++
 			continue
 		}
-		var batchActions []domain.Action
-		var batchElemIDs []int
-		if len(plan.Actions) > 0 {
-			n := min(len(plan.Actions), MaxBatchActions)
-			batchActions = plan.Actions[:n]
-			batchElemIDs = make([]int, n)
-			for i := 0; i < n && i < len(plan.ActionElementIDs); i++ {
-				batchElemIDs[i] = plan.ActionElementIDs[i]
-			}
-		} else if plan.Action != nil {
-			batchActions = []domain.Action{*plan.Action}
-			batchElemIDs = []int{plan.TargetElementID}
-		} else {
-			res.Status = RunFailed
-			res.Detail = "planner returned nil action"
-			res.Checkpoint = buildCheckpoint(false, true)
-			return res, errors.New(res.Detail)
-		}
 
 		batchBefore := before
 		stepBefore := before
@@ -844,112 +1117,30 @@ func (e *Engine) runInternal(
 			}
 
 			// 3. Resolve element_id, crop unprojection, AX/VLM grounding, and local risk pre-evaluation.
-			act := rawAct
-			elemID := batchElemIDs[bi]
-			isPointerAction := act.Kind == domain.ActionClick || act.Kind == domain.ActionDoubleClick || act.Kind == domain.ActionRightClick || act.Kind == domain.ActionMove
-			resolvedByElementID := false
-			if isPointerAction && elemID != 0 {
-				if elemID < 1 || elemID > len(topAX) {
-					err := fmt.Errorf("classic: planner returned out-of-range element_id %d", elemID)
+			var act domain.Action
+			if bi == 0 && hasFirst {
+				act = resolvedFirst
+			} else {
+				var stopBatch bool
+				var rErr error
+				act, stopBatch, rErr = resolveActionTarget(bi, rawAct, batchElemIDs[bi], stepBefore, plan.Summary)
+				if rErr != nil {
 					res.Status = RunPausedRejected
-					res.Detail = err.Error()
+					res.Detail = rErr.Error()
 					res.Checkpoint = buildCheckpoint(false, true)
-					return res, err
+					return res, rErr
 				}
-				if bi > 0 {
-					// Codex P1-3: Re-verify element_id against a fresh AX snapshot before executing
-					// sub-action i > 0 so menus/popups/reflows cleanly end the micro-batch instead of
-					// clicking stale coordinates.
-					if stepBefore.ActiveWindow.WindowID != before.ActiveWindow.WindowID ||
-						stepBefore.ActiveWindow.PID != before.ActiveWindow.PID ||
-						e.cfg.AXSnapshotFn == nil {
-						pendingVerifiedBefore = nil
-						break
-					}
-					origEl := topAX[elemID-1]
-					freshEls, _ := e.cfg.AXSnapshotFn(ctx, before.ActiveWindow.PID)
-					matchedEl, ok := findFreshMatchingAXElement(freshEls, origEl, maxBatchAXDriftPx)
-					if !ok {
-						pendingVerifiedBefore = nil
-						break
-					}
-					act.TargetPoint = matchedEl.Center()
-					if act.Summary == "" && matchedEl.Name != "" {
-						act.Summary = sanitizePlannerText(matchedEl.Name)
-					}
-				} else {
-					if stepBefore.ActiveWindow.WindowID != before.ActiveWindow.WindowID {
-						err := fmt.Errorf("classic: planner returned stale element_id %d", elemID)
-						res.Status = RunPausedRejected
-						res.Detail = err.Error()
-						res.Checkpoint = buildCheckpoint(false, true)
-						return res, err
-					}
-					el := topAX[elemID-1]
-					act.TargetPoint = el.Center()
-					if act.Summary == "" && el.Name != "" {
-						act.Summary = sanitizePlannerText(el.Name)
-					}
-				}
-				resolvedByElementID = true
-			}
-			// Deterministic crop -> full-frame coordinate unprojection when the planner acted on a
-			// 2x inspect zoom image (Codex B P1-2, ZCode B P1-1).
-			if bi == 0 && inspectTransform != nil && !resolvedByElementID {
-				if err := mapActionCropToFull(&act, *inspectTransform); err != nil {
-					res.Status = RunPausedRejected
-					res.Detail = fmt.Sprintf("classic: map inspect crop coordinates to full frame failed: %v", err)
-					res.Checkpoint = buildCheckpoint(false, true)
-					return res, err
+				if stopBatch {
+					pendingVerifiedBefore = nil
+					break
 				}
 			}
-			if act.TargetWindowID == "" && act.Kind != domain.ActionOpenURL && act.Kind != domain.ActionOpenApp {
-				act.TargetWindowID = stepBefore.ActiveWindow.WindowID
-			}
-			if act.Summary == "" {
-				act.Summary = plan.Summary
-			}
-			// 3a. Hybrid AX / L2 VLM grounding refinement when configured (fail-closed in ax_only mode,
-			// propagating SnapshotTruncated from AXSnapshotFn — Pi Shard 2 P1-1 & P2-4).
-			if e.cfg.GroundingMode != "" && isPointerAction && !resolvedByElementID {
-				var els []grounding.Element
-				var axTruncated bool
-				if axFetched && stepBefore.ActiveWindow.PID == before.ActiveWindow.PID {
-					els = rawAXEls
-					axTruncated = rawAXTruncated
-				} else if e.cfg.AXSnapshotFn != nil {
-					els, axTruncated = e.cfg.AXSnapshotFn(ctx, stepBefore.ActiveWindow.PID)
-				} else if e.cfg.AXElementsFn != nil {
-					els = e.cfg.AXElementsFn(ctx, stepBefore.ActiveWindow.PID)
-				}
-				pt := act.TargetPoint
-				gReq := grounding.ResolveRequest{
-					Mode:              e.cfg.GroundingMode,
-					Target:            act.Summary,
-					RawPoint:          &pt,
-					Elements:          els,
-					SnapshotTruncated: axTruncated,
-					FrameJPEG:         stepBefore.EncodedJPEG,
-				}
-				if stepBefore.Layout.EncodedSize.Valid() {
-					gReq.FrameWidth = int(stepBefore.Layout.EncodedSize.Width)
-					gReq.FrameHeight = int(stepBefore.Layout.EncodedSize.Height)
-					if len(stepBefore.Layout.Tiles) == 1 {
-						if stepBefore.Layout.Tiles[0].LogicalBounds.Valid() {
-							gReq.DisplayBounds = stepBefore.Layout.Tiles[0].LogicalBounds
-						} else if stepBefore.Layout.Tiles[0].PhysicalBounds.Valid() {
-							gReq.DisplayBounds = stepBefore.Layout.Tiles[0].PhysicalBounds
-						}
-					}
-				}
-				gRes, gErr := grounding.ResolveTarget(ctx, e.cfg.VLMGrounder, gReq)
-				if gErr != nil {
-					res.Status = RunPausedRejected
-					res.Detail = gErr.Error()
-					res.Checkpoint = buildCheckpoint(false, true)
-					return res, gErr
-				}
-				act.TargetPoint = gRes.Point
+			if bi > 0 && softUnchangedAntiRepeatActive && consecutiveUnchanged > 0 && strings.TrimSpace(lastUnchangedActionKey) != "" &&
+				isDiscretePointerClick(act.Kind) && actionBucketKey(act) == lastUnchangedActionKey {
+				res.Status = RunPausedUnchangedScreen
+				res.Detail = fmt.Sprintf("coordinate (%.0f,%.0f) is blocked because the previous click there produced no UI change", act.TargetPoint.X, act.TargetPoint.Y)
+				res.Checkpoint = buildCheckpoint(false, true)
+				return res, nil
 			}
 			riskEval := decision.EvaluateRiskFailClosed(
 				ctx,
@@ -1011,7 +1202,7 @@ func (e *Engine) runInternal(
 			latencyMS := float64(dispDur.Microseconds()) / 1000.0
 			res.StepsRun++
 
-			finalize := func(outcome domain.Outcome, verified bool, extraNote string) error {
+			finalizeWithLabel := func(outcome domain.Outcome, label string, verified bool, extraNote string) error {
 				stepSummary := act.Summary
 				if extraNote != "" {
 					if stepSummary == "" {
@@ -1025,7 +1216,7 @@ func (e *Engine) runInternal(
 					ActionID:   actionID,
 					ActionKind: string(act.Kind),
 					Summary:    stepSummary,
-					Outcome:    outcomeLabel(outcome),
+					Outcome:    label,
 					Verified:   verified,
 				}
 				res.Transcript = append(res.Transcript, entry)
@@ -1036,6 +1227,9 @@ func (e *Engine) runInternal(
 					return e.cfg.Steps.FinalizeStep(ctx, taskID, actionID, outcome, verified, latencyMS)
 				}
 				return nil
+			}
+			finalize := func(outcome domain.Outcome, verified bool, extraNote string) error {
+				return finalizeWithLabel(outcome, outcomeLabel(outcome), verified, extraNote)
 			}
 
 			// 6. Strict outcome state machine — NEVER auto-retry ambiguous/submitted-unverified/unknown actions (Codex P0-2)
@@ -1065,6 +1259,7 @@ func (e *Engine) runInternal(
 				return res, propErr
 			}
 
+			requiredApproval := propRes.ApprovalRequired || strings.TrimSpace(propRes.ChallengeID) != ""
 			if propRes.ApprovalRequired {
 				if e.cfg.WaitApproval == nil {
 					if fErr := finalize(domain.OutcomeNotStarted, false, textInterruptNote); fErr != nil {
@@ -1136,6 +1331,7 @@ func (e *Engine) runInternal(
 					res.Checkpoint = buildCheckpoint(true, false)
 					return res, fErr
 				}
+				softUnchangedAntiRepeatActive = false
 				seq++
 				nextSeq = seq
 				prevSubActionKind = act.Kind
@@ -1184,7 +1380,7 @@ func (e *Engine) runInternal(
 					res.Checkpoint = buildCheckpoint(true, false)
 					return res, nil
 				}
-				if e.cfg.PostVerifier == nil {
+				if e.cfg.PostVerifier == nil && e.cfg.PostVerifierEx == nil {
 					_ = finalize(domain.OutcomeSubmitted, false, textInterruptNote)
 					res.Status = RunPausedUnverified
 					res.Detail = "action submitted to OS without PostVerifier; paused to prevent duplicate execution"
@@ -1206,7 +1402,7 @@ func (e *Engine) runInternal(
 				}
 				var after domain.ObservationSnapshot
 				var capErr error
-				if act.Kind == domain.ActionOpenURL || act.Kind == domain.ActionOpenApp {
+				if act.Kind == domain.ActionOpenURL || act.Kind == domain.ActionOpenApp || act.Kind == domain.ActionFocusWindow {
 					after, capErr = e.waitForNavigationSettle(ctx, startEpoch, stepBefore)
 				} else {
 					after, capErr = e.captureSafeObservation(ctx, startEpoch)
@@ -1221,7 +1417,51 @@ func (e *Engine) runInternal(
 					res.Checkpoint = buildCheckpoint(true, false)
 					return res, nil
 				}
-				ok, detail := e.cfg.PostVerifier(ctx, stepBefore, after, act)
+				var pvRes PostVerifyResult
+				if e.cfg.PostVerifierEx != nil {
+					pvRes = e.cfg.PostVerifierEx(ctx, stepBefore, after, act)
+				} else {
+					vOK, vDetail := e.cfg.PostVerifier(ctx, stepBefore, after, act)
+					pvRes = PostVerifyResult{OK: vOK, Detail: vDetail}
+				}
+				if pvRes.LatestSnapshot != nil && !pvRes.LatestSnapshot.SelfPolluted &&
+					(len(stepBefore.EncodedJPEG) == 0 || len(pvRes.LatestSnapshot.EncodedJPEG) > 0) {
+					after = *pvRes.LatestSnapshot
+				}
+				ok, detail := pvRes.OK, pvRes.Detail
+				if !ok && pvRes.SoftUnchanged &&
+					!requiredApproval &&
+					isDiscretePointerClick(act.Kind) &&
+					!act.Irreversible &&
+					act.BaseRisk < domain.RiskL3HighRisk &&
+					len(batchActions) == 1 &&
+					(pvRes.LatestSnapshot == nil || (!pvRes.LatestSnapshot.SelfPolluted && (len(stepBefore.EncodedJPEG) == 0 || len(pvRes.LatestSnapshot.EncodedJPEG) > 0))) {
+					if fErr := finalizeWithLabel(domain.OutcomeSubmitted, outcomeSubmittedNoVisualDelta, false, textInterruptNote); fErr != nil {
+						res.Status = RunPausedUnknown
+						res.Detail = fmt.Sprintf("finalize soft-unchanged step failed: %v", fErr)
+						res.Checkpoint = buildCheckpoint(true, false)
+						return res, fErr
+					}
+					seq++
+					nextSeq = seq
+					bucket := actionBucketKey(act)
+					if consecutiveUnchanged >= 1 || lastUnchangedActionKey == bucket {
+						res.Status = RunPausedUnchangedScreen
+						res.Detail = fmt.Sprintf("click produced no visible UI change across consecutive attempts (%s)", detail)
+						res.Checkpoint = buildCheckpoint(false, true)
+						return res, nil
+					}
+					consecutiveUnchanged = 1
+					sameActionUnchanged = 1
+					lastUnchangedActionKey = bucket
+					softUnchangedAntiRepeatActive = true
+					advisoryHint = fmt.Sprintf("Previous click at (%.0f, %.0f) produced no visible UI change after 340ms; do NOT click the exact same coordinates again — select an interactive button/link, scroll, or finish if the goal is already satisfied.", act.TargetPoint.X, act.TargetPoint.Y)
+					stepBefore = after
+					prevSubActionKind = act.Kind
+					lastBatchActionKey = bucket
+					pendingVerifiedBefore = nil
+					break batchLoop
+				}
 				if fErr := finalize(domain.OutcomeSubmitted, ok, textInterruptNote); fErr != nil {
 					res.Status = RunPausedUnknown
 					res.Detail = fmt.Sprintf("finalize submitted step failed: %v", fErr)
@@ -1240,6 +1480,7 @@ func (e *Engine) runInternal(
 					res.Checkpoint = buildCheckpoint(true, false)
 					return res, nil
 				}
+				softUnchangedAntiRepeatActive = false
 				seq++
 				nextSeq = seq
 				stepBefore = after
@@ -1272,6 +1513,7 @@ func (e *Engine) runInternal(
 						consecutiveUnchanged = 0
 						sameActionUnchanged = 0
 						lastUnchangedActionKey = ""
+						softUnchangedAntiRepeatActive = false
 						if textInterruptNote == "" {
 							advisoryHint = ""
 						}
@@ -1521,7 +1763,7 @@ func (e *Engine) runMicroCommandFastPath(
 
 	case domain.OutcomeSubmitted:
 		verified := false
-		if e.cfg.PostVerifier != nil {
+		if e.cfg.PostVerifier != nil || e.cfg.PostVerifierEx != nil {
 			if act.Kind == domain.ActionScroll {
 				if err := sleepCtx(ctx, e.cfg.PostScrollSettleDelay); err != nil {
 					_ = finalize(domain.OutcomeSubmitted, false)
@@ -1546,7 +1788,14 @@ func (e *Engine) runMicroCommandFastPath(
 				res.Checkpoint = buildCheckpoint(true, false)
 				return *res, nil
 			}
-			ok, detail := e.cfg.PostVerifier(ctx, obs, after, act)
+			var ok bool
+			var detail string
+			if e.cfg.PostVerifierEx != nil {
+				pvRes := e.cfg.PostVerifierEx(ctx, obs, after, act)
+				ok, detail = pvRes.OK, pvRes.Detail
+			} else {
+				ok, detail = e.cfg.PostVerifier(ctx, obs, after, act)
+			}
 			if fErr := finalize(domain.OutcomeSubmitted, ok); fErr != nil {
 				res.Status = RunPausedUnknown
 				res.Detail = fmt.Sprintf("finalize submitted micro-command failed: %v", fErr)
@@ -1903,8 +2152,48 @@ func filterAndCapAXElements(raw []grounding.Element, windowBounds domain.Rect, l
 	return out
 }
 
-// waitForNavigationSettle waits for a newly opened URL or application (e.g. cold-launching Safari)
-// to finish coming to the foreground and rendering before Step 2 takes its planning observation.
+func isDiscretePointerClick(kind domain.ActionKind) bool {
+	return kind == domain.ActionClick || kind == domain.ActionDoubleClick || kind == domain.ActionRightClick
+}
+
+func isRealForegroundWindow(w domain.WindowIdentity) bool {
+	return w.PID > 0 && strings.TrimSpace(w.WindowID) != "" && w.WindowID != "desktop"
+}
+
+func windowBoundsStable(a, b domain.Rect, tol float64) bool {
+	if !isFiniteFloat(a.X) || !isFiniteFloat(a.Y) || !isFiniteFloat(a.Width) || !isFiniteFloat(a.Height) ||
+		!isFiniteFloat(b.X) || !isFiniteFloat(b.Y) || !isFiniteFloat(b.Width) || !isFiniteFloat(b.Height) {
+		return false
+	}
+	return math.Abs(a.X-b.X) <= tol &&
+		math.Abs(a.Y-b.Y) <= tol &&
+		math.Abs(a.Width-b.Width) <= tol &&
+		math.Abs(a.Height-b.Height) <= tol
+}
+
+func isTransientObservationChanged(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, fatal := range []string{
+		"sensitive", "secure input", "lockscreen", "self-pollut", "self-exclusion",
+		"exclusion", "uipi", "elevated", "screen sharing disabled", "authorized display",
+		"epoch", "canceled", "cancelled", "deadline exceeded", "blocked",
+	} {
+		if strings.Contains(msg, fatal) {
+			return false
+		}
+	}
+	return strings.Contains(msg, "target or display topology changed during capture") ||
+		strings.Contains(msg, "changed during capture")
+}
+
+// waitForNavigationSettle waits for a newly opened URL, application, or focused window
+// to appear as a real foreground window (PID > 0, WindowID != "desktop") and stabilize
+// its WindowID and Bounds within ±1.0 logical pt across 2 consecutive samples within a
+// single 2.4s overall deadline. Transient observation-changed errors continue polling;
+// any privacy, sensitive, self-pollution, exclusion, or epoch error fails closed immediately.
 // Fast synthetic unit tests (InterStepSettleDelay < 20ms) perform a single immediate capture so
 // deterministic slice-backed mock observers remain 1-to-1.
 func (e *Engine) waitForNavigationSettle(ctx context.Context, startEpoch uint64, before domain.ObservationSnapshot) (domain.ObservationSnapshot, error) {
@@ -1912,40 +2201,106 @@ func (e *Engine) waitForNavigationSettle(ctx context.Context, startEpoch uint64,
 		return e.captureSafeObservation(ctx, startEpoch)
 	}
 	const (
-		pollInterval   = 220 * time.Millisecond
-		maxWait        = 2400 * time.Millisecond
-		postSwitchWait = 380 * time.Millisecond
+		pollInterval = 170 * time.Millisecond
+		maxWait      = 2800 * time.Millisecond
 	)
+	return e.waitForNavigationSettleWithLimits(ctx, startEpoch, before, pollInterval, maxWait)
+}
+
+func isCaptureTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "screen capture timed out") || strings.Contains(msg, "context deadline exceeded")
+}
+
+func (e *Engine) waitForNavigationSettleWithLimits(ctx context.Context, startEpoch uint64, before domain.ObservationSnapshot, pollInterval, maxWait time.Duration) (domain.ObservationSnapshot, error) {
+	const boundsTol = 1.0
 	deadline := time.Now().Add(maxWait)
-	var last domain.ObservationSnapshot
-	var haveLast bool
+	var lastReal domain.ObservationSnapshot
+	var haveReal bool
+	var prevReal *domain.ObservationSnapshot
+	var trailingTransientErr error
+	var sawDesktop bool
 	for {
-		if err := sleepCtx(ctx, pollInterval); err != nil {
-			return domain.ObservationSnapshot{}, err
-		}
-		cand, err := e.captureSafeObservation(ctx, startEpoch)
-		if err != nil {
-			return domain.ObservationSnapshot{}, err
-		}
-		last = cand
-		haveLast = true
-		changed := cand.ActiveWindow.PID != before.ActiveWindow.PID ||
-			cand.ActiveWindow.WindowID != before.ActiveWindow.WindowID ||
-			cand.ActiveWindow.Title != before.ActiveWindow.Title
-		if changed {
-			if err := sleepCtx(ctx, postSwitchWait); err != nil {
-				return domain.ObservationSnapshot{}, err
-			}
-			return e.captureSafeObservation(ctx, startEpoch)
-		}
-		if time.Now().After(deadline) {
+		rem := time.Until(deadline)
+		if rem <= 0 {
 			break
 		}
+		if err := sleepCtx(ctx, min(pollInterval, rem)); err != nil {
+			return domain.ObservationSnapshot{}, err
+		}
+		if !e.epochValid(startEpoch) {
+			return domain.ObservationSnapshot{}, errEpochRevokedDuringCapture
+		}
+		rem = time.Until(deadline)
+		if rem <= 0 {
+			break
+		}
+		// Avoid starting an expensive ScreenCaptureKit grab on a sliver of remaining budget
+		// once we already captured at least one valid real foreground window snapshot.
+		if haveReal && maxWait >= time.Second && rem < 450*time.Millisecond {
+			break
+		}
+		pollCtx, cancel := context.WithTimeout(ctx, rem)
+		cand, err := e.captureSafeObservation(pollCtx, startEpoch)
+		pollErr := pollCtx.Err()
+		cancel()
+		if ctx.Err() != nil {
+			return domain.ObservationSnapshot{}, ctx.Err()
+		}
+		if err != nil {
+			if isTransientObservationChanged(err) {
+				trailingTransientErr = err
+				prevReal = nil
+				if time.Now().Before(deadline) {
+					continue
+				}
+				break
+			}
+			if errors.Is(pollErr, context.DeadlineExceeded) && isCaptureTimeoutError(err) {
+				break
+			}
+			return domain.ObservationSnapshot{}, err
+		}
+		if !isRealForegroundWindow(cand.ActiveWindow) {
+			prevReal = nil
+			sawDesktop = true
+			continue
+		}
+		lastReal = cand
+		haveReal = true
+		trailingTransientErr = nil
+		changed := !isRealForegroundWindow(before.ActiveWindow) ||
+			cand.ActiveWindow.PID != before.ActiveWindow.PID ||
+			cand.ActiveWindow.WindowID != before.ActiveWindow.WindowID ||
+			cand.ActiveWindow.Title != before.ActiveWindow.Title
+		if !changed {
+			prevReal = nil
+			continue
+		}
+		if prevReal != nil &&
+			prevReal.ActiveWindow.WindowID == cand.ActiveWindow.WindowID &&
+			windowBoundsStable(prevReal.ActiveWindow.Bounds, cand.ActiveWindow.Bounds, boundsTol) {
+			return cand, nil
+		}
+		cp := cand
+		prevReal = &cp
 	}
-	if haveLast {
-		return last, nil
+	if trailingTransientErr != nil {
+		return domain.ObservationSnapshot{}, trailingTransientErr
 	}
-	return e.captureSafeObservation(ctx, startEpoch)
+	if !haveReal {
+		if isRealForegroundWindow(before.ActiveWindow) && sawDesktop {
+			return domain.ObservationSnapshot{}, errors.New("classic: target window disappeared to desktop during navigation settle")
+		}
+		return before, nil
+	}
+	return lastReal, nil
 }
 
 func interruptedTextNote(act domain.Action, propRes domain.ActionResult, propErr error) string {

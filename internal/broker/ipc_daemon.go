@@ -882,19 +882,20 @@ func (d *Daemon) handleIPC(ctx context.Context, vp ipc.VerifiedPrincipal, msgTyp
 		owner := d.broker.writeOwnerID
 		d.broker.mu.Unlock()
 		return ipc.BrokerStatusResponse{
-			SessionID:         d.broker.sessionID,
-			Epoch:             d.broker.epochs.Current(),
-			MonitorHealthy:    d.broker.monitorHealthy.Load(),
-			ApprovalReady:     d.server.ApprovalConnected(),
-			SupervisorReady:   d.supervisorConnected.Load(),
-			Draining:          d.broker.IsDraining(),
-			WriteOwnerID:      owner,
-			LedgerHasOwned:    d.broker.ledger.HasOwned(),
-			ApprovalTier:      string(d.broker.ApprovalTier()),
-			WindowLockEnabled: winLock.Enabled,
-			LockedWindowID:    winLock.WindowID,
-			LockedAppLabel:    winLock.AppLabel,
-			ActionVisual:      actionVisual,
+			SessionID:           d.broker.sessionID,
+			Epoch:               d.broker.epochs.Current(),
+			MonitorHealthy:      d.broker.monitorHealthy.Load(),
+			ApprovalReady:       d.server.ApprovalConnected(),
+			SupervisorReady:     d.supervisorConnected.Load(),
+			Draining:            d.broker.IsDraining(),
+			WriteOwnerID:        owner,
+			LedgerHasOwned:      d.broker.ledger.HasOwned(),
+			ApprovalTier:        string(d.broker.ApprovalTier()),
+			WindowLockEnabled:   winLock.Enabled,
+			LockedWindowID:      winLock.WindowID,
+			LockedAppLabel:      winLock.AppLabel,
+			LockdownModeEnabled: d.broker.LockdownModeEnabled(),
+			ActionVisual:        actionVisual,
 		}, nil
 
 	default:

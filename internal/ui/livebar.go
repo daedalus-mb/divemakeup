@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -225,6 +226,8 @@ type LiveBarState struct {
 	MicRMS                   *ui.Signal[float32]
 	Hovered                  *ui.Signal[bool]
 	Listening                *ui.Signal[bool]
+	VoiceConnecting          *ui.Signal[bool]
+	VoiceTranscribing        *ui.Signal[bool]
 	SingleWin                *ui.Signal[bool]
 	LockedAppLabel           *ui.Signal[string]
 	MenuOpen                 *ui.Signal[bool]
@@ -247,6 +250,7 @@ type LiveBarState struct {
 	OnSkillNextStep          func()
 	OnSkillStop              func()
 	OnTogglePTT              func(listening bool)
+	OnLatchPTT               func()
 	OnAbortPTT               func()
 	OnOpenInput              func()
 	OnOpenIslandSheet        func(initialMode IslandSheetMode)
@@ -335,6 +339,8 @@ func NewLiveBarStateWithLang(langSig *ui.Signal[Language], initialEpoch uint64) 
 		MicRMS:            ui.NewSignal(float32(0)),
 		Hovered:           ui.NewSignal(false),
 		Listening:         ui.NewSignal(false),
+		VoiceConnecting:   ui.NewSignal(false),
+		VoiceTranscribing: ui.NewSignal(false),
 		SingleWin:         ui.NewSignal(false),
 		LockedAppLabel:    ui.NewSignal(""),
 		MenuOpen:          ui.NewSignal(false),
@@ -401,8 +407,11 @@ func (st *LiveBarState) effectiveStatusText(lang Language, phase control.Session
 }
 
 func (st *LiveBarState) currentOrbState() OrbState {
-	if st.Listening != nil && st.Listening.Get() {
+	if (st.Listening != nil && st.Listening.Get()) || (st.VoiceConnecting != nil && st.VoiceConnecting.Get()) {
 		return OrbListening
+	}
+	if st.VoiceTranscribing != nil && st.VoiceTranscribing.Get() {
+		return OrbThinking
 	}
 	if iss := st.ActiveIssue.Get(); iss != nil && iss.Severity == control.IssueSeverityCritical {
 		return OrbSafetyStop
@@ -819,12 +828,22 @@ func (st *LiveBarState) SetListening(listening bool) {
 	}
 }
 
-// AbortListening cancels active PTT capture without triggering OnTogglePTT(false) turn commit.
+// AbortListening cancels active or connecting PTT capture without triggering OnTogglePTT(false) turn commit.
 func (st *LiveBarState) AbortListening() {
-	if !st.Listening.Get() {
+	wasListening := st.Listening != nil && st.Listening.Get()
+	wasConnecting := st.VoiceConnecting != nil && st.VoiceConnecting.Get()
+	if st.VoiceTranscribing != nil && st.VoiceTranscribing.Get() {
+		st.VoiceTranscribing.Set(false)
+	}
+	if !wasListening && !wasConnecting {
 		return
 	}
-	st.Listening.Set(false)
+	if wasConnecting {
+		st.VoiceConnecting.Set(false)
+	}
+	if wasListening {
+		st.Listening.Set(false)
+	}
 	st.StatusText.Set(st.effectiveStatusText(st.Lang.Get(), st.Phase.Get()))
 	if st.OnAbortPTT != nil {
 		st.OnAbortPTT()
@@ -1022,8 +1041,20 @@ func RenderLiveBar(state *LiveBarState) {
 			state.OnOpenInput()
 		}
 	}
+	voiceConnectingFn := func() bool {
+		return state.VoiceConnecting != nil && state.VoiceConnecting.Get()
+	}
+	voiceTranscribingFn := func() bool {
+		return state.VoiceTranscribing != nil && state.VoiceTranscribing.Get()
+	}
+	voiceActiveFn := func() bool {
+		return voiceConnectingFn() || (state.Listening != nil && state.Listening.Get())
+	}
 	compactBusyFn := func() bool {
-		if state.Listening != nil && state.Listening.Get() {
+		if voiceActiveFn() {
+			return false
+		}
+		if voiceTranscribingFn() {
 			return true
 		}
 		if state.ExecTaskActive != nil && state.ExecTaskActive.Get() {
@@ -1032,7 +1063,7 @@ func RenderLiveBar(state *LiveBarState) {
 		if state.Busy != nil && state.Busy.Get() {
 			return true
 		}
-		if state.ExecMode != nil && state.ExecMode.Get() && state.Phase.Get() != control.SessionPhaseStopped {
+		if state.Speaking != nil && state.Speaking.Get() {
 			return true
 		}
 		return false
@@ -1123,8 +1154,15 @@ func RenderLiveBar(state *LiveBarState) {
 					return v071Label(state.Lang.Get(), "ask_placeholder")
 				}
 				promptTextFn := func() string {
+					lang := state.Lang.Get()
+					if voiceConnectingFn() {
+						return v0711Label(lang, "voice_preparing")
+					}
 					if state.Listening != nil && state.Listening.Get() {
-						return copyFor(state.Lang.Get()).PTTListening
+						return copyFor(lang).PTTListening
+					}
+					if voiceTranscribingFn() {
+						return v0711Label(lang, "voice_transcribing")
 					}
 					if state.ExecTaskActive != nil && state.ExecTaskActive.Get() {
 						if state.ExecTaskStage != nil {
@@ -1238,8 +1276,10 @@ func RenderLiveBar(state *LiveBarState) {
 							openSheet(IslandModePrompt)
 						})
 					}).Children(func() {
-						ui.Show(state.Listening, func() {
-							RenderVoiceWaveWithRMS(func() bool { return state.Listening.Get() }, micRMSFn, reduceFn)
+						ui.Show(func() bool {
+							return state.Listening != nil && state.Listening.Get() && !voiceConnectingFn()
+						}, func() {
+							RenderVoiceWaveWithRMS(func() bool { return state.Listening.Get() && !voiceConnectingFn() }, micRMSFn, reduceFn)
 						})
 						ui.Text(promptTextFn).Style(
 							s.FontSize(CaptionFontSize),
@@ -1275,11 +1315,29 @@ func RenderLiveBar(state *LiveBarState) {
 						ui.Icon(qsGearIconSVG).Style(s.Width(14), s.Height(14), s.TextColor(tokInkSecondary))
 					})
 
-					// Fixed right-hand 32×32 circular action slot:
-					// Blue Mic (idle) <-> White Stop ■ (busy/listening/acting) at exact same coordinate.
-					stopPressed := false
+					// Fixed right-hand 32×32 circular action slot with 3 distinct states:
+					// Idle -> Blue Mic; Voice Active (connecting/listening) -> Teal tap-to-send;
+					// Busy (transcribing/thinking/speaking/exec task) -> White Stop ■.
+					var pressAt time.Time
+					startedThisPress := false
+					voiceStopPressed := false
+					busyPressed := false
+					actionStateFn := func() uint8 {
+						switch {
+						case voiceActiveFn():
+							return 2
+						case compactBusyFn():
+							return 1
+						default:
+							return 0
+						}
+					}
 					actionLblFn := func() string {
-						c := copyFor(state.Lang.Get())
+						lang := state.Lang.Get()
+						if voiceActiveFn() {
+							return v0711Label(lang, "voice_tap_to_send")
+						}
+						c := copyFor(lang)
 						if compactBusyFn() {
 							return c.Stop
 						}
@@ -1301,6 +1359,11 @@ func RenderLiveBar(state *LiveBarState) {
 							return
 						}
 						radC := r.H * 0.5
+						if voiceActiveFn() {
+							p.Fill(r, s.Hex("#E6FAF7"), radC)
+							p.Border(r, s.Hex("#14B8A6"), 1.5, radC)
+							return
+						}
 						if compactBusyFn() {
 							p.Fill(r, s.Hex("#FFFFFF"), radC)
 							p.Border(r, s.RGBA(14, 26, 51, 0.14), 1, radC)
@@ -1314,44 +1377,88 @@ func RenderLiveBar(state *LiveBarState) {
 							if ev.Button != 0 {
 								return
 							}
-							if compactBusyFn() {
-								stopPressed = true
+							if voiceActiveFn() {
+								voiceStopPressed = true
+								startedThisPress = false
+								busyPressed = false
 								if state.MenuOpen != nil {
 									state.MenuOpen.Set(false)
 								}
-								state.AbortListening()
+								if voiceConnectingFn() {
+									state.AbortListening()
+								} else {
+									state.SetListening(false)
+								}
+								return
+							}
+							if compactBusyFn() {
+								busyPressed = true
+								startedThisPress = false
+								voiceStopPressed = false
+								if state.MenuOpen != nil {
+									state.MenuOpen.Set(false)
+								}
+								if state.VoiceTranscribing != nil && state.VoiceTranscribing.Get() {
+									state.VoiceTranscribing.Set(false)
+								}
 								if state.ExecTaskActive != nil && state.ExecTaskActive.Get() && state.OnCancelExecTask != nil {
 									state.OnCancelExecTask()
+									return
+								}
+								if state.OnInterrupt != nil {
+									state.OnInterrupt()
+									return
 								}
 								if state.OnStop != nil {
 									state.OnStop()
 								}
 								return
 							}
-							stopPressed = false
+							voiceStopPressed = false
+							busyPressed = false
+							pressAt = time.Now()
+							startedThisPress = true
 							state.SetListening(true)
 						case ui.PointerRelease:
 							if ev.Button != 0 {
 								return
 							}
-							if stopPressed {
-								stopPressed = false
+							if voiceStopPressed || busyPressed {
+								voiceStopPressed = false
+								busyPressed = false
 								return
 							}
-							if state.Listening.Get() {
+							if startedThisPress {
+								startedThisPress = false
 								b := actionEl.Bounds()
 								if b.W > 0 && b.H > 0 && (ev.X < -8 || ev.Y < -8 || ev.X > b.W+8 || ev.Y > b.H+8) {
 									state.AbortListening()
+								} else if time.Since(pressAt) < 300*time.Millisecond || voiceConnectingFn() {
+									// Tap-to-toggle latch: keep listening until next tap, VAD silence, or 45s timeout.
+									if state.OnLatchPTT != nil {
+										state.OnLatchPTT()
+									}
 								} else {
+									// Hold-to-talk release: commit and send immediately.
 									state.SetListening(false)
 								}
 							}
 						case ui.PointerCancel:
-							stopPressed = false
+							startedThisPress = false
+							voiceStopPressed = false
+							busyPressed = false
 							state.AbortListening()
 						}
 					}).Children(func() {
 						ui.Dynamic(func() {
+							if voiceActiveFn() {
+								if voiceConnectingFn() {
+									ui.Icon(iconStop).Style(s.Width(10), s.Height(10), s.TextColor(s.Hex("#0F766E")))
+									return
+								}
+								ui.Icon(iconIslandArrowUp).Style(s.Width(14), s.Height(14), s.TextColor(s.Hex("#0F766E")))
+								return
+							}
 							if compactBusyFn() {
 								ui.Icon(iconStop).Style(s.Width(11), s.Height(11), s.TextColor(s.Hex("#0E1A33")))
 								return
@@ -1359,7 +1466,7 @@ func RenderLiveBar(state *LiveBarState) {
 							ui.Icon(iconMic).Style(s.Width(14), s.Height(14), s.TextColor(s.Hex("#FFFFFF")))
 						})
 					})
-					ui.Watch(compactBusyFn, func(_, _ bool) {
+					ui.Watch(actionStateFn, func(_, _ uint8) {
 						actionEl.Repaint()
 					})
 				})
@@ -1371,8 +1478,10 @@ func RenderLiveBar(state *LiveBarState) {
 				// Draggable brand handle: Living Glacier Orb + optional voice wave + concise status.
 				ui.Row().DragWindow().Style(s.Of(s.Grow(1), s.Gap(10), s.Align(s.Center))).Children(func() {
 					RenderGlacierOrb(32, state.currentOrbState, reduceFn)
-					ui.Show(state.Listening, func() {
-						RenderVoiceWaveWithRMS(func() bool { return state.Listening.Get() }, micRMSFn, reduceFn)
+					ui.Show(func() bool {
+						return state.Listening != nil && state.Listening.Get() && !voiceConnectingFn()
+					}, func() {
+						RenderVoiceWaveWithRMS(func() bool { return state.Listening.Get() && !voiceConnectingFn() }, micRMSFn, reduceFn)
 					})
 					ui.Text(state.StatusText).Style(liveBarStatusLabel)
 					if state.SingleWin != nil && state.SingleWin.Get() {
@@ -1420,6 +1529,9 @@ func RenderLiveBar(state *LiveBarState) {
 						}
 						return s.Hex("#FFFFFF")
 					}
+					var legacyPressAt time.Time
+					legacyStarted := false
+					legacyStopPressed := false
 					var pttEl ui.Element
 					pttEl = ui.Row().Style(
 						s.Padding(s.Pad(8, 16)),
@@ -1436,7 +1548,7 @@ func RenderLiveBar(state *LiveBarState) {
 							return
 						}
 						rad := r.H * 0.5
-						if state.Listening.Get() {
+						if voiceActiveFn() {
 							p.Fill(r, s.Hex("#E6FAF7"), rad)
 							p.Border(r, s.Hex("#14B8A6"), 1.25, rad)
 							return
@@ -1447,29 +1559,52 @@ func RenderLiveBar(state *LiveBarState) {
 						switch ev.Kind {
 						case ui.PointerPress:
 							if ev.Button == 0 {
-								if state.Listening.Get() {
-									state.SetListening(false)
+								if voiceActiveFn() {
+									legacyStopPressed = true
+									legacyStarted = false
+									if voiceConnectingFn() {
+										state.AbortListening()
+									} else {
+										state.SetListening(false)
+									}
 								} else {
+									legacyStopPressed = false
+									legacyPressAt = time.Now()
+									legacyStarted = true
 									state.SetListening(true)
 								}
 							}
 						case ui.PointerRelease:
-							if ev.Button == 0 && state.Listening.Get() {
+							if ev.Button != 0 {
+								return
+							}
+							if legacyStopPressed {
+								legacyStopPressed = false
+								return
+							}
+							if legacyStarted {
+								legacyStarted = false
 								b := pttEl.Bounds()
 								if b.W > 0 && b.H > 0 && (ev.X < -8 || ev.Y < -8 || ev.X > b.W+8 || ev.Y > b.H+8) {
 									state.AbortListening()
+								} else if time.Since(legacyPressAt) < 300*time.Millisecond || voiceConnectingFn() {
+									if state.OnLatchPTT != nil {
+										state.OnLatchPTT()
+									}
 								} else {
 									state.SetListening(false)
 								}
 							}
 						case ui.PointerCancel:
+							legacyStarted = false
+							legacyStopPressed = false
 							state.AbortListening()
 						}
 					}).Children(func() {
 						ui.Icon(iconMic).Style(s.Width(14), s.Height(14), s.TextColor(pttFgFn))
 						ui.Text(pttLabelFn).Style(s.FontSize(CaptionFontSize), s.FontWeight(s.Semibold), s.TextColor(pttFgFn), s.NoWrap(true))
 					})
-					ui.Watch(state.Listening.Get, func(_, _ bool) {
+					ui.Watch(voiceActiveFn, func(_, _ bool) {
 						pttEl.Repaint()
 					})
 				})

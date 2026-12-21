@@ -43,6 +43,7 @@ func TestNonBlockingIssuesIncludeDismissOrCloseAction(t *testing.T) {
 		IssueHotkeyUnavailable,
 		IssueTogglePTTTimeout,
 		IssueReauthorizationRequired,
+		IssueCaptureTransientBusy,
 	} {
 		iss := NewIssue(code)
 		hasEscape := false

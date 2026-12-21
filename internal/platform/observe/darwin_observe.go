@@ -485,11 +485,6 @@ func (b *darwinBackend) ActiveDisplayID(_ context.Context, displays []domain.Dis
 	return resolveDesktopActiveDisplayID(displays, win)
 }
 
-type darwinWindowEntry struct {
-	ident domain.WindowIdentity
-	layer int64
-}
-
 func (b *darwinBackend) listOnScreenWindows(secureInput bool) ([]darwinWindowEntry, error) {
 	arr := b.syms.cgWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements, 0)
 	if arr == 0 {
@@ -658,54 +653,7 @@ func (b *darwinBackend) ActiveWindow(ctx context.Context, excludePIDs []int) (do
 		return domain.WindowIdentity{}, nil, err
 	}
 
-	var primaryWin domain.WindowIdentity
-	var foundPrimary bool
-	var elevatedCandidates []darwinWindowEntry
-
-	for _, e := range entries {
-		if slices.Contains(excludePIDs, e.ident.PID) {
-			continue
-		}
-		if e.layer == 0 && !foundPrimary {
-			primaryWin = e.ident
-			foundPrimary = true
-			break
-		}
-		// Only consider realistic modal/alert/dialog layers (floating/modal panel 3..25 or SecurityAgent).
-		if e.layer >= 3 && e.layer <= 25 && !foundPrimary {
-			elevatedCandidates = append(elevatedCandidates, e)
-		}
-	}
-
-	var topModal *domain.WindowIdentity
-	if foundPrimary {
-		for _, c := range elevatedCandidates {
-			sameOwner := c.ident.PID == primaryWin.PID
-			isSystemPrompt := c.ident.Integrity == domain.IntegrityHigh
-			if (sameOwner || isSystemPrompt) && rectsOverlap(c.ident.Bounds, primaryWin.Bounds) {
-				m := c.ident
-				m.IsModal = true
-				topModal = &m
-				break
-			}
-		}
-	} else if len(elevatedCandidates) > 0 {
-		m := elevatedCandidates[0].ident
-		m.IsModal = true
-		return m, &m, nil
-	}
-
-	if !foundPrimary {
-		integrity := domain.IntegrityMedium
-		if secureInput {
-			integrity = domain.IntegrityHigh
-		}
-		return domain.WindowIdentity{
-			WindowID:      "desktop",
-			IsSecureInput: secureInput,
-			Integrity:     integrity,
-		}, nil, nil
-	}
+	primaryWin, topModal := selectDarwinActiveWindow(entries, excludePIDs, secureInput)
 	return primaryWin, topModal, nil
 }
 
@@ -1020,7 +968,7 @@ func (b *darwinBackend) fetchShareableContent(ctx context.Context) (objc.ID, err
 		if alreadyDelivered && c != 0 {
 			c.Send(b.syms.selRelease)
 		}
-		return 0, fmt.Errorf("%w: SCShareableContent: %v", ErrCaptureTimeout, ctx.Err())
+		return 0, fmt.Errorf("%w: SCShareableContent: %w", ErrCaptureTimeout, ctx.Err())
 	}
 }
 
@@ -1125,7 +1073,7 @@ func (b *darwinBackend) captureOneDisplay(
 		if alreadyDelivered && staleImg != 0 {
 			b.syms.cgImageRelease(staleImg)
 		}
-		return nil, fmt.Errorf("%w: SCScreenshotManager: %v", ErrCaptureTimeout, ctx.Err())
+		return nil, fmt.Errorf("%w: SCScreenshotManager: %w", ErrCaptureTimeout, ctx.Err())
 	}
 	defer b.syms.cgImageRelease(cgImg)
 
@@ -1214,13 +1162,6 @@ func projectLogicalRectsToImage(globalRects []domain.Rect, disp domain.DisplayIn
 		}
 	}
 	return out
-}
-
-func rectsOverlap(a, b domain.Rect) bool {
-	if !a.Valid() || !b.Valid() {
-		return false
-	}
-	return a.X < b.X+b.Width && b.X < a.X+a.Width && a.Y < b.Y+b.Height && b.Y < a.Y+a.Height
 }
 
 func normalizeRotation(deg float64) int {

@@ -374,11 +374,12 @@ func TestHoldToTalkDragBeyond8PxCancelsWithoutCommit(t *testing.T) {
 		t.Fatalf("drag-cancel MUST NOT emit OnTogglePTT(false), got toggleEvents=%v", toggleEvents)
 	}
 
-	// Case 2: Press inside -> release inside => COMMIT cleanly.
+	// Case 2: Press inside -> hold >=300ms -> release inside => COMMIT cleanly.
 	toggleEvents = nil
 	abortCalls = 0
 	tt.Press(inside, 0)
 	tt.Frame()
+	time.Sleep(330 * time.Millisecond)
 	tt.Release(inside)
 	tt.Frame()
 

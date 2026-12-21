@@ -83,15 +83,16 @@ const (
 // PTTLease models single-owner microphone capture ownership with frozen watchdog duration
 // and monotonic CaptureGen revocation fencing.
 type PTTLease struct {
-	Active      bool
-	Source      PTTSource
-	Mode        MicLeaseMode
-	SessionID   string
-	Epoch       uint64
-	CaptureGen  uint64
-	Token       uint64
-	MaxDuration time.Duration
-	StartedAt   time.Time
+	Active        bool
+	Source        PTTSource
+	Mode          MicLeaseMode
+	SessionID     string
+	Epoch         uint64
+	CaptureGen    uint64
+	Token         uint64
+	MaxDuration   time.Duration
+	StartedAt     time.Time
+	watchdogArmed bool
 }
 
 // DetailedObserver captures physical frames while reporting OS exclusion and self-pollution state
@@ -209,37 +210,39 @@ type SessionCore struct {
 	startCancel   context.CancelFunc // cancels any in-flight StartLiveSession on StopSession/Close (guarded by opMu)
 	// overlaySyncMu serializes OverlayManager.SetSharingActive* calls strictly outside opMu.
 	// Invariant: NEVER hold opMu and overlaySyncMu simultaneously, and NEVER acquire overlaySyncMu inside mygo.RunOnMain.
-	overlaySyncMu       sync.Mutex
-	sharingStateGen     atomic.Uint64
-	cfg                 config.Config
-	decisionRouter      *decision.Router
-	onboarding          *control.OnboardingMachine
-	activeEngine        *tutor.TutorEngine
-	activePolicy        *config.SessionPolicy
-	activeTranscriptCap realtime.UserTranscriptCapability
-	activeSandboxID     string
-	prevTargetRect      domain.Rect
-	prevTargetWin       domain.WindowIdentity
-	liveDisplays        []tutor.OverlayGeometry
-	warnThrottleMu      sync.Mutex
-	warnLastLogged      map[string]time.Time
-	axRunnerMu          sync.Mutex
-	axRunner            *observe.BoundedAXRunner
-	sessionSeq          atomic.Uint64
-	consentRev          atomic.Uint64
-	replayVisible       atomic.Bool
-	effectiveLang       atomic.Value // Stores concrete Language for AI Tutor response language (Issue #11).
-	closed              bool
-	closeWg             sync.WaitGroup
+	overlaySyncMu            sync.Mutex
+	sharingStateGen          atomic.Uint64
+	cfg                      config.Config
+	decisionRouter           *decision.Router
+	onboarding               *control.OnboardingMachine
+	activeEngine             *tutor.TutorEngine
+	activePolicy             *config.SessionPolicy
+	activeResolvedSecretSlot config.SecretKey
+	activeTranscriptCap      realtime.UserTranscriptCapability
+	activeSandboxID          string
+	prevTargetRect           domain.Rect
+	prevTargetWin            domain.WindowIdentity
+	liveDisplays             []tutor.OverlayGeometry
+	warnThrottleMu           sync.Mutex
+	warnLastLogged           map[string]time.Time
+	axRunnerMu               sync.Mutex
+	axRunner                 *observe.BoundedAXRunner
+	sessionSeq               atomic.Uint64
+	consentRev               atomic.Uint64
+	replayVisible            atomic.Bool
+	effectiveLang            atomic.Value // Stores concrete Language for AI Tutor response language (Issue #11).
+	closed                   bool
+	closeWg                  sync.WaitGroup
 
-	pttMu          sync.Mutex
-	pttLease       PTTLease
-	pttTokenSeq    uint64
-	captureGenSeq  uint64
-	pttWatchdog    *time.Timer
-	pttWatchdogSeq uint64
-	hfCancel       context.CancelFunc
-	idleCancel     context.CancelFunc
+	pttMu                 sync.Mutex
+	pttLease              PTTLease
+	pttTokenSeq           uint64
+	captureGenSeq         uint64
+	pttWatchdog           *time.Timer
+	pttWatchdogSeq        uint64
+	lastCutRevokedSession string
+	hfCancel              context.CancelFunc
+	idleCancel            context.CancelFunc
 
 	hfMu             sync.Mutex
 	hfFrames         []tutor.AudioFrame
@@ -428,7 +431,11 @@ func defaultProviderBuilderWithSTTOverride(
 			}
 		}
 		if fb := config.VendorFallbackSecretKeyForURL(policy.Endpoint()); fb != "" {
-			secrets = customPrimarySecretReader{base: secrets, fallback: fb}
+			secrets = primaryFallbackSecretReader{
+				base:      secrets,
+				primary:   config.SecretKeyCustomAPIKey,
+				fallbacks: []config.SecretKey{fb},
+			}
 		}
 		return customprov.NewProvider(customprov.Options{
 			Secrets:               secrets,
@@ -446,22 +453,23 @@ func defaultProviderBuilderWithSTTOverride(
 	}
 }
 
-type customPrimarySecretReader struct {
-	base     config.SecretReader
-	fallback config.SecretKey
+type primaryFallbackSecretReader struct {
+	base      config.SecretReader
+	primary   config.SecretKey
+	fallbacks []config.SecretKey
 }
 
-func (r customPrimarySecretReader) Get(key config.SecretKey) ([]byte, error) {
-	if key == config.SecretKeyCustomAPIKey && r.fallback != "" {
-		k, _, err := config.ResolveSecretWithFallback(r.base, key, r.fallback)
+func (r primaryFallbackSecretReader) Get(key config.SecretKey) ([]byte, error) {
+	if key == r.primary && len(r.fallbacks) > 0 {
+		k, _, err := config.ResolveSecretWithFallback(r.base, key, r.fallbacks...)
 		return k, err
 	}
 	return r.base.Get(key)
 }
 
-func (r customPrimarySecretReader) Has(key config.SecretKey) (bool, error) {
-	if key == config.SecretKeyCustomAPIKey && r.fallback != "" {
-		ok, _, err := config.HasSecretWithFallback(r.base, key, r.fallback)
+func (r primaryFallbackSecretReader) Has(key config.SecretKey) (bool, error) {
+	if key == r.primary && len(r.fallbacks) > 0 {
+		ok, _, err := config.HasSecretWithFallback(r.base, key, r.fallbacks...)
 		return ok, err
 	}
 	return r.base.Has(key)
@@ -1229,6 +1237,7 @@ func (c *SessionCore) commitPlatformBundleInternal(
 			oldEngine = c.activeEngine
 			c.activeEngine = nil
 			c.activePolicy = nil
+			c.activeResolvedSecretSlot = ""
 			c.prevTargetRect = domain.Rect{}
 			c.prevTargetWin = domain.WindowIdentity{}
 			stopGen = c.sharingStateGen.Add(1)
@@ -1237,6 +1246,7 @@ func (c *SessionCore) commitPlatformBundleInternal(
 		staleSandboxEngine = c.activeEngine
 		c.activeEngine = nil
 		c.activePolicy = nil
+		c.activeResolvedSecretSlot = ""
 		c.activeSandboxID = ""
 		c.prevTargetRect = domain.Rect{}
 		c.prevTargetWin = domain.WindowIdentity{}
@@ -1391,14 +1401,27 @@ func (c *SessionCore) ExclusionHealth() *privacy.ExclusionHealthMachine {
 	return c.exclHealth
 }
 
-// ActivePolicy returns a copy of the currently active frozen SessionPolicy (if any).
+// ActivePolicy returns a copy of the currently active frozen SessionPolicy (if any),
+// excluding sessions whose installed TutorEngine has already transitioned to Stopped.
 func (c *SessionCore) ActivePolicy() (config.SessionPolicy, bool) {
 	c.opMu.Lock()
-	defer c.opMu.Unlock()
-	if c.activePolicy == nil {
+	eng := c.activeEngine
+	pol := c.activePolicy
+	var cp config.SessionPolicy
+	if pol != nil {
+		cp = *pol
+	}
+	c.opMu.Unlock()
+	if pol == nil {
 		return config.SessionPolicy{}, false
 	}
-	return *c.activePolicy, true
+	if eng != nil {
+		ph := eng.Phase()
+		if ph == control.SessionPhaseStopped || ph == control.SessionPhaseStoppedForSafety {
+			return config.SessionPolicy{}, false
+		}
+	}
+	return cp, true
 }
 
 // ActiveSandboxID returns the currently bound offline sandbox ID (or "" when in live desktop mode).
@@ -1602,20 +1625,27 @@ func (c *SessionCore) SaveAPIKey(key config.SecretKey, keyBytes []byte) error {
 	if key == config.SecretKeyDecisionGeminiAPIKey || key == config.SecretKeyGeminiAPIKey ||
 		key == config.SecretKeyDecisionClefAPIKey || key == config.SecretKeyDecisionCustomAPIKey ||
 		key == config.SecretKeyDecisionOpenAIAPIKey || key == config.SecretKeyDecisionJevAPIKey ||
-		key == config.SecretKeyOpenAIAPIKey || key == config.SecretKeyQwenAPIKey {
+		key == config.SecretKeyOpenAIAPIKey || key == config.SecretKeyQwenAPIKey ||
+		key == config.SecretKeyCustomAPIKey {
 		c.rebuildDecisionRouterLocked()
 	}
 	c.opMu.Unlock()
 
-	// If the updated/deleted key affects the active cloud session (primary, vendor fallback,
-	// decision, or active speech STT/TTS routes), revoke the live session via ReauthGate (Codex P1-7).
+	// If the updated/deleted key affects the active cloud session (primary, resolved fallback,
+	// vendor fallback, decision, or active speech STT/TTS routes), revoke the live session via ReauthGate (Codex P1-7).
 	c.opMu.Lock()
-	needsReauth := c.activePolicy != nil && key != "" && policyDependsOnSecretKey(*c.activePolicy, key)
+	needsReauth := c.activePolicy != nil && key != "" &&
+		(key == c.activeResolvedSecretSlot || policyDependsOnSecretKey(*c.activePolicy, key) ||
+			(key == config.SecretKeyCustomAPIKey &&
+				c.activePolicy.Provider() != config.ProviderCustom &&
+				c.activePolicy.Provider() != config.ProviderMock &&
+				config.VendorFallbackSecretKeyForURL(c.cfg.Provider.CustomBaseURL) == c.activePolicy.SecretKey()))
 	var oldEngine *tutor.TutorEngine
 	if needsReauth {
 		oldEngine = c.activeEngine
 		c.activeEngine = nil
 		c.activePolicy = nil
+		c.activeResolvedSecretSlot = ""
 		c.activeSandboxID = ""
 	}
 	c.opMu.Unlock()
@@ -1695,10 +1725,14 @@ func (c *SessionCore) testProviderConnection(ctx context.Context, cfg config.Con
 	if c.secrets == nil && len(pr.overlay) == 0 {
 		return 0, config.ErrSecretStoreUnsupported
 	}
-	if has, err := reader.Has(sk); err != nil {
+	fallbacks := config.FallbackSecretKeysForPrimary(clean.Provider)
+	if has, _, err := config.HasSecretWithFallback(reader, sk, fallbacks...); err != nil {
 		return 0, err
 	} else if !has {
 		return 0, config.ErrSecretNotFound
+	}
+	if len(fallbacks) > 0 {
+		reader = primaryFallbackSecretReader{base: reader, primary: sk, fallbacks: fallbacks}
 	}
 
 	pol, err := config.BuildSessionPolicy(config.SessionPolicyInput{
@@ -1915,6 +1949,11 @@ func policyDependsOnSecretKey(pol config.SessionPolicy, key config.SecretKey) bo
 	if pol.SecretKey() == key {
 		return true
 	}
+	if key == config.SecretKeyCustomAPIKey && pol.Provider() != config.ProviderCustom && pol.Provider() != config.ProviderMock {
+		if pol.Endpoint() != "" && config.VendorFallbackSecretKeyForURL(pol.Endpoint()) == pol.SecretKey() {
+			return true
+		}
+	}
 	localCfg := pol.LocalLLM()
 	if pol.Provider() == config.ProviderCustom {
 		if loopbackLocalSlotMatches(localCfg, pol.Endpoint(), key) {
@@ -1971,6 +2010,20 @@ func (c *SessionCore) HasAPIKey(key config.SecretKey) (bool, error) {
 		return false, config.ErrSecretStoreUnsupported
 	}
 	return c.secrets.Has(key)
+}
+
+// HasPrimaryAPIKey reports whether the primary provider's active key slot or any strictly
+// origin-verified same-vendor fallback slot exists in the OS SecretStore.
+func (c *SessionCore) HasPrimaryAPIKey(p config.ProviderConfig) (bool, error) {
+	sk := p.ActiveSecretKey()
+	if sk == "" {
+		return false, nil
+	}
+	if c.secrets == nil {
+		return false, config.ErrSecretStoreUnsupported
+	}
+	has, _, err := config.HasSecretWithFallback(c.secrets, sk, config.FallbackSecretKeysForPrimary(p)...)
+	return has, err
 }
 
 // InvalidateSecretCache clears any cached Keychain existence booleans so subsequent HasAPIKey calls
@@ -2102,6 +2155,7 @@ func (c *SessionCore) commitConfigWhileTransitioning(clean config.Config) (reaut
 			oldEngine = c.activeEngine
 			c.activeEngine = nil
 			c.activePolicy = nil
+			c.activeResolvedSecretSlot = ""
 			stopGen = c.sharingStateGen.Add(1)
 		}
 	} else if c.activePolicy != nil && c.activeSandboxID != "" && clean.Provider.Active != config.ProviderMock {
@@ -2111,6 +2165,7 @@ func (c *SessionCore) commitConfigWhileTransitioning(clean config.Config) (reaut
 		staleSandboxEngine = c.activeEngine
 		c.activeEngine = nil
 		c.activePolicy = nil
+		c.activeResolvedSecretSlot = ""
 		c.activeSandboxID = ""
 		stopGen = c.sharingStateGen.Add(1)
 	}
@@ -2249,6 +2304,7 @@ func (c *SessionCore) StartSandboxSession(ctx context.Context, sandboxID string)
 		if c.activeEngine == prev {
 			c.activeEngine = nil
 			c.activePolicy = nil
+			c.activeResolvedSecretSlot = ""
 			c.activeSandboxID = ""
 			prevStopGen = c.sharingStateGen.Add(1)
 		}
@@ -2317,6 +2373,7 @@ func (c *SessionCore) StartSandboxSession(ctx context.Context, sandboxID string)
 	}
 	c.activeEngine = eng
 	c.activePolicy = &pol
+	c.activeResolvedSecretSlot = ""
 	c.activeTranscriptCap = prov.Capabilities().UserTranscriptCap
 	c.activeSandboxID = spec.ID
 	c.prevTargetRect = domain.Rect{}
@@ -2407,6 +2464,7 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 	}
 
 	var secretReader config.SecretReader
+	var resolvedPrimarySlot config.SecretKey
 	if sk := cfg.Provider.ActiveSecretKey(); sk != "" {
 		keyOptional := cfg.Provider.Active == config.ProviderCustom && config.IsKeylessLocalEndpoint(cfg.Provider.CustomBaseURL, cfg.Privacy.AllowLANPlaintextHTTP)
 		if c.secrets == nil {
@@ -2417,13 +2475,8 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 				return config.ErrSecretStoreUnsupported
 			}
 		} else {
-			var fallbacks []config.SecretKey
-			if cfg.Provider.Active == config.ProviderCustom {
-				if fb := config.FallbackSecretKeyForCustomPrimary(cfg.Provider); fb != "" {
-					fallbacks = append(fallbacks, fb)
-				}
-			}
-			has, _, err := config.HasSecretWithFallback(c.secrets, sk, fallbacks...)
+			fallbacks := config.FallbackSecretKeysForPrimary(cfg.Provider)
+			has, matchedSlot, err := config.HasSecretWithFallback(c.secrets, sk, fallbacks...)
 			if err != nil && !keyOptional {
 				c.emitIssue(control.ClassifyError(err))
 				return err
@@ -2432,7 +2485,13 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 				c.emitIssue(control.NewIssue(control.IssueAPIKeyMissing))
 				return config.ErrSecretNotFound
 			}
+			if has {
+				resolvedPrimarySlot = matchedSlot
+			}
 			secretReader = c.secrets
+			if len(fallbacks) > 0 {
+				secretReader = primaryFallbackSecretReader{base: c.secrets, primary: sk, fallbacks: fallbacks}
+			}
 		}
 	}
 
@@ -2536,6 +2595,7 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 		if c.activeEngine == prev {
 			c.activeEngine = nil
 			c.activePolicy = nil
+			c.activeResolvedSecretSlot = ""
 			c.activeSandboxID = ""
 			prevStopGen = c.sharingStateGen.Add(1)
 		}
@@ -2640,6 +2700,7 @@ func (c *SessionCore) StartLiveSession(ctx context.Context) error {
 	}
 	c.activeEngine = eng
 	c.activePolicy = &pol
+	c.activeResolvedSecretSlot = resolvedPrimarySlot
 	c.activeTranscriptCap = prov.Capabilities().UserTranscriptCap
 	c.activeSandboxID = ""
 	c.prevTargetRect = domain.Rect{}
@@ -2778,6 +2839,7 @@ func (c *SessionCore) uninstallAbortedStartupEngine(eng *tutor.TutorEngine, sess
 	if owned {
 		c.activeEngine = nil
 		c.activePolicy = nil
+		c.activeResolvedSecretSlot = ""
 		c.activeSandboxID = ""
 		c.prevTargetRect = domain.Rect{}
 		c.prevTargetWin = domain.WindowIdentity{}
@@ -2884,16 +2946,21 @@ func (c *SessionCore) PrecheckPTT() error {
 	return nil
 }
 
-// HasActiveSession reports whether a live or sandbox Tutor session is currently installed.
-// Lock-only and non-blocking; safe to call from background workers before deciding to auto-start.
+// HasActiveSession reports whether a live or sandbox Tutor session is currently installed and not stopped.
+// Non-blocking; checks engine phase outside opMu to avoid lock-order inversion.
 func (c *SessionCore) HasActiveSession() bool {
 	if c == nil {
 		return false
 	}
 	c.opMu.Lock()
-	active := c.activeEngine != nil && c.activePolicy != nil
+	eng := c.activeEngine
+	hasPol := c.activePolicy != nil
 	c.opMu.Unlock()
-	return active
+	if eng == nil || !hasPol {
+		return false
+	}
+	ph := eng.Phase()
+	return ph != control.SessionPhaseStopped && ph != control.SessionPhaseStoppedForSafety
 }
 
 // verifyExclusionHealth executes a verification observation via DetailedObserver.
@@ -2989,6 +3056,7 @@ func (c *SessionCore) HandleDisplaysChanged(displays []tutor.OverlayGeometry) (d
 			stopEngine = c.activeEngine
 			c.activeEngine = nil
 			c.activePolicy = nil
+			c.activeResolvedSecretSlot = ""
 			stopGen = c.sharingStateGen.Add(1)
 			stopped = true
 		}
@@ -3393,15 +3461,16 @@ func (c *SessionCore) BeginPTT(source PTTSource) (uint64, error) {
 	c.captureGenSeq++
 	token := c.pttTokenSeq
 	lease := PTTLease{
-		Active:      true,
-		Source:      source,
-		Mode:        MicModePTT,
-		SessionID:   sid,
-		Epoch:       ep,
-		CaptureGen:  c.captureGenSeq,
-		Token:       token,
-		MaxDuration: frozenMaxDur,
-		StartedAt:   c.nowFn(),
+		Active:        true,
+		Source:        source,
+		Mode:          MicModePTT,
+		SessionID:     sid,
+		Epoch:         ep,
+		CaptureGen:    c.captureGenSeq,
+		Token:         token,
+		MaxDuration:   frozenMaxDur,
+		StartedAt:     c.nowFn(),
+		watchdogArmed: source == PTTSourceGlobalToggle,
 	}
 	c.pttLease = lease
 	c.pttMu.Unlock()
@@ -3438,7 +3507,7 @@ func (c *SessionCore) BeginPTT(source PTTSource) (uint64, error) {
 		c.pttWatchdogSeq++
 		wSeq := c.pttWatchdogSeq
 		c.pttWatchdog = time.AfterFunc(frozenMaxDur, func() {
-			c.onToggleWatchdogExpired(token, wSeq)
+			c.onPTTWatchdogExpired(PTTSourceGlobalToggle, token, wSeq)
 		})
 	}
 	c.pttMu.Unlock()
@@ -3450,11 +3519,56 @@ func (c *SessionCore) BeginPTT(source PTTSource) (uint64, error) {
 	return token, nil
 }
 
-// onToggleWatchdogExpired atomically consumes the matching lease inside ONE pttMu acquisition
+// ArmPTTWatchdog arms the frozen abort-only MaxTogglePTTDurationSec watchdog for an active
+// Global Toggle or latched Tap-to-Toggle LiveBar lease.
+func (c *SessionCore) ArmPTTWatchdog(source PTTSource, token uint64) bool {
+	if c == nil || (source != PTTSourceGlobalToggle && source != PTTSourceLiveBar) {
+		return false
+	}
+	c.pttMu.Lock()
+	if !c.pttLease.Active || c.pttLease.Source != source || (token != 0 && c.pttLease.Token != token) {
+		c.pttMu.Unlock()
+		return false
+	}
+	if c.pttWatchdog != nil {
+		c.pttWatchdog.Stop()
+		c.pttWatchdog = nil
+	}
+	dur := c.pttLease.MaxDuration
+	if dur <= 0 {
+		dur = 45 * time.Second
+		c.pttLease.MaxDuration = dur
+	}
+	elapsed := c.nowFn().Sub(c.pttLease.StartedAt)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	remaining := dur - elapsed
+	c.pttLease.watchdogArmed = true
+	tok := c.pttLease.Token
+	c.pttWatchdogSeq++
+	wSeq := c.pttWatchdogSeq
+	if remaining <= 0 {
+		c.pttMu.Unlock()
+		c.onPTTWatchdogExpired(source, tok, wSeq)
+		return true
+	}
+	c.pttWatchdog = time.AfterFunc(remaining, func() {
+		c.onPTTWatchdogExpired(source, tok, wSeq)
+	})
+	c.pttMu.Unlock()
+	return true
+}
+
+// onToggleWatchdogExpired atomically consumes the matching Global Toggle lease inside ONE pttMu acquisition
 // (eliminating the check-then-abort TOCTOU gap; Pi P1-5) and strictly aborts without committing.
 func (c *SessionCore) onToggleWatchdogExpired(token uint64, wSeq uint64) {
+	c.onPTTWatchdogExpired(PTTSourceGlobalToggle, token, wSeq)
+}
+
+func (c *SessionCore) onPTTWatchdogExpired(source PTTSource, token uint64, wSeq uint64) {
 	c.pttMu.Lock()
-	if !c.pttLease.Active || c.pttLease.Source != PTTSourceGlobalToggle || c.pttLease.Token != token || c.pttWatchdogSeq != wSeq {
+	if !c.pttLease.Active || c.pttLease.Source != source || c.pttLease.Token != token || c.pttWatchdogSeq != wSeq {
 		c.pttMu.Unlock()
 		return
 	}
@@ -3476,7 +3590,7 @@ func (c *SessionCore) onToggleWatchdogExpired(token uint64, wSeq uint64) {
 	}
 	c.state.SetMedia(control.MediaMuted)
 	if c.cb.OnPTTChanged != nil {
-		c.cb.OnPTTChanged(false, PTTSourceGlobalToggle)
+		c.cb.OnPTTChanged(false, source)
 	}
 	c.emitIssue(control.NewIssue(control.IssueTogglePTTTimeout))
 }
@@ -3499,7 +3613,7 @@ func (c *SessionCore) CommitPTT(ctx context.Context, source PTTSource, token uin
 		c.pttWatchdog.Stop()
 		c.pttWatchdog = nil
 	}
-	timedOut := lease.Source == PTTSourceGlobalToggle && lease.MaxDuration > 0 && c.nowFn().Sub(lease.StartedAt) > lease.MaxDuration
+	timedOut := (lease.Source == PTTSourceGlobalToggle || lease.watchdogArmed) && lease.MaxDuration > 0 && c.nowFn().Sub(lease.StartedAt) > lease.MaxDuration
 	c.pttMu.Unlock()
 
 	c.state.SetMedia(control.MediaMuted)
@@ -4024,10 +4138,13 @@ func (c *SessionCore) DecisionLogger() *tutor.DecisionLogger {
 // revokeAllVoicePipelinesSync synchronously invalidates ALL active mic leases (PTT or HandsFree),
 // stops the HandsFree consumer context, and wipes owned mutable PCM buffers + session ledger/scheduler
 // on terminal StopSession / TutorEngine SafetyStop (Codex v3 P0-1). Never acquires c.opMu.
-func (c *SessionCore) revokeAllVoicePipelinesSync() {
+// Returns whether an active user audio turn (PTT lease or non-empty HandsFree utterance) was revoked
+// and the SessionID owning that revoked lease.
+func (c *SessionCore) revokeAllVoicePipelinesSync() (bool, string) {
 	c.pttMu.Lock()
 	owner := c.pttLease.Source
 	hadLease := c.pttLease.Active
+	leaseSID := c.pttLease.SessionID
 	c.pttLease = PTTLease{}
 	c.captureGenSeq++
 	if c.pttWatchdog != nil {
@@ -4051,6 +4168,7 @@ func (c *SessionCore) revokeAllVoicePipelinesSync() {
 	}
 
 	c.hfMu.Lock()
+	hadHFUtterance := owner == PTTSourceHandsFree && len(c.hfFrames) > 0
 	for i := range c.hfFrames {
 		clear(c.hfFrames[i].PCM16)
 	}
@@ -4072,6 +4190,18 @@ func (c *SessionCore) revokeAllVoicePipelinesSync() {
 			c.cb.OnPTTChanged(false, owner)
 		}
 	}
+	hadActiveUserAudio := (hadLease && owner != PTTSourceHandsFree) || hadHFUtterance
+	return hadActiveUserAudio, leaseSID
+}
+
+func (c *SessionCore) consumeCutRevokedSession(sessionID string) bool {
+	c.pttMu.Lock()
+	defer c.pttMu.Unlock()
+	if c.lastCutRevokedSession != "" && c.lastCutRevokedSession == sessionID {
+		c.lastCutRevokedSession = ""
+		return true
+	}
+	return false
 }
 
 // FeedHandsFreeFrame feeds one 20ms PCM16LE mic frame through Privacy gate + SleepWakeController +
@@ -4370,6 +4500,7 @@ func (c *SessionCore) StopSession(source control.StopSource, detail string) cont
 	gate := c.echoGate
 	c.activeEngine = nil
 	c.activePolicy = nil
+	c.activeResolvedSecretSlot = ""
 	c.activeSandboxID = ""
 	c.prevTargetRect = domain.Rect{}
 	c.prevTargetWin = domain.WindowIdentity{}
@@ -4443,6 +4574,7 @@ func (c *SessionCore) Close() {
 	eng := c.activeEngine
 	c.activeEngine = nil
 	c.activePolicy = nil
+	c.activeResolvedSecretSlot = ""
 	closeGen := c.sharingStateGen.Add(1)
 	c.opMu.Unlock()
 	if startCancel != nil {
@@ -4573,7 +4705,11 @@ func (c *SessionCore) buildEngineCallbacks(sandboxID, sessionID string) tutor.Ca
 			// Codex v3 P0-1: TutorEngine internal SafetyStop / EndSession synchronously revokes
 			// any active MicLease (PTT or HandsFree) and wipes owned buffers before async close!
 			if mode == control.StopModeEndSession || mode == control.StopModeSafetyPause {
-				c.revokeAllVoicePipelinesSync()
+				if hadActiveUserAudio, leaseSID := c.revokeAllVoicePipelinesSync(); hadActiveUserAudio && leaseSID == sessionID {
+					c.pttMu.Lock()
+					c.lastCutRevokedSession = sessionID
+					c.pttMu.Unlock()
+				}
 			} else if mode == control.StopModeInterruptReply {
 				c.hfMu.Lock()
 				sched := c.scheduler
@@ -4634,17 +4770,49 @@ func (c *SessionCore) buildEngineCallbacks(sandboxID, sessionID string) tutor.Ca
 			if !isCurrentSession() {
 				return
 			}
+			cutRevoked := c.consumeCutRevokedSession(sessionID)
 			if rep.ResultPhase == control.SessionPhaseStopped || rep.ResultPhase == control.SessionPhaseStoppedForSafety {
 				var stopGen uint64
+				var deadEng *tutor.TutorEngine
+				var closeTracked bool
 				c.opMu.Lock()
 				cur := c.activePolicy != nil && c.activePolicy.SessionID() == sessionID
 				if cur {
+					deadEng = c.activeEngine
+					c.activeEngine = nil
+					c.activePolicy = nil
+					c.activeResolvedSecretSlot = ""
+					c.activeSandboxID = ""
+					c.prevTargetRect = domain.Rect{}
+					c.prevTargetWin = domain.WindowIdentity{}
 					stopGen = c.sharingStateGen.Add(1)
+					if deadEng != nil && !c.closed {
+						c.closeWg.Add(1)
+						closeTracked = true
+					}
 				}
 				c.opMu.Unlock()
+				var stopDetail string
+				if deadEng != nil {
+					stopDetail = deadEng.LastStopDetail()
+				}
 				if cur {
 					c.applySharingOverlayIfLatest(stopGen, false, nil)
 					c.overlays.NotifySessionStopped()
+					if deadEng != nil && closeTracked {
+						go func() {
+							defer c.closeWg.Done()
+							_ = deadEng.Close()
+						}()
+					}
+				}
+				if rep.Source == control.StopSourceDisconnect {
+					// Suppress red disconnect banner ONLY for pure idle background timeouts with no active turn/mic.
+					lease := c.PTTLeaseSnapshot()
+					hadActiveMic := cutRevoked || (lease.Active && (lease.SessionID == "" || lease.SessionID == sessionID))
+					if !strings.HasPrefix(stopDetail, "idle_disconnect:") || hadActiveMic {
+						c.emitIssue(control.NewIssue(control.IssueNetworkDisconnected))
+					}
 				}
 			}
 			c.notifyPhase(rep.ResultPhase, rep.NewEpoch)
@@ -5276,10 +5444,15 @@ func (c *SessionCore) IsBatchFinalUserTranscriptSession() bool {
 		return false
 	}
 	c.opMu.Lock()
-	active := c.activeEngine != nil && c.activePolicy != nil
+	eng := c.activeEngine
+	hasPol := c.activePolicy != nil
 	capVal := c.activeTranscriptCap
 	c.opMu.Unlock()
-	return active && capVal == realtime.UserTranscriptBatchFinal
+	if eng == nil || !hasPol || capVal != realtime.UserTranscriptBatchFinal {
+		return false
+	}
+	ph := eng.Phase()
+	return ph != control.SessionPhaseStopped && ph != control.SessionPhaseStoppedForSafety
 }
 
 // ShouldClientAutoEndpoint reports whether unified-bar/toggle PTT should apply client-side

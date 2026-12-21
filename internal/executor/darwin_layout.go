@@ -10,6 +10,7 @@ import (
 const (
 	darwinDiagAccessibility = "macos_accessibility_required: grant Accessibility permission to Dive Makeup in System Settings -> Privacy & Security -> Accessibility (if recently updated, toggle off and back on)"
 	darwinDiagSecureInput   = "macos_secure_keyboard_entry_active: another app or password field has enabled Secure Keyboard Entry, blocking synthetic keystrokes"
+	darwinDiagLockdownFocus = "macos_lockdown_mode_focus_blocked: macOS Lockdown Mode may be blocking background focus handoff; focus the target window manually (consider enabling Single-Window Lock) or adjust Lockdown Mode focus restrictions"
 )
 
 // DarwinInputPermissions reports read-only macOS input & accessibility permission diagnostics.
@@ -17,9 +18,11 @@ type DarwinInputPermissions struct {
 	AccessibilityTrusted   bool
 	InputMonitoringGranted bool
 	SecureInputActive      bool
+	LockdownModeEnabled    bool
 	AXCheckAvailable       bool
 	ListenCheckAvailable   bool
 	SecureCheckAvailable   bool
+	LockdownCheckAvailable bool
 }
 
 // String returns a concise diagnostic summary without exposing secrets.
@@ -48,7 +51,22 @@ func (p DarwinInputPermissions) String() string {
 			sec = "inactive"
 		}
 	}
-	return fmt.Sprintf("accessibility=%s input_monitoring=%s secure_keyboard_entry=%s", ax, im, sec)
+	ldm := "unknown"
+	if p.LockdownCheckAvailable {
+		if p.LockdownModeEnabled {
+			ldm = "enabled"
+		} else {
+			ldm = "disabled"
+		}
+	}
+	return fmt.Sprintf("accessibility=%s input_monitoring=%s secure_keyboard_entry=%s lockdown_mode=%s", ax, im, sec, ldm)
+}
+
+func formatDarwinActivationTimeoutErr(targetPID, frontmostPID int, lockdownMode bool) error {
+	if lockdownMode {
+		return fmt.Errorf("darwin executor: target pid %d activation timed out (frontmost=%d): %s", targetPID, frontmostPID, darwinDiagLockdownFocus)
+	}
+	return fmt.Errorf("darwin executor: target pid %d activation timed out (frontmost=%d)", targetPID, frontmostPID)
 }
 
 func formatDarwinInputBlockedErr(perms DarwinInputPermissions, isKeyboard bool) error {

@@ -2,7 +2,9 @@ package ui
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/web-casa/divemakeup/internal/buildflags"
 	"github.com/web-casa/divemakeup/internal/config"
+	"github.com/web-casa/divemakeup/internal/domain"
 )
 
 // V042KeyVault holds one single reactive draft & configured Signal per config.SecretKey
@@ -32,8 +35,14 @@ type V042KeyVault struct {
 }
 
 type stagedKeyEntry struct {
-	Key config.SecretKey
-	Raw []byte
+	Key    config.SecretKey
+	Raw    []byte
+	Digest [32]byte
+}
+
+type savedKeyCommit struct {
+	Key    config.SecretKey
+	Digest [32]byte
 }
 
 func zeroStagedKeys(entries []stagedKeyEntry) {
@@ -249,6 +258,223 @@ func (st *SettingsState) HasUnsavedKeyDrafts() bool {
 	return false
 }
 
+func normalizeSessionConfigForCompare(cfg config.Config) config.Config {
+	p := cfg.Provider
+	if strings.TrimSpace(p.QwenModel) == "" {
+		p.QwenModel = config.DefaultQwenModel
+	}
+	if strings.TrimSpace(p.GeminiModel) == "" {
+		p.GeminiModel = config.DefaultGeminiModel
+	}
+	if strings.TrimSpace(p.OpenAIModel) == "" {
+		p.OpenAIModel = config.DefaultOpenAIModel
+	}
+	if strings.TrimSpace(p.DoubaoModel) == "" {
+		p.DoubaoModel = config.DefaultDoubaoModel
+	}
+	if strings.TrimSpace(p.DoubaoVoice) == "" {
+		p.DoubaoVoice = config.DefaultDoubaoVoice
+	}
+	p.CustomProtocol = p.EffectiveCustomProtocol()
+	if strings.TrimSpace(p.CustomBaseURL) == "" {
+		p.CustomBaseURL = config.DefaultCustomBaseURL
+	}
+	if strings.TrimSpace(p.CustomModel) == "" {
+		p.CustomModel = config.DefaultCustomModel
+	}
+	cfg.Provider = p
+
+	if cfg.Audio.OutputRoute == "" {
+		cfg.Audio.OutputRoute = config.AudioRouteUnknown
+	}
+
+	d := cfg.Decision
+	d.Strategy = d.EffectiveStrategy()
+	d.Backend = d.EffectiveBackend()
+	if strings.TrimSpace(d.GeminiModel) == "" {
+		d.GeminiModel = config.DefaultDecisionGeminiModel
+	}
+	if strings.TrimSpace(d.ClefModel) == "" {
+		d.ClefModel = config.DefaultDecisionClefModel
+	}
+	if strings.TrimSpace(d.StructuredURL) == "" {
+		d.StructuredURL = config.DefaultDecisionStructuredURL
+	}
+	if strings.TrimSpace(d.StructuredModel) == "" {
+		d.StructuredModel = config.DefaultDecisionStructuredModel
+	}
+	cfg.Decision = d
+
+	pl := cfg.Planner
+	pl.Protocol = pl.EffectiveProtocol()
+	if strings.TrimSpace(pl.BaseURL) == "" {
+		pl.BaseURL = config.DefaultPlannerBaseURL
+	}
+	if strings.TrimSpace(pl.Model) == "" {
+		pl.Model = config.DefaultPlannerModel
+	}
+	cfg.Planner = pl
+
+	l := cfg.LocalLLM
+	l.RuntimeMode = l.EffectiveRuntimeMode()
+	l.ActiveModelID = l.EffectiveModelID()
+	l.LemonadeBaseURL = l.EffectiveLemonadeBaseURL()
+	l.OMLXBaseURL = l.EffectiveOMLXBaseURL()
+	l.Accelerator = l.EffectiveAccelerator()
+	l.Port = l.EffectivePort()
+	l.ContextSize = l.EffectiveContextSize()
+	cfg.LocalLLM = l
+	return cfg
+}
+
+func samePrimaryProviderConfig(a, b config.Config) bool {
+	na := normalizeSessionConfigForCompare(a)
+	nb := normalizeSessionConfigForCompare(b)
+	return reflect.DeepEqual(na.Provider, nb.Provider) &&
+		sameShareConfig(na.Share, nb.Share) &&
+		reflect.DeepEqual(na.Audio, nb.Audio) &&
+		reflect.DeepEqual(na.Speech, nb.Speech) &&
+		reflect.DeepEqual(na.Privacy, nb.Privacy) &&
+		reflect.DeepEqual(na.Decision, nb.Decision) &&
+		reflect.DeepEqual(na.Planner, nb.Planner) &&
+		reflect.DeepEqual(na.Grounding, nb.Grounding) &&
+		reflect.DeepEqual(na.LocalLLM, nb.LocalLLM)
+}
+
+// hasUnsavedPrimaryDraftChanges reports whether the Settings UI currently holds unsaved
+// provider/model/region edits vs st.baseCfg or any unsaved API key drafts.
+func (st *SettingsState) hasUnsavedPrimaryDraftChanges() bool {
+	if st == nil {
+		return false
+	}
+	return st.hasUnsavedPrimaryDraftChangesAgainst(st.baseCfg)
+}
+
+func (st *SettingsState) hasUnsavedPrimaryDraftChangesAgainst(ref config.Config) bool {
+	if st == nil {
+		return false
+	}
+	if st.HasUnsavedKeyDrafts() {
+		return true
+	}
+	cand, err := st.BuildConfig()
+	if err != nil {
+		return true
+	}
+	return !samePrimaryProviderConfig(cand, ref)
+}
+
+type settingsRetryDraft struct {
+	hasDraft      bool
+	validationErr string
+	cfg           config.Config
+	preSaveShare  config.ShareConfig
+	staleHosts    map[config.SecretKey]string
+	stagedKeys    []stagedKeyEntry
+	advisoryMsg   string
+	saveGen       uint64
+	syncGen       uint64
+}
+
+func collectSettingsDraftForRetry(st *SettingsState, savedCfg config.Config) settingsRetryDraft {
+	if st == nil || !st.hasUnsavedPrimaryDraftChangesAgainst(savedCfg) {
+		return settingsRetryDraft{}
+	}
+	cfg, err := st.BuildConfig()
+	if err != nil {
+		msg := localizedSettingsError(st.Lang.Get(), err)
+		st.setFeedback(msg, true)
+		return settingsRetryDraft{hasDraft: true, validationErr: msg}
+	}
+	preSaveShare := st.currentShareConfig()
+	preSaveShare.AuthorizedDisplayIDs = slices.Clone(preSaveShare.AuthorizedDisplayIDs)
+	staged, stageMsg, stageErr := st.stageAllPendingKeyDrafts(cfg)
+	if stageErr != nil {
+		zeroStagedKeys(staged)
+		st.setFeedback(stageMsg, true)
+		return settingsRetryDraft{hasDraft: true, validationErr: stageMsg}
+	}
+	staleHosts := st.changedHostOrigins(cfg)
+	if st.Saving != nil {
+		st.Saving.Set(true)
+	}
+	return settingsRetryDraft{
+		hasDraft:     true,
+		cfg:          cfg,
+		preSaveShare: preSaveShare,
+		staleHosts:   staleHosts,
+		stagedKeys:   staged,
+		advisoryMsg:  stageMsg,
+		saveGen:      st.saveGen.Add(1),
+		syncGen:      st.syncGen.Load(),
+	}
+}
+
+func applySettingsRetryCommitUI(
+	st *SettingsState,
+	draft settingsRetryDraft,
+	clearedHosts map[config.SecretKey]string,
+	savedKeys []savedKeyCommit,
+	cfgCommitted bool,
+	saveErr error,
+) {
+	if st == nil {
+		return
+	}
+	genMatch := st.saveGen.Load() == draft.saveGen && st.syncGen.Load() == draft.syncGen
+	if st.V030 != nil && st.V030.lastHostBySlot != nil {
+		for sk, orig := range clearedHosts {
+			st.V030.lastHostBySlot[sk] = orig
+		}
+	}
+	if len(clearedHosts) > 0 || len(savedKeys) > 0 {
+		st.credRev.Add(1)
+		st.decCredRev.Add(1)
+		st.planCredRev.Add(1)
+		st.invalidateAllProbes()
+	}
+	for _, saved := range savedKeys {
+		if genMatch {
+			st.clearDraftForSlotIfDigestMatches(saved.Key, saved.Digest)
+		}
+		if st.KeyVault != nil {
+			if sig := st.KeyVault.Configured[saved.Key]; sig != nil {
+				sig.Set(true)
+			}
+		}
+		if saved.Key == st.ActiveSecretKey() && st.KeyConfigured != nil {
+			st.KeyConfigured.Set(true)
+		}
+	}
+	st.refreshAllKeyStatuses()
+	if st.saveGen.Load() == draft.saveGen && st.Saving != nil {
+		st.Saving.Set(false)
+	}
+	if !genMatch {
+		return
+	}
+	if cfgCommitted {
+		st.baseCfg = draft.cfg.Clone()
+		if sameShareConfig(st.currentShareConfig(), draft.preSaveShare) && !sameShareConfig(draft.preSaveShare, draft.cfg.Share) {
+			reconciledShare := draft.cfg.Share
+			reconciledShare.AuthorizedDisplayIDs = slices.Clone(draft.cfg.Share.AuthorizedDisplayIDs)
+			st.ShareConfig.Set(&reconciledShare)
+		}
+	}
+	if saveErr != nil {
+		st.setFeedback(localizedSettingsError(st.Lang.Get(), saveErr), true)
+		return
+	}
+	c := copyFor(st.Lang.Get())
+	if draft.cfg.Provider.Active != config.ProviderMock && len(draft.cfg.Share.AuthorizedDisplayIDs) == 0 && draft.cfg.Share.DefaultShareMode != domain.ShareFollowActive {
+		st.setFeedback(c.SettingsNoDisplayWarn, false)
+	} else if draft.advisoryMsg != "" {
+		st.setFeedback(c.SettingsSavedOK+" — "+draft.advisoryMsg, false)
+	} else {
+		st.setFeedback(c.SettingsSavedOK, false)
+	}
+}
+
 // SaveSlotKeyFromDraft immediately persists a single SecretKey draft to the OS Keychain,
 // zeroes the transient []byte buffer, clears the UI draft Signal, and refreshes all role badges.
 // Security invariant (Codex P1-1 / Pi S2 P0-1): for host-bound slots whose URL has been edited
@@ -349,6 +575,37 @@ func (st *SettingsState) currentURLForSlot(sk config.SecretKey) string {
 		}
 	}
 	return ""
+}
+
+func clearSignalIfDigestMatches(sig *ui.Signal[string], want [32]byte) {
+	if sig == nil {
+		return
+	}
+	cur := strings.TrimSpace(sig.Peek())
+	if cur == "" {
+		return
+	}
+	if sha256.Sum256([]byte(cur)) == want {
+		sig.Set("")
+	}
+}
+
+func (st *SettingsState) clearDraftForSlotIfDigestMatches(sk config.SecretKey, want [32]byte) {
+	if st == nil || sk == "" {
+		return
+	}
+	if st.KeyVault != nil {
+		clearSignalIfDigestMatches(st.KeyVault.Drafts[sk], want)
+	}
+	if sk == st.ActiveSecretKey() {
+		clearSignalIfDigestMatches(st.KeyDraft, want)
+	}
+	if sk == st.ActiveDecisionSecretKey() {
+		clearSignalIfDigestMatches(st.DecisionKeyDraft, want)
+	}
+	if sk == config.SecretKeyPlannerAPIKey {
+		clearSignalIfDigestMatches(st.PlannerKeyDraft, want)
+	}
 }
 
 func (st *SettingsState) clearDraftForSlot(sk config.SecretKey) {
@@ -693,7 +950,7 @@ func (st *SettingsState) stageAllPendingKeyDrafts(cfg config.Config) ([]stagedKe
 				advisoryMsg = adv
 			}
 		}
-		entries = append(entries, stagedKeyEntry{Key: sk, Raw: raw})
+		entries = append(entries, stagedKeyEntry{Key: sk, Raw: raw, Digest: sha256.Sum256(raw)})
 		delete(bySlot, sk)
 	}
 	for k, v := range bySlot {
@@ -4052,7 +4309,11 @@ func runPrimaryConnectionProbe(ctx *ui.Context, state *SettingsState, c Copy) {
 				state.setConnResult(curC.SettingsTestConnFail+": "+localizedSettingsError(state.Lang.Get(), probeErr), true)
 				return
 			}
-			state.setConnResult(fmt.Sprintf("✓ %s (%d ms)", curC.SettingsTestConnOK, lat.Milliseconds()), false)
+			res := fmt.Sprintf("✓ %s (%d ms)", curC.SettingsTestConnOK, lat.Milliseconds())
+			if state.hasUnsavedPrimaryDraftChanges() {
+				res += " · " + v0711Label(state.Lang.Get(), "settings_probe_unsaved_hint")
+			}
+			state.setConnResult(res, false)
 		})
 	}(probeCtx, probeCancel, cfg, draftSlot, draftCopy, excludeDedicated, myGen, expectedSig)
 }

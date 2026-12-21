@@ -831,6 +831,7 @@ func runServeDaemon(logger *slog.Logger, socketPath, sessionID, dbPath, ledgerPa
 			PostApprovalFocusWait:  broker.DefaultPostApprovalFocusWait,
 			Telemetry:              rec,
 			RelaxedApproval:        approvalTier == broker.ApprovalTierRelaxedSafe || approvalTier == broker.ApprovalTierFullAuto,
+			LockdownModeEnabled:    executor.DetectDarwinLockdownMode(),
 			CurrentLangFn: func() string {
 				if v, ok := liveLang.Load().(string); ok {
 					return v

@@ -34,7 +34,7 @@ import (
 //     full MCP JSON-RPC `initialize` + `tools/list` whenever OS input monitoring is available).
 //  2. Part B unconditionally spawns 3 concurrent `dive-mcp` subprocesses over real AF_UNIX
 //     IPC + one-shot 0600 tickets against 3 live `broker.NewDaemon` + SQLite stores,
-//     verifying full concurrent MCP JSON-RPC `initialize` (`serverInfo.version == "0.7.10"`)
+//     verifying full concurrent MCP JSON-RPC `initialize` (`serverInfo.version == "0.7.11"`)
 //     and `tools/list` even on headless CI runners without `/dev/input` or TCC grants.
 func TestConcurrentMCPStdioSubprocessesBlackBox(t *testing.T) {
 	if testing.Short() {
@@ -369,8 +369,8 @@ func verifyMCPStdioRoundTrip(stdin io.Writer, stdout io.Reader, instanceID int) 
 	resObj, _ := initResp["result"].(map[string]any)
 	srvInfo, _ := resObj["serverInfo"].(map[string]any)
 	gotVer, _ := srvInfo["version"].(string)
-	if gotVer != "0.7.10" {
-		return fmt.Errorf("instance %d expected serverInfo.version=0.7.10, got %q (resp=%v)", instanceID, gotVer, initResp)
+	if gotVer != "0.7.11" {
+		return fmt.Errorf("instance %d expected serverInfo.version=0.7.11, got %q (resp=%v)", instanceID, gotVer, initResp)
 	}
 
 	if err := sendLine(`{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`); err != nil {

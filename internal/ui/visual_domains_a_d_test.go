@@ -355,12 +355,12 @@ func TestVisualDomainB_LiveBarAndAll17Issues(t *testing.T) {
 		Screenshots: []visualScreenshotMeta{sB06},
 	})
 
-	// TC-B07: Table-driven ALL 19 control.AllIssueCodes() in ZH & EN + button reachability!
+	// TC-B07: Table-driven ALL 20 control.AllIssueCodes() in ZH & EN + button reachability!
 	t0 = time.Now()
 	st.SetPhase(control.SessionPhaseActive)
 	allCodes := control.AllIssueCodes()
-	if len(allCodes) != 19 {
-		t.Fatalf("TC-B07: expected 19 issue codes, got %d", len(allCodes))
+	if len(allCodes) != 20 {
+		t.Fatalf("TC-B07: expected 20 issue codes, got %d", len(allCodes))
 	}
 	repFiles := map[control.IssueCode]string{
 		control.IssueSensitiveWindowPaused:  "B07a_issue_sensitive.png",

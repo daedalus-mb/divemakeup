@@ -435,6 +435,7 @@ func TestI18nGate_AllDictionariesCompleteAndUsedKeysExist(t *testing.T) {
 	assertLocale8DictComplete(t, "modelsV042Dict", modelsV042Dict)
 	assertLocale8DictComplete(t, "v071I18nDict", v071I18nDict)
 	assertLocale8DictComplete(t, "v0710I18nDict", v0710I18nDict)
+	assertLocale8DictComplete(t, "v0711I18nDict", v0711I18nDict)
 	assertLocale8DictComplete(t, "sandboxTargetI18nDict", sandboxTargetI18nDict)
 
 	if len(activatedRoleI18nDict) == 0 {
@@ -483,6 +484,9 @@ func TestI18nGate_AllDictionariesCompleteAndUsedKeysExist(t *testing.T) {
 		case "v0710Label":
 			_, ok := v0710I18nDict[key]
 			return ok
+		case "v0711Label":
+			_, ok := v0711I18nDict[key]
+			return ok
 		default:
 			return true
 		}
@@ -500,7 +504,7 @@ func TestI18nGate_AllDictionariesCompleteAndUsedKeysExist(t *testing.T) {
 				return true
 			}
 			switch ident.Name {
-			case "skillsLabel", "v050Label", "modelsV042Label", "v071Label", "v0710Label":
+			case "skillsLabel", "v050Label", "modelsV042Label", "v071Label", "v0710Label", "v0711Label":
 			default:
 				return true
 			}
@@ -622,6 +626,7 @@ func TestI18nGate_BiDirectionalScriptAndEnglishLeak(t *testing.T) {
 	checkLocale8Map("modelsV042Dict", modelsV042Dict)
 	checkLocale8Map("v071I18nDict", v071I18nDict)
 	checkLocale8Map("v0710I18nDict", v0710I18nDict)
+	checkLocale8Map("v0711I18nDict", v0711I18nDict)
 	checkLocale8Map("sandboxTargetI18nDict", sandboxTargetI18nDict)
 
 	for code, loc := range activatedRoleI18nDict {

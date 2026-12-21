@@ -296,6 +296,7 @@ type TutorEngine struct {
 	stopGen                uint64
 	turnSeq                uint64
 	activeTurnID           string
+	lastStopDetail         string
 	activeTurnEpoch        uint64
 	activeTurnAudioStarted bool
 	activeTurnCancel       context.CancelFunc
@@ -1006,7 +1007,19 @@ func (e *TutorEngine) closeAdmissionGateLocked() (context.CancelFunc, bool) {
 	return cancel, wasDucked
 }
 
+func (e *TutorEngine) LastStopDetail() string {
+	if e == nil {
+		return ""
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.lastStopDetail
+}
+
 func (e *TutorEngine) dispatchStop(req control.StopRequest) control.StopReport {
+	e.mu.Lock()
+	e.lastStopDetail = req.Detail
+	e.mu.Unlock()
 	// Close the engine's synchronous admission gate FIRST before coordinator hooks run (Codex P0-02).
 	e.closeAdmissionGate()
 	rep := e.stop.Stop(req)
@@ -1150,11 +1163,18 @@ func (e *TutorEngine) runEventPump(epochEvCh <-chan domain.EpochEvent) {
 			if !ok {
 				// Unexpected event-channel closure MUST be treated as authoritative disconnect (Codex P1-07).
 				if !e.closing.Load() {
+					e.mu.Lock()
+					hadActiveTurn := e.activeTurnID != ""
+					e.mu.Unlock()
+					detail := "idle_disconnect:event_stream_closed"
+					if hadActiveTurn {
+						detail = "active_disconnect:event_stream_closed"
+					}
 					e.state.SetConnection(control.ConnDisconnected)
 					e.dispatchStop(control.StopRequest{
 						Source: control.StopSourceDisconnect,
 						Mode:   control.StopModeEndSession,
-						Detail: "provider event stream closed unexpectedly",
+						Detail: detail,
 					})
 				}
 				return
@@ -1225,11 +1245,18 @@ func (e *TutorEngine) handleEvent(ev realtime.Event) {
 			e.staleEventsDropped.Add(1)
 			return
 		}
+		e.mu.Lock()
+		hadActiveTurn := e.activeTurnID != ""
+		e.mu.Unlock()
+		prefix := "idle_disconnect:"
+		if hadActiveTurn {
+			prefix = "active_disconnect:"
+		}
 		e.state.SetConnection(control.ConnDisconnected)
 		e.dispatchStop(control.StopRequest{
 			Source: control.StopSourceDisconnect,
 			Mode:   control.StopModeEndSession,
-			Detail: ev.ReasonCode,
+			Detail: prefix + ev.ReasonCode,
 		})
 		return
 

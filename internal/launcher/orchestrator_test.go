@@ -305,18 +305,26 @@ echo '{"TaskID":"task-stub","Status":"completed","StepsRun":2,"Summary":"Done st
 	}
 	deadline := time.Now().Add(4 * time.Second)
 	var finalSt uiclient.ExecTaskStatus
+	fastIdle := false
 	for time.Now().Before(deadline) {
 		finalSt, err = lc1.ExecTaskStatus(ctx, runSt.JobID)
 		if err != nil {
 			t.Fatalf("ExecTaskStatus: %v", err)
 		}
 		if finalSt.State == "completed" {
-			break
+			// runExecTaskAsync updates lastExecTask.state before its defer clears activeExecJob;
+			// wait for process reap and active slot release before launching the next task.
+			orch.mu.Lock()
+			fastIdle = orch.activeExecJob == nil
+			orch.mu.Unlock()
+			if fastIdle {
+				break
+			}
 		}
-		time.Sleep(30 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
-	if finalSt.State != "completed" || finalSt.StepCount != 2 || finalSt.Summary != "Done stub" {
-		t.Fatalf("expected completed stub task, got %+v", finalSt)
+	if finalSt.State != "completed" || finalSt.StepCount != 2 || finalSt.Summary != "Done stub" || !fastIdle {
+		t.Fatalf("expected completed & idle stub task, got st=%+v idle=%v", finalSt, fastIdle)
 	}
 
 	// 4. Slow task: single-active-job rejection, cross-principal cancel denied, emergency_stop calls broker immediately.

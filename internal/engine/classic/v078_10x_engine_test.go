@@ -298,7 +298,7 @@ func TestV078ProxyAndExtraContentThoughtSignaturePreservation(t *testing.T) {
 		t.Fatalf("expected preserved thought_signature and open_url action, got dec=%+v extra=%s", dec, string(dec.ExtraContent))
 	}
 
-	// 3. Batch capping at MaxBatchActions (4) in jsonPlanWire.toDecision().
+	// 3. Exceeding MaxBatchActions (4) in jsonPlanWire.toDecision() returns a recoverable schema error (no silent truncation).
 	wire5 := jsonPlanWire{
 		Actions: []jsonActionWire{
 			{Kind: "click", X: 1, Y: 1},
@@ -308,9 +308,8 @@ func TestV078ProxyAndExtraContentThoughtSignaturePreservation(t *testing.T) {
 			{Kind: "click", X: 5, Y: 5},
 		},
 	}
-	dec5, err := wire5.toDecision()
-	if len(dec5.Actions) != MaxBatchActions || len(dec5.ActionElementIDs) != MaxBatchActions {
-		t.Fatalf("expected batch capped at %d, got len=%d err=%v", MaxBatchActions, len(dec5.Actions), err)
+	if _, err := wire5.toDecision(); !IsRecoverableSchemaError(err) {
+		t.Fatalf("expected recoverable SchemaValidationError when batch exceeds %d, got err=%v", MaxBatchActions, err)
 	}
 }
 

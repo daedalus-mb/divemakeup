@@ -24,7 +24,7 @@
 <p>
   <a href="#소스-공개-skydive-대안을-찾고-계신가요">Skydive 비교</a> ·
   <a href="#제품-스크린샷">스크린샷</a> ·
-  <a href="#v0710-주요-업데이트">v0.7.10 새 기능</a> ·
+  <a href="#v0711-주요-업데이트">v0.7.11 새 기능</a> ·
   <a href="https://dive.makeup/ko/skills">스킬 카탈로그</a> ·
   <a href="#다운로드-및-지원-플랫폼">다운로드</a> ·
   <a href="#빠른-시작">빠른 시작</a> ·
@@ -49,7 +49,7 @@
 
 **OpenAI Skydive**가 선보인 실시간 화면 주석과 음성 데스크톱 가이드 워크플로를 좋아하지만 **Windows 10/11 및 Linux 지원**, **macOS 14+ 호환성**, **소스 코드 감사 가능성**, 또는 **BYOK(개인 API 키 사용) 및 내장 로컬 모델 기반 $0 튜터링**이 필요하다면 **Dive Makeup**이 바로 그 목적을 위해 클린룸 방식으로 처음부터 설계된 대안입니다.
 
-| 비교 항목 | OpenAI Skydive (독점 소프트웨어) | Dive Makeup v0.7.10 (소스 공개 대안) |
+| 비교 항목 | OpenAI Skydive (독점 소프트웨어) | Dive Makeup v0.7.11 (소스 공개 대안) |
 | :--- | :--- | :--- |
 | **지원 OS** | 출시 기준 macOS 26+ 전용 | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **라이선스 및 런타임** | ChatGPT 내장 클로즈드 클라이언트 | **100% 클린룸 MITNC-1.0** (`LicenseRef-MITNC-1.0`, 소스 공개) 순수 Go + MyGo `v1.0.0-beta.14` 네이티브 GPU (~30 MB RSS, Electron/WebView 없음) |
@@ -62,7 +62,7 @@
 
 ## 제품 스크린샷
 
-아래 스크린샷은 모두 실제 macOS(2× Retina CoreText) 및 Windows 11 24H2(Direct3D 11) 환경에서 실행된 Dive Makeup `v0.7.10` 화면을 직접 캡처한 것입니다.
+아래 스크린샷은 모두 실제 macOS(2× Retina CoreText) 및 Windows 11 24H2(Direct3D 11) 환경에서 실행된 Dive Makeup `v0.7.11` 화면을 직접 캡처한 것입니다.
 
 <table>
   <tr>
@@ -157,6 +157,22 @@
 
 ---
 
+## v0.7.11 주요 업데이트
+
+`v0.7.11`은 **음성 입력 및 실시간 재연결 전면 개편**과 **GitHub Issue `#18` 브라우저 및 macOS 데스크톱 자동화 안정성 강화**를 제공하며, `v0.7.10`의 전이중 음성 4종 가드, 9라인 스크롤 검증, 창 범위 잠금, MCP Observe-First, `SenseVoice-Small int8` 및 **`MITNC-1.0`**을 이어갑니다.
+
+| 핵심 축 | v0.7.11 개선 사항 |
+| :--- | :--- |
+| **하이브리드 탭-투-토크 &amp; 홀드-투-토크 음성** | `LiveBar`에서 짧은 클릭(`&lt;300ms`)으로 포커스 전환 후에도 유지되는 연속 청취(45초 `MaxTogglePTTDurationSec` 워치독 + 무음 VAD), 길게 누르기(`&gt;=300ms`)로 떼면 전송되는 푸시-투-토크를 모두 지원합니다. 제어 실행 대기 상태에서도 파란색 `[🎤]` 버튼이 항상 유지됩니다. |
+| **3단계 음성 피드백 &amp; 투명한 재연결** | **음성 준비 중 → 실시간 파형 듣기 → 음성 인식 중** 3단계 표시로 첫 단어 잘림과 발화 후 공백을 제거했습니다. Qwen Omni / OpenAI Realtime / Gemini Live / Doubao의 유휴 WebSocket을 조용히 회수하고 필요 시 자동 재연결하며, 재시도 시 제어 센터의 미저장 초안을 자동 동기화하고 Bailian/Qwen 키 폴백 및 `IssueCaptureTransientBusy`와 `IssueNetworkDisconnected`를 엄격히 분리합니다. |
+| **Planner 별칭 정규화 &amp; 원자적 마이크로 배치(`#18`)** | HTTP 및 CLI Bridge 공통 별칭 폴백(`url`/`href`/`app`/`app_name`/`target`/`value` → `text`, 원본 `ValidateOpenURLTarget`/`ValidateOpenAppTarget` 검증 적용), `SafetyBroker` 전달 전 전체 배치 사전 검증 및 최대 2회 무스크린샷 스키마 복구 재시도. |
+| **비잠금 `ErrObservationChanged` 재시도(`#18`)** | `Observer`가 `capMu` 잠금을 해제하고 `60ms → 110ms → 160ms` 백오프로 재시도하며, 개인정보 차단(`ErrCaptureBlockedSensitive`)은 즉시 fail-closed로 중단하고 `coldRetryUsed` 소비 순서를 수정했습니다. |
+| **macOS 스테이지 매니저 &amp; 차단 모드 대응(`#18`)** | `WindowManager`/`Dock` 셸 레이어를 제외하고 최소 권한 `"desktop"` 실행 라우팅(비포인터 `ActionOpenApp`/`ActionOpenURL`/실행 단축키만 허용, 포인터 동작은 fail-closed) 및 2연속 `WindowID` + `Bounds` 안정 검증을 지원합니다. 차단 모드용 `AXFrontmost` 폴백과 5행 자가 진단의 읽기 전용 `LDMGlobalEnabled` 점검을 추가했습니다. |
+| **`220ms` 비동기 클릭 재샘플링 &amp; 회로 차단(`#18`)** | 비-L3 일반 클릭은 화면 변화가 없을 때 `220ms` 후 1회 재샘플링하며, 소프트 무변화 계속(`OutcomeSubmittedUnverifiedContinued`)과 반복 좌표 방지 안내 후 연속 미변화 시 `RunPausedUnchangedScreen`으로 안전 정지합니다. |
+
+<details>
+<summary><strong>v0.7.10 주요 업데이트 (전이중 음성 가드, 9라인 스크롤 검증, 창 잠금, MCP Observe-First &amp; SenseVoice-Small)</strong></summary>
+
 ## v0.7.10 주요 업데이트
 
 `v0.7.10`은 **전이중 음성 4종 가드**, **9라인 방향 스크롤 검증 및 120ms 안정화**, **`One window only` 범위 잠금 및 5행 `Check my computer` 자가 진단**, **청크 입력 물리 키 양보 및 Windows `GetWindowBand` UAC 양보**, **MCP Observe-First(`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`)·쿨다운 폴백·세션 비용 HUD·OpenAI `Priority` 티어**, 그리고 **`SenseVoice-Small int8`(~166 MB) 오프라인 음성 인식**을 추가하며, `v0.7.9`의 4모드 안전, 60fps 커서 동반자, OpenCode Go 프리셋 및 **`MITNC-1.0`**을 이어갑니다.
@@ -169,6 +185,8 @@
 | **청크 입력 물리 키 양보 &amp; `GetWindowBand` UAC 양보** | 물리 키 중단 추적(`DispatchedRunes`, `ProgressUnconfirmed`, 의미적 재전송 방지) 기반 청크 텍스트 입력 및 Windows `GetWindowBand` 고권한/UAC 프롬프트 감지·안전 양보. |
 | **MCP Observe-First, 쿨다운, 비용 HUD &amp; OpenAI `Priority`** | 9번째 MCP 도구 `divemakeup_observe`로 30초 일회용 `obs-...` 토큰 발급(`full_auto`에서도 개인정보 마스킹 강제) + `observe: true` 인라인 후속 관찰, `--print-mcp-config --mcp-host antigravity|agy|claude|cursor|codex|opencode|all`, 일시 오류 쿨다운 폴백(HTTP 429/502/503/504/529·타임아웃), 나노달러 세션 비용 HUD 및 OpenAI `Priority` 티어 지원. |
 | **`SenseVoice-Small int8` (~166 MB) 오프라인 음성** | SHA-256 고정 `sherpa-onnx`(`v2.0.4`, `Apache-2.0`) 제로 포트 다국어 로컬 STT 모델(Direct 빌드 전용, MAS/MSStore 비활성화). |
+
+</details>
 
 <details>
 <summary><strong>v0.7.9 주요 업데이트 (4모드 안전, 60fps 커서 동반자, OpenCode Go &amp; #16/#17/#18 수정)</strong></summary>
@@ -361,9 +379,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.10 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.10 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.10 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.11 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.11 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.11 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -416,7 +434,8 @@ make visual-offline
 | **`v0.7.6`** | 출시됨 | **직접 빌드 기본 AI 자동 조작** (`controlled_exec` + `ApprovalTierRelaxedSafe`; `SafetyBroker` 안전 하한 유지; MAS 엄격 읽기 전용), **원클릭 모드 전환기** (LiveBar/QuickInput 배지, QuickSettings 3단 전환, 제어 센터 카드), **자동 실행 스크린샷** (루프백 또는 `&lt;provider&gt;:screen` 동의; `ax_only` 준수), **macOS 손쉬운 사용/입력 모니터링 원클릭 안내** (허용 목록 IPC + 즉시 재시도), **원자적 `policyRevision` / fail-closed 설정 복구 / `--mcp-stdio` 등급 / `reconcileBrokerTier` / `ClassifyRemoteAIProviderID` 강화** |
 | **`v0.7.8`** | 출시됨 | **10x Skydive 실행 엔진** (`open_url`/`open_app` `<100ms`, `actions[1..4]` 배치, Top-40 AX `element_id`, 다중 신호 `PostVerifier`, 루프 차단기, 단일 키 비전 기본값), **FluidCursor 2D 혜성 모션** (`0ms` 270° 사고 링, `240–1050 px/s` 꼬리 융합, 5종 커서, 차분한 토스트, 실험적 Windows Direct System FluidCursor), **실시간 음성 실행** (Qwen Omni/OpenAI Realtime `0ms`, `<30ms` 8개 언어 음성 정지, 명확화 재개, Whisper 폴백, 라이브 타이머), **크로스플랫폼 하드닝** (macOS `excludingApplications`, `UCKeyTranslate` AZERTY/QWERTZ/Dvorak, Windows 듀얼 모니터 대기, Linux 순수 Go Wayland/X11 + `evdev` 가드) 및 **`MITNC-1.0`** *(`v0.7.7` 통합)* |
 | **`v0.7.9`** | 출시됨 | **4모드 작업 안전** (VM 전용 `Full Auto` + 물리 포인터 가드, 마찰 없는 `AI Auto`, 플로팅 바 설정 첫 화면·`dive-approval` 내장 4모드 전환기, 8개 언어), **60fps 마우스 추적 AI 커서 동반자** (발광 화살표 + 2D 혜성 + 단계 필, `28ms` 폴링, 유휴 `0%`), **Windows 11 MSIX &amp; `--mcp-stdio` 풀 하드닝(`#16`)** (`FindFirstFile` 리파스 태그 검증, 세션별 SQLite/`InputLedger` 격리 + `--data-dir`/`DIVE_DATA_DIR`, 1000Hz 훅 큐), **OpenCode Go 프리셋 &amp; 추론 모델 호환성(`#17`)** (`opencode.ai/inference/go/v1`, 5개 프리셋 + 사용자 지정 모델, 익명 `x-opencode-session`, 추론 억제 &amp; `&lt;think&gt;` 제거, 2048 토큰 / 45s, 텍스트 + Top-40 AX 폴백) 및 **macOS 승인 후 포커스 복구·패치 허용 오차 &amp; 트랙패드 하드닝(`#18`)** (RPC 전 즉시 닫기, `TargetRevision` 바운스 복원력, `240x108` RGB 패치 검증 및 90ms 대기, 대화상자 내 미세 드래그 제외) |
-| **`v0.7.10`** | **출시됨 (최신)** | **전이중 음성 4종 가드** (추측성 오디오/전사 게이팅, `0.15` 맞장구 더킹, 정직한 실패 안내 및 발화 시작 가드), **9라인 방향 스크롤 검증 &amp; 120ms 안정화** (역방향·무반응 스크롤 즉시 탐지), **`One window only` 범위 잠금 &amp; 5행 자가 진단** (`ipc.MsgSetWindowLock`, 정제된 `locked_app_label`), **청크 입력 물리 키 양보 &amp; `GetWindowBand` UAC 양보** (`DispatchedRunes`, 의미적 재전송 방지), **MCP Observe-First(`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`)·쿨다운·비용 HUD·OpenAI `Priority`** 및 **`SenseVoice-Small int8` (~166 MB) 오프라인 음성** (`sherpa-onnx` `v2.0.4`, Direct 빌드) |
+| **`v0.7.10`** | 출시됨 | **전이중 음성 4종 가드** (추측성 오디오/전사 게이팅, `0.15` 맞장구 더킹, 정직한 실패 안내 및 발화 시작 가드), **9라인 방향 스크롤 검증 &amp; 120ms 안정화** (역방향·무반응 스크롤 즉시 탐지), **`One window only` 범위 잠금 &amp; 5행 자가 진단** (`ipc.MsgSetWindowLock`, 정제된 `locked_app_label`), **청크 입력 물리 키 양보 &amp; `GetWindowBand` UAC 양보** (`DispatchedRunes`, 의미적 재전송 방지), **MCP Observe-First(`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`)·쿨다운·비용 HUD·OpenAI `Priority`** 및 **`SenseVoice-Small int8` (~166 MB) 오프라인 음성** (`sherpa-onnx` `v2.0.4`, Direct 빌드) |
+| **`v0.7.11`** | **출시됨 (최신)** | **음성 입력 &amp; 실시간 재연결 개편** (탭 `&lt;300ms`/홀드 `&gt;=300ms` 하이브리드, 제어 실행 대기 중 파란색 `[🎤]` 유지, 3단계 피드백, 유휴 WebSocket 회수·자동 재연결, 초안 동기화, Bailian/Qwen 폴백 &amp; `IssueCaptureTransientBusy` 분리) 및 **브라우저/macOS 안정성(`#18`)** (HTTP+CLI Bridge 별칭 정규화 &amp; 원자적 배치 검증, 비잠금 `ErrObservationChanged` 재시도, 스테이지 매니저 필터 + `"desktop"` 실행 + `Bounds` 안정화, 차단 모드 `AXFrontmost` &amp; `LDMGlobalEnabled`, `220ms` 클릭 재샘플링 차단) |
 | **`v0.8` – `v0.9`** | 계획됨 | 작업 범위 암호화 컨텍스트 메모리, **`Dive Runtime`** 헤드리스 Go SDK 및 **`Dive Benchmark`** 재현 가능한 공개 평가 스위트 |
 | **`v1.0`** | 계획됨 | 크로스플랫폼 안정성 인증, 외부 보안 감사 및 스토어·패키지 매니저 전체 배포 |
 
@@ -430,7 +449,7 @@ Dive Makeup은 AGPL, GPL, 미허가 또는 독점 코드와 자산을 전혀 포
 - [개인정보 처리방침 (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [지원 센터 (`dive.makeup/support`)](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass 디자인 사양](docs/DESIGN.md)
-- [제품 로드맵 (`v0.7.10` – `v1.0`)](docs/ROADMAP.md)
+- [제품 로드맵 (`v0.7.11` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: 아키텍처 베이스라인](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 읽기 전용 경계](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 제어 실행 및 SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

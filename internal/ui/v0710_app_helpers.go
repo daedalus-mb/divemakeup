@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -387,13 +388,14 @@ func (a *DesktopApp) runSelfCheckAsync() {
 		}
 
 		deps := SelfCheckDeps{
-			Lang:            lang,
-			Perms:           perms,
-			ExecModeActive:  a.isExecModeActive(),
-			MonitorHealthy:  a.brokerMonitorHealthy.Load(),
-			VoiceEnabled:    cfg.Audio.MicEnabled,
-			STTReady:        sttReady,
-			NativeAudioMode: nativeAudio,
+			Lang:                lang,
+			Perms:               perms,
+			ExecModeActive:      a.isExecModeActive(),
+			MonitorHealthy:      a.brokerMonitorHealthy.Load(),
+			LockdownModeEnabled: a.brokerLockdownMode.Load(),
+			VoiceEnabled:        cfg.Audio.MicEnabled,
+			STTReady:            sttReady,
+			NativeAudioMode:     nativeAudio,
 			CursorPointFn: func() (domain.Point, bool) {
 				if a.opts.SmokeExit {
 					return domain.Point{}, false
@@ -481,4 +483,186 @@ func (a *DesktopApp) runSelfCheckAsync() {
 			}
 		}
 	}()
+}
+
+const (
+	retryDraftPending       int32 = 0
+	retryDraftUIClaimed     int32 = 1
+	retryDraftCallerAborted int32 = 2
+)
+
+func cleanupClaimedRetryDraft(disp *UIDispatcher, st *SettingsState, draftCh <-chan settingsRetryDraft) {
+	d := <-draftCh
+	zeroStagedKeys(d.stagedKeys)
+	if !d.hasDraft || d.validationErr != "" {
+		return
+	}
+	if disp != nil && st != nil {
+		disp.Post(WindowRoleSettings, func() {
+			if st.saveGen.Load() == d.saveGen && st.Saving != nil {
+				st.Saving.Set(false)
+			}
+		})
+	}
+}
+
+// retryLiveSessionWithDraftSync runs off the UI main thread (e.g. inside sessionActionWorker).
+// When the Control Center Settings window is open and has unsaved session-affecting edits or key
+// drafts, it validates, stages, commits config + keys using the exact same transactional order as
+// Save Changes, updates Settings UI state, and only then invokes StartLiveSession.
+func (a *DesktopApp) retryLiveSessionWithDraftSync(ctx context.Context, focusSettings func()) error {
+	if a == nil || a.Core == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if a.settingsVisible.Load() && a.Settings != nil {
+		savedCfg := a.Core.Config()
+		var draft settingsRetryDraft
+		if a.Dispatcher == nil {
+			if focusSettings != nil {
+				focusSettings()
+			}
+			return ErrReauthInProgress
+		}
+		var state atomic.Int32
+		draftCh := make(chan settingsRetryDraft, 1)
+		a.Dispatcher.Post(WindowRoleSettings, func() {
+			if !state.CompareAndSwap(retryDraftPending, retryDraftUIClaimed) {
+				return
+			}
+			draftCh <- collectSettingsDraftForRetry(a.Settings, savedCfg)
+		})
+		timer := time.NewTimer(2 * time.Second)
+		select {
+		case draft = <-draftCh:
+			timer.Stop()
+		case <-ctx.Done():
+			timer.Stop()
+			if state.CompareAndSwap(retryDraftPending, retryDraftCallerAborted) {
+				if focusSettings != nil {
+					focusSettings()
+				}
+				return ctx.Err()
+			}
+			go cleanupClaimedRetryDraft(a.Dispatcher, a.Settings, draftCh)
+			if focusSettings != nil {
+				focusSettings()
+			}
+			return ctx.Err()
+		case <-timer.C:
+			if state.CompareAndSwap(retryDraftPending, retryDraftCallerAborted) {
+				if focusSettings != nil {
+					focusSettings()
+				}
+				return ErrReauthInProgress
+			}
+			go cleanupClaimedRetryDraft(a.Dispatcher, a.Settings, draftCh)
+			if focusSettings != nil {
+				focusSettings()
+			}
+			return ErrReauthInProgress
+		}
+		if draft.hasDraft {
+			if draft.validationErr != "" {
+				if focusSettings != nil {
+					focusSettings()
+				}
+				return config.ErrInvalidConfig
+			}
+			defer zeroStagedKeys(draft.stagedKeys)
+			if err := ctx.Err(); err != nil {
+				a.Dispatcher.Post(WindowRoleSettings, func() {
+					if a.Settings != nil && a.Settings.saveGen.Load() == draft.saveGen && a.Settings.Saving != nil {
+						a.Settings.Saving.Set(false)
+					}
+				})
+				if focusSettings != nil {
+					focusSettings()
+				}
+				return err
+			}
+			clearedHosts := make(map[config.SecretKey]string, len(draft.staleHosts))
+			var saveErr error
+			if a.Settings.OnClearKey != nil {
+				for _, sk := range hostBoundSecretSlotOrder {
+					newOrigin, ok := draft.staleHosts[sk]
+					if !ok {
+						continue
+					}
+					if err := a.Settings.OnClearKey(sk); err != nil {
+						saveErr = err
+						break
+					}
+					clearedHosts[sk] = newOrigin
+				}
+			} else {
+				for sk, newOrigin := range draft.staleHosts {
+					clearedHosts[sk] = newOrigin
+				}
+			}
+			cfgCommitted := false
+			if saveErr == nil {
+				if a.Settings.OnSaveConfig != nil {
+					saveErr = a.Settings.OnSaveConfig(draft.cfg)
+				} else {
+					_, _, saveErr = a.Core.SaveConfig(draft.cfg)
+				}
+				cfgCommitted = saveErr == nil
+			}
+			savedKeys := make([]savedKeyCommit, 0, len(draft.stagedKeys))
+			if saveErr == nil {
+				for _, entry := range draft.stagedKeys {
+					var kErr error
+					if a.Settings.OnSaveKey != nil {
+						kErr = a.Settings.OnSaveKey(entry.Key, entry.Raw)
+					} else {
+						kErr = a.Core.SaveAPIKey(entry.Key, entry.Raw)
+					}
+					if kErr != nil {
+						saveErr = kErr
+						break
+					}
+					savedKeys = append(savedKeys, savedKeyCommit{Key: entry.Key, Digest: entry.Digest})
+				}
+			}
+			draftCopy := draft
+			draftCopy.stagedKeys = nil
+			uiDone := make(chan struct{})
+			a.Dispatcher.Post(WindowRoleSettings, func() {
+				defer close(uiDone)
+				applySettingsRetryCommitUI(a.Settings, draftCopy, clearedHosts, savedKeys, cfgCommitted, saveErr)
+			})
+			uiTimer := time.NewTimer(2 * time.Second)
+			select {
+			case <-uiDone:
+				uiTimer.Stop()
+			case <-ctx.Done():
+				uiTimer.Stop()
+				if saveErr != nil {
+					if focusSettings != nil {
+						focusSettings()
+					}
+					return saveErr
+				}
+				return ctx.Err()
+			case <-uiTimer.C:
+				if saveErr != nil {
+					if focusSettings != nil {
+						focusSettings()
+					}
+					return saveErr
+				}
+				return ErrReauthInProgress
+			}
+			if saveErr != nil {
+				if focusSettings != nil {
+					focusSettings()
+				}
+				return saveErr
+			}
+		}
+	}
+	return a.Core.StartLiveSession(ctx)
 }

@@ -297,6 +297,31 @@ func FallbackSecretKeyForCustomPrimary(p ProviderConfig) SecretKey {
 	return VendorFallbackSecretKeyForURL(u)
 }
 
+// FallbackSecretKeysForPrimary returns strictly origin-verified same-vendor fallback secret slots
+// for the active primary provider configuration. Never allows cross-vendor, plain-HTTP, loopback,
+// empty-URL, or unverified-host fallback.
+func FallbackSecretKeysForPrimary(p ProviderConfig) []SecretKey {
+	switch p.Active {
+	case ProviderCustom:
+		if fb := FallbackSecretKeyForCustomPrimary(p); fb != "" {
+			return []SecretKey{fb}
+		}
+		return nil
+	case ProviderQwen, ProviderOpenAI, ProviderGemini, ProviderDoubao:
+		primary := p.ActiveSecretKey()
+		rawURL := strings.TrimSpace(p.CustomBaseURL)
+		if primary == "" || rawURL == "" {
+			return nil
+		}
+		if VendorFallbackSecretKeyForURL(rawURL) == primary {
+			return []SecretKey{SecretKeyCustomAPIKey}
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
 // FallbackSecretKeyForSpeechSTT returns the verified vendor fallback key for Speech.STTBaseURL (or "").
 func FallbackSecretKeyForSpeechSTT(s SpeechConfig) SecretKey {
 	return VendorFallbackSecretKeyForURL(s.STTBaseURL)

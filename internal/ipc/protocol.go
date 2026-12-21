@@ -315,19 +315,20 @@ type ActionVisualFeedback struct {
 
 // BrokerStatusResponse reports sanitized broker liveness without secrets.
 type BrokerStatusResponse struct {
-	SessionID         string                `json:"session_id"`
-	Epoch             uint64                `json:"epoch"`
-	MonitorHealthy    bool                  `json:"monitor_healthy"`
-	ApprovalReady     bool                  `json:"approval_ready"`
-	SupervisorReady   bool                  `json:"supervisor_ready"`
-	Draining          bool                  `json:"draining,omitempty"`
-	WriteOwnerID      string                `json:"write_owner_id,omitempty"`
-	LedgerHasOwned    bool                  `json:"ledger_has_owned"`
-	ApprovalTier      string                `json:"approval_tier,omitempty"`
-	WindowLockEnabled bool                  `json:"window_lock_enabled,omitempty"`
-	LockedWindowID    string                `json:"locked_window_id,omitempty"`
-	LockedAppLabel    string                `json:"locked_app_label,omitempty"`
-	ActionVisual      *ActionVisualFeedback `json:"action_visual,omitempty"`
+	SessionID           string                `json:"session_id"`
+	Epoch               uint64                `json:"epoch"`
+	MonitorHealthy      bool                  `json:"monitor_healthy"`
+	ApprovalReady       bool                  `json:"approval_ready"`
+	SupervisorReady     bool                  `json:"supervisor_ready"`
+	Draining            bool                  `json:"draining,omitempty"`
+	WriteOwnerID        string                `json:"write_owner_id,omitempty"`
+	LedgerHasOwned      bool                  `json:"ledger_has_owned"`
+	ApprovalTier        string                `json:"approval_tier,omitempty"`
+	WindowLockEnabled   bool                  `json:"window_lock_enabled,omitempty"`
+	LockedWindowID      string                `json:"locked_window_id,omitempty"`
+	LockedAppLabel      string                `json:"locked_app_label,omitempty"`
+	LockdownModeEnabled bool                  `json:"lockdown_mode_enabled,omitempty"`
+	ActionVisual        *ActionVisualFeedback `json:"action_visual,omitempty"`
 }
 
 // SetWindowLockRequest updates SafetyBroker's single-window execution lock (RoleLauncher-only).

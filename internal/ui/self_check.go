@@ -47,17 +47,18 @@ type SelfCheckCaptureProbeResult struct {
 
 // SelfCheckDeps injects live read-only probes so RunSelfCheck5 works identically in production and unit tests.
 type SelfCheckDeps struct {
-	Lang            Language
-	Perms           control.PermissionSnapshot
-	CaptureProbe    func(ctx context.Context) (SelfCheckCaptureProbeResult, error)
-	DisplaysFn      func(ctx context.Context) ([]domain.DisplayInfo, error)
-	ActiveWindowFn  func(ctx context.Context) (domain.WindowIdentity, error)
-	CursorPointFn   func() (domain.Point, bool)
-	ExecModeActive  bool
-	MonitorHealthy  bool
-	VoiceEnabled    bool
-	STTReady        bool
-	NativeAudioMode bool
+	Lang                Language
+	Perms               control.PermissionSnapshot
+	CaptureProbe        func(ctx context.Context) (SelfCheckCaptureProbeResult, error)
+	DisplaysFn          func(ctx context.Context) ([]domain.DisplayInfo, error)
+	ActiveWindowFn      func(ctx context.Context) (domain.WindowIdentity, error)
+	CursorPointFn       func() (domain.Point, bool)
+	ExecModeActive      bool
+	MonitorHealthy      bool
+	LockdownModeEnabled bool
+	VoiceEnabled        bool
+	STTReady            bool
+	NativeAudioMode     bool
 }
 
 func sanitizeSurfaceField(raw string, maxRunes int) string {
@@ -199,6 +200,17 @@ func RunSelfCheck5(ctx context.Context, deps SelfCheckDeps) SelfCheckReport {
 			winRow.Detail = v0710Label(lang, "selfcheck_window_exec_ready")
 		} else {
 			winRow.Detail = v0710Label(lang, "selfcheck_window_readonly")
+		}
+	}
+	if deps.LockdownModeEnabled {
+		suffix := v0711Label(lang, "selfcheck_lockdown_suffix")
+		if strings.TrimSpace(winRow.Detail) != "" {
+			winRow.Detail += " · " + suffix
+		} else {
+			winRow.Detail = suffix
+		}
+		if deps.ExecModeActive {
+			winRow.Status = SelfCheckWarn
 		}
 	}
 	rows = append(rows, winRow)

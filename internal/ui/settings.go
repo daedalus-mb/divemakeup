@@ -534,6 +534,9 @@ func (st *SettingsState) ClearDraft() {
 	if st.FeedbackError != nil {
 		st.FeedbackError.Set(false)
 	}
+	if st.Saving != nil && st.Saving.Peek() {
+		st.Saving.Set(false)
+	}
 	st.invalidateAllProbes()
 }
 
@@ -2366,17 +2369,18 @@ func RenderSettings(state *SettingsState) {
 								saveErr = state.OnSaveConfig(nextCfg)
 								cfgCommitted = saveErr == nil
 							}
-							savedKeys := make([]config.SecretKey, 0, len(keys))
+							savedKeys := make([]savedKeyCommit, 0, len(keys))
 							if saveErr == nil && state.OnSaveKey != nil {
 								for _, entry := range keys {
 									if err := state.OnSaveKey(entry.Key, entry.Raw); err != nil {
 										saveErr = err
 										break
 									}
-									savedKeys = append(savedKeys, entry.Key)
+									savedKeys = append(savedKeys, savedKeyCommit{Key: entry.Key, Digest: entry.Digest})
 								}
 							}
 							ctx.Post(func() {
+								genMatch := state.saveGen.Load() == sGen && state.syncGen.Load() == yGen
 								if state.V030 != nil && state.V030.lastHostBySlot != nil {
 									for sk, orig := range clearedHosts {
 										state.V030.lastHostBySlot[sk] = orig
@@ -2388,23 +2392,25 @@ func RenderSettings(state *SettingsState) {
 									state.planCredRev.Add(1)
 									state.invalidateAllProbes()
 								}
-								if state.KeyVault != nil {
-									for _, sk := range savedKeys {
-										// Clear UI draft ONLY after that slot actually persisted (Pi S2 P1-1).
-										state.clearDraftForSlot(sk)
-										if sig := state.KeyVault.Configured[sk]; sig != nil {
+								for _, saved := range savedKeys {
+									if genMatch {
+										// Clear UI draft ONLY after that slot actually persisted AND still matches staged digest (Pi S2 P1-1 / Codex P1-6).
+										state.clearDraftForSlotIfDigestMatches(saved.Key, saved.Digest)
+									}
+									if state.KeyVault != nil {
+										if sig := state.KeyVault.Configured[saved.Key]; sig != nil {
 											sig.Set(true)
 										}
-										if sk == state.ActiveSecretKey() && state.KeyConfigured != nil {
-											state.KeyConfigured.Set(true)
-										}
+									}
+									if saved.Key == state.ActiveSecretKey() && state.KeyConfigured != nil {
+										state.KeyConfigured.Set(true)
 									}
 								}
 								state.refreshAllKeyStatuses()
 								if state.saveGen.Load() == sGen && state.Saving != nil {
 									state.Saving.Set(false)
 								}
-								if state.saveGen.Load() != sGen || state.syncGen.Load() != yGen {
+								if !genMatch {
 									return
 								}
 								if cfgCommitted {

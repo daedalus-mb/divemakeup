@@ -663,53 +663,29 @@ func runClassicTask(
 		OnProgress: func(stage string, step int, detail string) {
 			emitProgressLine(os.Stderr, &progressMu, stage, step, detail)
 		},
-		// Multi-signal PostVerifier: rejects self-polluted frames and missing post-action screenshots,
-		// checks window/revision/digest/local-patch/global-frame changes, and polls boundedly (<=2 x 180ms)
-		// for async open_app / open_url transitions so real launches observe the new window/frame state.
-		PostVerifier: func(pctx context.Context, before, after domain.ObservationSnapshot, act domain.Action) (bool, string) {
-			expectShot := len(before.EncodedJPEG) > 0
-			ok, detail := verifyClassicPostActionWithPolicy(before, after, act, expectShot)
-			if !ok {
-				return false, detail
-			}
-			if act.Kind == domain.ActionOpenApp || act.Kind == domain.ActionOpenURL {
-				latest := after
-				for attempt := 0; attempt < 2 && !hasObservablePostActionChange(before, latest, act); attempt++ {
-					t := time.NewTimer(180 * time.Millisecond)
-					select {
-					case <-pctx.Done():
-						t.Stop()
-						return ok, detail
-					case <-t.C:
-					}
-					if !epochCheck(lease.Epoch) {
-						return false, "execution epoch revoked during post-launch verification"
-					}
-					polled, capErr := obsAdapter.Capture(pctx, ports.CaptureRequest{
+		// Multi-signal PostVerifierEx: rejects self-polluted frames and missing post-action screenshots,
+		// checks window/revision/digest/local-patch/global-frame changes, polls boundedly (<=2 x 180ms)
+		// for async open_app / open_url transitions, and runs a single 220ms async re-sample +
+		// checkpoint-safe soft-unchanged recovery for non-L3 discrete pointer clicks.
+		PostVerifierEx: func(pctx context.Context, before, after domain.ObservationSnapshot, act domain.Action) classic.PostVerifyResult {
+			return runClassicPostVerifierEx(
+				pctx,
+				before,
+				after,
+				act,
+				func() bool { return epochCheck(lease.Epoch) },
+				obsAdapter.Healthy,
+				func(cctx context.Context) (domain.ObservationSnapshot, error) {
+					return obsAdapter.Capture(cctx, ports.CaptureRequest{
 						SessionID:            lease.SessionID,
 						Epoch:                lease.Epoch,
 						ShareMode:            shareMode,
 						AuthorizedDisplayIDs: authDisplays,
 					})
-					if !obsAdapter.Healthy() {
-						return false, "capture self-exclusion degraded during post-launch verification"
-					}
-					if capErr != nil {
-						continue
-					}
-					if polled.SelfPolluted {
-						return false, "post-action frame self-polluted"
-					}
-					if expectShot && len(polled.EncodedJPEG) == 0 {
-						return false, "post-action screenshot missing"
-					}
-					latest = polled
-					if hasObservablePostActionChange(before, latest, act) {
-						return verifyClassicPostActionWithPolicy(before, latest, act, expectShot)
-					}
-				}
-			}
-			return ok, detail
+				},
+				postVerifyLaunchPollDur,
+				postVerifyClickResampleDur,
+			)
 		},
 	})
 	if err != nil {

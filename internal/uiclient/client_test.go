@@ -504,8 +504,9 @@ func TestBrokerReadClientActionVisualRoundTripAndSanitization(t *testing.T) {
 			}
 			r := domain.Rect{X: 100, Y: 100, Width: 800, Height: 600}
 			return ipc.BrokerStatusResponse{
-				SessionID: "s-av",
-				Epoch:     5,
+				SessionID:           "s-av",
+				Epoch:               5,
+				LockdownModeEnabled: true,
 				ActionVisual: &ipc.ActionVisualFeedback{
 					Seq:             12,
 					Epoch:           5,
@@ -548,6 +549,9 @@ func TestBrokerReadClientActionVisualRoundTripAndSanitization(t *testing.T) {
 	}
 	if st.ActionVisual == nil {
 		t.Fatal("expected ActionVisual in BrokerStatus")
+	}
+	if !st.LockdownModeEnabled {
+		t.Fatal("expected LockdownModeEnabled=true to round-trip through BrokerReadClient.Status")
 	}
 	if st.ActionVisual.Seq != 12 || st.ActionVisual.Epoch != 5 || st.ActionVisual.Phase != "executing" || st.ActionVisual.ActionKind != "type" {
 		t.Fatalf("unexpected ActionVisual: %+v", st.ActionVisual)

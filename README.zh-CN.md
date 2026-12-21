@@ -24,7 +24,7 @@
 <p>
   <a href="#为什么选择-dive-makeup-作为-skydive-替代方案">Skydive 替代对比</a> ·
   <a href="#产品真实截图">产品截图</a> ·
-  <a href="#v0710-核心升级">v0.7.10 升级亮点</a> ·
+  <a href="#v0711-核心升级">v0.7.11 升级亮点</a> ·
   <a href="https://dive.makeup/zh/skills">技能商店</a> ·
   <a href="#下载与平台支持">下载安装</a> ·
   <a href="#快速上手">快速上手</a> ·
@@ -49,7 +49,7 @@
 
 如果您喜欢 **OpenAI Skydive** 的实时屏幕画圈指引与语音桌面协作体验，但希望在 **Windows 10/11**、**macOS 14+** 与 **Linux** 上开箱使用，或者需要 **源代码可用且可审计**、**自带 API Key（BYOK）自由选模型** 与 **$0 本地教学引导**，**Dive Makeup** 正是为此洁净室从零打造的 **Skydive 替代方案**：
 
-| 对比维度 | OpenAI Skydive（闭源商业版） | Dive Makeup v0.7.10（源代码可用跨平台替代方案） |
+| 对比维度 | OpenAI Skydive（闭源商业版） | Dive Makeup v0.7.11（源代码可用跨平台替代方案） |
 | :--- | :--- | :--- |
 | **系统支持** | 首发仅限 macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **协议与架构** | ChatGPT 内嵌闭源客户端 | **100% 洁净室 MITNC-1.0**（`LicenseRef-MITNC-1.0`，源代码可用）纯 Go + MyGo `v1.0.0-beta.14` 原生 GPU（约 30 MB 内存，零 Electron / WebView） |
@@ -62,7 +62,7 @@
 
 ## 产品真实截图
 
-以下截图全部采集自 Dive Makeup `v0.7.10` 在真实 macOS（2× Retina CoreText 苹方 / SF Pro 原生字体）与 Windows 11 24H2（Direct3D 11）上的实际运行画面：
+以下截图全部采集自 Dive Makeup `v0.7.11` 在真实 macOS（2× Retina CoreText 苹方 / SF Pro 原生字体）与 Windows 11 24H2（Direct3D 11）上的实际运行画面：
 
 <table>
   <tr>
@@ -157,7 +157,21 @@
 
 ---
 
-## v0.7.10 核心升级
+## v0.7.11 核心升级
+
+`v0.7.11` 带来 **语音输入与实时重连系统性重构** 以及 **GitHub Issue `#18` 浏览器与 macOS 桌面自动化可靠性专项**，延续 `v0.7.10` 的全双工语音四件套守卫、9 线滚动校验、单窗口锁定、MCP 先观察、`SenseVoice-Small int8` 与 **`MITNC-1.0`**：
+
+| 能力支柱 | v0.7.11 已落地能力 |
+| :--- | :--- |
+| **轻点切换 + 长按对讲双模语音** | `LiveBar` 右侧 `[🎤]` 升级为轻点（`&lt;300ms` 锁定持续聆听，切窗边指边说不断麦，挂载 45s 安全看门狗与静音断句 VAD）+ 长按（`&gt;=300ms` 松手发送）；修复受控执行空闲态 `[🎤]` 永久消失问题，蓝色 `[🎤]` 常驻可点。 |
+| **三段式语音反馈与无感重连** | 新增 **正在准备语音 → 实时声波聆听 → 正在识别** 三段式本地化状态，消除开头吞字与说完空窗期；云端实时 WebSocket（Qwen Omni / OpenAI Realtime / Gemini Live / 豆包）空闲静默回收并按需自动重连，悬浮条重试自动同步控制中心未保存草稿，百炼/千问 DashScope 密钥同源兜底，并将 `IssueCaptureTransientBusy` 与 `IssueNetworkDisconnected` 严格解耦。 |
+| **Planner 字段别名归一化与原子微批预校验（`#18`）** | HTTP 与 CLI Bridge 共享必填字段别名回退（`url`/`href`/`app`/`app_name`/`target`/`value` → `text`，严格执行原始 `ValidateOpenURLTarget`/`ValidateOpenAppTarget` 校验），在接触 `SafetyBroker` 前完成整批原子预校验，并支持最多 2 次零额外截图内联修正重试。 |
+| **非持锁 `ErrObservationChanged` 有界重试（`#18`）** | `Observer` 释放 `capMu` 锁后按 `60ms → 110ms → 160ms` 退避重试抓帧瞬态变化，遇到隐私阻断（`ErrCaptureBlockedSensitive`）立即 fail-closed 短路，并修复 `coldRetryUsed` 消耗顺序。 |
+| **macOS 台前调度与锁定模式加固（`#18`）** | 过滤 `WindowManager`/`Dock` 系统壳层并支持最小权限 `"desktop"` 唤醒路由（仅放行非指针的 `ActionOpenApp`/`ActionOpenURL`/启动热键，指针动作保持 fail-closed）与连续两次 `WindowID` + `Bounds` 几何沉降校验；锁定模式新增 `AXFrontmost` 置顶回退与 5 行「检查我的电脑」第 3 行只读 `LDMGlobalEnabled` 诊断。 |
+| **`220ms` 轻点击异步复采样熔断（`#18`）** | 非 L3 普通点击在首次无变化时等待 `220ms` 复采一帧，支持软无变化继续（`OutcomeSubmittedUnverifiedContinued`）并注入防重复点击坐标提示；连续第二步仍无变化即触发 `RunPausedUnchangedScreen` 熔断暂停。 |
+
+<details>
+<summary><strong>v0.7.10 回顾（全双工语音四件套守卫、9 线滚动校验、单窗口锁定、MCP 先观察与 SenseVoice-Small）</strong></summary>
 
 `v0.7.10` 带来 **全双工语音四件套守卫**、**9 线方向滚动校验与 120ms 沉降**、**「仅限单个窗口」作用域锁定与 5 行「检查我的电脑」自诊断**、**分块输入物理按键让位与 Windows `GetWindowBand` UAC 让位**、**MCP 先观察后行动（`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`）、冷却回退、会话成本 HUD 与 OpenAI `Priority` 档位**，以及 **`SenseVoice-Small int8`（~166 MB）离线语音识别**，延续 `v0.7.9` 的 4 档操作安全、60fps 光标伴侣、OpenCode Go 预设与 **`MITNC-1.0`**：
 
@@ -169,6 +183,8 @@
 | **分块输入物理按键让位与 `GetWindowBand` UAC 让位** | 分块文本派发配合实时物理按键打断追踪（`DispatchedRunes`、`ProgressUnconfirmed` 与语义防重放），以及 Windows `GetWindowBand` 高权限/UAC 弹窗检测与安全让位。 |
 | **MCP 先观察、冷却回退、成本 HUD 与 OpenAI `Priority`** | 新增第 9 个 MCP 工具 `divemakeup_observe` 签发 30s 一次性 `obs-...` 令牌（即便在 `full_auto` 下亦强制隐私脱敏）并支持 `observe: true` 内联返回下一帧观察、`--print-mcp-config --mcp-host antigravity|agy|claude|cursor|codex|opencode|all`、瞬时错误冷却回退（HTTP 429/502/503/504/529 与超时）、纳美元会话成本 HUD 与 OpenAI `Priority` 档位。 |
 | **`SenseVoice-Small int8`（~166 MB）离线语音** | 钉扎 SHA-256 的 `sherpa-onnx`（`v2.0.4`，`Apache-2.0`）零端口本地多语种离线语音识别模型（仅限官网 Direct 构建；MAS/MSStore 构建禁用）。 |
+
+</details>
 
 <details>
 <summary><strong>v0.7.9 回顾（4 档操作安全模式、60fps 光标伴侣、OpenCode Go 与 #16/#17/#18 修复）</strong></summary>
@@ -398,9 +414,9 @@ go build -o bin/ ./cmd/...
 ./scripts/check_third_party_licenses.sh
 
 # 本地构建可复现桌面安装包
-VERSION=0.7.10 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.10 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.10 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.11 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.11 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.11 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -460,7 +476,8 @@ make visual-offline
 | **`v0.7.6`** | 已发布 | **Direct 构建默认 AI 自动操作**（`controlled_exec` + `ApprovalTierRelaxedSafe`；保留不可绕过 `SafetyBroker` 硬底线；MAS 严格只读）、**全界面一键模式切换器**（LiveBar/QuickInput 徽章、QuickSettings 三段切换、控制中心卡片）、**执行模式自动截图**（本地回环或 `<provider>:screen` 同意；尊重 `ax_only`）、**macOS 辅助功能/输入监控一键跳转授权**（白名单 IPC + 即时重试），以及 **`policyRevision` 原子交接 / 配置损坏 fail-closed / `--mcp-stdio` 档位 / `reconcileBrokerTier` / `ClassifyRemoteAIProviderID` 安全加固** |
 | **`v0.7.8`** | 已发布 | **10x 开箱即用 Skydive 执行引擎**（Broker 审计 `open_url`/`open_app` `<100ms`、`actions[1..4]` 微批次、Top-40 AX `element_id` 索引、多信号 `PostVerifier`、无变化熔断器、单 Key 默认视觉）、**FluidCursor 2D 彗尾动效**（`0ms` 270° 冰蓝扫描环、`240–1050 px/s` 拖影融合、5 种语义形态、克制接管提示、实验性 Windows 直绘系统级 FluidCursor）、**实时语音直达操作**（Qwen Omni/OpenAI Realtime `0ms` 执行、`<30ms` 8 语种语音急停、澄清反问续跑、一键本地 Whisper 回退、菜单栏计时器）、**跨平台深度加固**（macOS `excludingApplications`、`UCKeyTranslate` AZERTY/QWERTZ/Dvorak、Windows 双屏焦点等待、Linux 纯 Go Wayland/X11 `zwlr_virtual_pointer_v1`/`zwp_virtual_keyboard_v1`/`RemoteDesktop`/`XTEST` + `evdev` 守卫）与 **`MITNC-1.0`** *（合并 `v0.7.7`）* |
 | **`v0.7.9`** | 已发布 | **4 档操作安全模式**（虚拟机专用 `全开放` + 物理指针确认门禁、零打扰 `AI 自动`、悬浮条设置首屏与 `dive-approval` 内联一键 4 档切换器、8 语种实时响应）、**60fps 鼠标跟随 AI 光标伴侣**（发光箭头 + 2D 彗尾飘带 + 状态胶囊、`28ms` 轮询、`0%` 空闲负载）、**Windows 11 MSIX 与多实例 `--mcp-stdio` 池加固（`#16`）**（无句柄 `FindFirstFile` 重解析标签校验、每会话隔离 SQLite/`InputLedger` 目录 + `--data-dir`/`DIVE_DATA_DIR`、1000Hz 钩子队列）、**OpenCode Go 预设与推理模型兼容（`#17`）**（`opencode.ai/inference/go/v1`、5 大预设 + 自定义模型、匿名 `x-opencode-session`、推理抑制与 `<think>` 剥离、2048 token / 45s、文本 + Top-40 AX 回退）与 **macOS 审批后焦点恢复、像素容差与触控板加固（`#18`）**（RPC 前关闭审批窗、`TargetRevision` 回弹容错、`240x108` RGB 校验与 90ms 沉降、弹窗内微拖拽排除） |
-| **`v0.7.10`** | **已发布（目前版本）** | **全双工语音四件套守卫**（投机音频/转写门控、`0.15` 附和音压低、诚实失败提示与起音保护）、**9 线方向滚动校验与 120ms 沉降**（像素相关性捕获反向/无变化滚动）、**「仅限单个窗口」作用域锁定与 5 行「检查我的电脑」自诊断**（`ipc.MsgSetWindowLock`、脱敏 `locked_app_label`）、**分块输入物理按键让位与 `GetWindowBand` UAC 让位**（`DispatchedRunes`、语义防重放、高权限弹窗让位）、**MCP 先观察（`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`）、冷却回退、会话成本 HUD 与 OpenAI `Priority` 档位** 与 **`SenseVoice-Small int8`（~166 MB）离线语音识别**（`sherpa-onnx` `v2.0.4`，Direct 构建） |
+| **`v0.7.10`** | 已发布 | **全双工语音四件套守卫**（投机音频/转写门控、`0.15` 附和音压低、诚实失败提示与起音保护）、**9 线方向滚动校验与 120ms 沉降**（像素相关性捕获反向/无变化滚动）、**「仅限单个窗口」作用域锁定与 5 行「检查我的电脑」自诊断**（`ipc.MsgSetWindowLock`、脱敏 `locked_app_label`）、**分块输入物理按键让位与 `GetWindowBand` UAC 让位**（`DispatchedRunes`、语义防重放、高权限弹窗让位）、**MCP 先观察（`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`）、冷却回退、会话成本 HUD 与 OpenAI `Priority` 档位** 与 **`SenseVoice-Small int8`（~166 MB）离线语音识别**（`sherpa-onnx` `v2.0.4`，Direct 构建） |
+| **`v0.7.11`** | **已发布（目前版本）** | **语音输入与实时重连重构**（轻点 `&lt;300ms`/长按 `&gt;=300ms` 双模语音、受控执行空闲态蓝色 `[🎤]` 常驻、三段式准备/聆听/识别反馈、空闲 WebSocket 静默回收与自动重连、重试自动同步未保存草稿、百炼/千问密钥兜底与 `IssueCaptureTransientBusy` 解耦）与 **浏览器/macOS 规划器稳定性（`#18`）**（HTTP+CLI Bridge 共享字段别名归一化与原子微批预校验/最多 2 次零截图重试、非持锁 `ErrObservationChanged` 退避 `60→110→160ms`、macOS 台前调度壳层过滤 + 最小权限 `"desktop"` 唤醒 + 双采样 `Bounds` 沉降、锁定模式 `AXFrontmost` 回退与只读 `LDMGlobalEnabled` 诊断、`220ms` 轻点击异步复采样与防重复熔断） |
 | **`v0.8` – `v0.9`** | 规划中 | 任务级加密上下文记忆、**`Dive Runtime`** 无头 Go SDK（面向各类 AI Harness）与 **`Dive Benchmark`** 可复现公开评测基准 |
 | **`v1.0`** | 规划中 | 全平台稳定性认证、第三方安全审计与全渠道商店/包管理器分发 |
 
@@ -474,7 +491,7 @@ Dive Makeup 为 **100% 洁净室（Clean-Room）** 实现，当前采用 **MIT +
 - [隐私政策（`dive.makeup/privacy`）](https://dive.makeup/privacy)
 - [支持中心（`dive.makeup/support`）](https://dive.makeup/support)
 - [Glacier 陶瓷与液态玻璃界面设计规范](docs/DESIGN.md)
-- [产品演进路线图 Roadmap（`v0.7.10` – `v1.0`）](docs/ROADMAP.md)
+- [产品演进路线图 Roadmap（`v0.7.11` – `v1.0`）](docs/ROADMAP.md)
 - [ADR-0001：架构基线](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002：M1 只读隔离边界](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003：M1.5 受控执行与 SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

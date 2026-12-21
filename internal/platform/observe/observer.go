@@ -126,6 +126,10 @@ type Observer struct {
 	// Serializes consistency-checked captures so Revision snapshots and pixel buffers match atomically.
 	capMu sync.Mutex
 
+	closing   atomic.Bool
+	closeOnce sync.Once
+	closeCh   chan struct{}
+
 	mu                    sync.Mutex
 	lastTopoHash          string
 	displayRev            atomic.Uint64
@@ -183,6 +187,7 @@ func newWithBackend(backend platformBackend, opts Options) *Observer {
 		captureTimeout:   timeout,
 		baseExcludePIDs:  pids,
 		excludeWindowIDs: slices.Clone(opts.ExcludeWindowIDs),
+		closeCh:          make(chan struct{}),
 	}
 	o.displayRev.Store(1)
 	o.targetRev.Store(1)
@@ -264,7 +269,17 @@ func (o *Observer) LookupWindow(ctx context.Context, windowID string) (domain.Wi
 }
 
 // Close releases OS capture resources (such as DXGI Desktop Duplication sessions) idempotently.
+// It marks closing and unblocks any in-flight retry backoff sleeps BEFORE acquiring capMu.
 func (o *Observer) Close() error {
+	if o == nil {
+		return nil
+	}
+	o.closing.Store(true)
+	o.closeOnce.Do(func() {
+		if o.closeCh != nil {
+			close(o.closeCh)
+		}
+	})
 	o.capMu.Lock()
 	defer o.capMu.Unlock()
 	if o.backend == nil {
@@ -364,9 +379,15 @@ func (o *Observer) CaptureMetadata(ctx context.Context, req ports.CaptureRequest
 	if req.ShareMode == domain.ShareDisabled {
 		return domain.ObservationSnapshot{}, privacy.ErrShareDisabled
 	}
+	if o.closing.Load() {
+		return domain.ObservationSnapshot{}, errObserverClosed()
+	}
 
 	o.capMu.Lock()
 	defer o.capMu.Unlock()
+	if o.closing.Load() {
+		return domain.ObservationSnapshot{}, errObserverClosed()
+	}
 
 	capCtx, cancel := context.WithTimeout(ctx, o.captureTimeout)
 	defer cancel()
@@ -546,10 +567,32 @@ func computeJPEGNonBlackRatio(encoded []byte) float64 {
 	return float64(nonBlack) / float64(total)
 }
 
+var observationChangedBackoffs = [3]time.Duration{
+	60 * time.Millisecond,
+	110 * time.Millisecond,
+	160 * time.Millisecond,
+}
+
+func errObserverClosed() error {
+	return fmt.Errorf("observe: observer closed: %w", context.Canceled)
+}
+
+func isNonRetryableObserveError(err error) bool {
+	return errors.Is(err, privacy.ErrCaptureBlockedSensitive) ||
+		errors.Is(err, privacy.ErrSelfPollutedCapture) ||
+		errors.Is(err, privacy.ErrExclusionFailed) ||
+		errors.Is(err, privacy.ErrNoAuthorizedDisplay) ||
+		errors.Is(err, privacy.ErrShareDisabled) ||
+		errors.Is(err, privacy.ErrSingleWindowUnsupported)
+}
+
 func (o *Observer) captureInternal(ctx context.Context, req ports.CaptureRequest) (domain.ObservationSnapshot, privacy.SelfPollutionResult, privacy.ExclusionState, captureStageTimings, error) {
 	var timings captureStageTimings
 	if err := ctx.Err(); err != nil {
 		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, err
+	}
+	if o.closing.Load() {
+		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, errObserverClosed()
 	}
 	if strings.TrimSpace(req.SingleWindowID) != "" || req.ShareMode == domain.ShareSingleWindow {
 		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, privacy.ErrSingleWindowUnsupported
@@ -558,27 +601,92 @@ func (o *Observer) captureInternal(ctx context.Context, req ports.CaptureRequest
 		return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, timings, privacy.ErrShareDisabled
 	}
 
-	o.capMu.Lock()
-	defer o.capMu.Unlock()
+	obsBudgetDeadline := time.Now().Add(o.captureTimeout)
+	obsRetries := 0
+	var (
+		lastSnap    domain.ObservationSnapshot
+		lastScan    privacy.SelfPollutionResult
+		lastExcl    = privacy.ExclusionUnknown
+		lastTimings captureStageTimings
+		lastErr     error
+	)
 
-	snap, scan, excl, timings, capTimedOut, err := o.captureAttempt(ctx, req)
-	if err == nil {
-		o.warmCaptureDone.Store(true)
-		return snap, scan, excl, timings, nil
-	}
-	if !o.warmCaptureDone.Load() && o.coldRetryUsed.CompareAndSwap(false, true) && ctx.Err() == nil &&
-		(errors.Is(err, context.DeadlineExceeded) || (errors.Is(err, ErrCaptureTimeout) && capTimedOut)) {
-		snap, scan, excl, timings, _, err = o.captureAttempt(ctx, req)
+	for {
+		if err := ctx.Err(); err != nil {
+			return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, lastTimings, err
+		}
+		if o.closing.Load() {
+			return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, lastTimings, errObserverClosed()
+		}
+
+		o.capMu.Lock()
+		if err := ctx.Err(); err != nil {
+			o.capMu.Unlock()
+			return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, lastTimings, err
+		}
+		if o.closing.Load() {
+			o.capMu.Unlock()
+			return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, lastTimings, errObserverClosed()
+		}
+		// Recompute remaining budget after acquiring capMu so mutex wait never starts an attempt with a stale timeout.
+		attemptTimeout := time.Until(obsBudgetDeadline)
+		if attemptTimeout <= 0 {
+			o.capMu.Unlock()
+			if lastErr != nil {
+				return lastSnap, lastScan, lastExcl, lastTimings, lastErr
+			}
+			return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, lastTimings, ErrCaptureTimeout
+		}
+		snap, scan, excl, attemptTimings, capTimedOut, err := o.captureAttemptWithTimeout(ctx, req, attemptTimeout)
+		o.capMu.Unlock()
+
 		if err == nil {
 			o.warmCaptureDone.Store(true)
+			return snap, scan, excl, attemptTimings, nil
 		}
+		if isNonRetryableObserveError(err) {
+			return snap, scan, excl, attemptTimings, err
+		}
+		if errors.Is(err, ErrObservationChanged) {
+			if obsRetries >= len(observationChangedBackoffs) || ctx.Err() != nil || o.closing.Load() {
+				return snap, scan, excl, attemptTimings, err
+			}
+			delay := observationChangedBackoffs[obsRetries]
+			if time.Until(obsBudgetDeadline) <= delay {
+				return snap, scan, excl, attemptTimings, err
+			}
+			if d, ok := ctx.Deadline(); ok && time.Until(d) <= delay {
+				return snap, scan, excl, attemptTimings, err
+			}
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, attemptTimings, ctx.Err()
+			case <-o.closeCh:
+				timer.Stop()
+				return domain.ObservationSnapshot{}, privacy.SelfPollutionResult{}, privacy.ExclusionUnknown, attemptTimings, errObserverClosed()
+			case <-timer.C:
+			}
+			obsRetries++
+			lastSnap, lastScan, lastExcl, lastTimings, lastErr = snap, scan, excl, attemptTimings, err
+			continue
+		}
+
+		isColdTimeout := errors.Is(err, context.DeadlineExceeded) || (errors.Is(err, ErrCaptureTimeout) && capTimedOut)
+		if obsRetries == 0 && !o.warmCaptureDone.Load() && ctx.Err() == nil && !o.closing.Load() && isColdTimeout && o.coldRetryUsed.CompareAndSwap(false, true) {
+			// Reset the per-capture deadline strictly for the single cold-start timeout retry.
+			obsBudgetDeadline = time.Now().Add(o.captureTimeout)
+			lastSnap, lastScan, lastExcl, lastTimings, lastErr = snap, scan, excl, attemptTimings, err
+			continue
+		}
+		return snap, scan, excl, attemptTimings, err
 	}
-	return snap, scan, excl, timings, err
 }
 
-func (o *Observer) captureAttempt(ctx context.Context, req ports.CaptureRequest) (domain.ObservationSnapshot, privacy.SelfPollutionResult, privacy.ExclusionState, captureStageTimings, bool, error) {
+func (o *Observer) captureAttemptWithTimeout(ctx context.Context, req ports.CaptureRequest, timeout time.Duration) (domain.ObservationSnapshot, privacy.SelfPollutionResult, privacy.ExclusionState, captureStageTimings, bool, error) {
 	var timings captureStageTimings
-	capCtx, cancel := context.WithTimeout(ctx, o.captureTimeout)
+	capCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	// Record capture timestamp at the START of observation so freshness is never overestimated.

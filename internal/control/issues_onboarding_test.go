@@ -10,8 +10,8 @@ import (
 
 func TestIssueCatalogCompletenessAndZeroSecretLeakage(t *testing.T) {
 	codes := AllIssueCodes()
-	if len(codes) != 19 {
-		t.Fatalf("expected 19 canonical M1 IssueCodes, got %d", len(codes))
+	if len(codes) != 20 {
+		t.Fatalf("expected 20 canonical M1 IssueCodes, got %d", len(codes))
 	}
 
 	seen := make(map[IssueCode]bool, len(codes))

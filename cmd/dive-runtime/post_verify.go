@@ -2,26 +2,159 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"math"
 	"runtime"
+	"time"
 
 	"github.com/web-casa/divemakeup/internal/domain"
+	"github.com/web-casa/divemakeup/internal/engine/classic"
 	"github.com/web-casa/divemakeup/internal/media"
 )
 
 const (
-	postVerifyPatchRadiusPx = 64
-	postVerifyLumaThreshold = 12
-	postVerifyMinCaretSpan  = 4
-	postVerifyMinPatchPx    = 16
-	postVerifyTileCols      = 8
-	postVerifyTileRows      = 8
-	postVerifyTileDelta     = 4
-	postVerifyGlobalPxDelta = 16
-	postVerifyGlobalPxFrac  = 0.005
+	postVerifyPatchRadiusPx    = 64
+	postVerifyLumaThreshold    = 12
+	postVerifyMinCaretSpan     = 4
+	postVerifyMinPatchPx       = 16
+	postVerifyTileCols         = 8
+	postVerifyTileRows         = 8
+	postVerifyTileDelta        = 4
+	postVerifyGlobalPxDelta    = 16
+	postVerifyGlobalPxFrac     = 0.005
+	postVerifyNoChangeDetail   = "no observable UI state change after submitted pointer action"
+	postVerifyClickResampleDur = 220 * time.Millisecond
+	postVerifyLaunchPollDur    = 180 * time.Millisecond
 )
+
+func isDiscretePointerClickKind(kind domain.ActionKind) bool {
+	return kind == domain.ActionClick || kind == domain.ActionDoubleClick || kind == domain.ActionRightClick
+}
+
+// runClassicPostVerifierEx runs multi-signal post-action verification with:
+//   - bounded 2 x 180ms polling for ActionOpenApp / ActionOpenURL (returning LatestSnapshot when updated);
+//   - a single 220ms async re-sample ONLY for non-high-risk, non-irreversible discrete pointer clicks
+//     (ActionClick / ActionDoubleClick / ActionRightClick) when the initial failure is strictly lack of
+//     observable UI change (never scroll, drag, move, self-polluted, or missing screenshot).
+func runClassicPostVerifierEx(
+	pctx context.Context,
+	before, after domain.ObservationSnapshot,
+	act domain.Action,
+	epochCheck func() bool,
+	obsHealthy func() bool,
+	captureFn func(context.Context) (domain.ObservationSnapshot, error),
+	launchPollWait time.Duration,
+	clickResampleWait time.Duration,
+) classic.PostVerifyResult {
+	expectShot := len(before.EncodedJPEG) > 0
+	ok, detail := verifyClassicPostActionWithPolicy(before, after, act, expectShot)
+	if ok {
+		if act.Kind == domain.ActionOpenApp || act.Kind == domain.ActionOpenURL {
+			latest := after
+			updated := false
+			for attempt := 0; attempt < 2 && !hasObservablePostActionChange(before, latest, act); attempt++ {
+				t := time.NewTimer(launchPollWait)
+				select {
+				case <-pctx.Done():
+					t.Stop()
+					if updated {
+						return classic.PostVerifyResult{OK: ok, Detail: detail, LatestSnapshot: &latest}
+					}
+					return classic.PostVerifyResult{OK: ok, Detail: detail}
+				case <-t.C:
+				}
+				if epochCheck != nil && !epochCheck() {
+					return classic.PostVerifyResult{OK: false, Detail: "execution epoch revoked during post-launch verification"}
+				}
+				polled, capErr := captureFn(pctx)
+				if pctx.Err() != nil {
+					return classic.PostVerifyResult{OK: false, SoftUnchanged: false, Detail: "post-action verification canceled"}
+				}
+				if epochCheck != nil && !epochCheck() {
+					return classic.PostVerifyResult{OK: false, SoftUnchanged: false, Detail: "execution epoch revoked during post-action verification"}
+				}
+				if obsHealthy != nil && !obsHealthy() {
+					return classic.PostVerifyResult{OK: false, Detail: "capture self-exclusion degraded during post-launch verification"}
+				}
+				if capErr != nil {
+					continue
+				}
+				if polled.SelfPolluted {
+					return classic.PostVerifyResult{OK: false, Detail: "post-action frame self-polluted"}
+				}
+				if expectShot && len(polled.EncodedJPEG) == 0 {
+					return classic.PostVerifyResult{OK: false, Detail: "post-action screenshot missing"}
+				}
+				latest = polled
+				updated = true
+				if hasObservablePostActionChange(before, latest, act) {
+					ok2, detail2 := verifyClassicPostActionWithPolicy(before, latest, act, expectShot)
+					return classic.PostVerifyResult{OK: ok2, Detail: detail2, LatestSnapshot: &latest}
+				}
+			}
+			if updated {
+				return classic.PostVerifyResult{OK: ok, Detail: detail, LatestSnapshot: &latest}
+			}
+		}
+		return classic.PostVerifyResult{OK: true, Detail: detail}
+	}
+
+	// Only discrete non-L3, non-irreversible pointer clicks failing purely on lack of visual change
+	// may perform the single 220ms async re-sample and soft-unchanged fallback.
+	if !isDiscretePointerClickKind(act.Kind) ||
+		detail != postVerifyNoChangeDetail ||
+		act.Irreversible ||
+		act.BaseRisk >= domain.RiskL3HighRisk {
+		return classic.PostVerifyResult{OK: false, Detail: detail}
+	}
+	if obsHealthy != nil && !obsHealthy() {
+		return classic.PostVerifyResult{OK: false, Detail: "capture self-exclusion degraded before post-click verification"}
+	}
+	if epochCheck != nil && !epochCheck() {
+		return classic.PostVerifyResult{OK: false, Detail: "execution epoch revoked before post-click verification"}
+	}
+
+	t := time.NewTimer(clickResampleWait)
+	select {
+	case <-pctx.Done():
+		t.Stop()
+		return classic.PostVerifyResult{OK: false, Detail: "post-click verification canceled"}
+	case <-t.C:
+	}
+	if epochCheck != nil && !epochCheck() {
+		return classic.PostVerifyResult{OK: false, Detail: "execution epoch revoked during post-click verification"}
+	}
+	polled, capErr := captureFn(pctx)
+	if pctx.Err() != nil {
+		return classic.PostVerifyResult{OK: false, SoftUnchanged: false, Detail: "post-action verification canceled"}
+	}
+	if epochCheck != nil && !epochCheck() {
+		return classic.PostVerifyResult{OK: false, SoftUnchanged: false, Detail: "execution epoch revoked during post-action verification"}
+	}
+	if obsHealthy != nil && !obsHealthy() {
+		return classic.PostVerifyResult{OK: false, Detail: "capture self-exclusion degraded during post-click verification"}
+	}
+	if capErr != nil {
+		return classic.PostVerifyResult{OK: false, Detail: fmt.Sprintf("post-click resample capture failed: %v", capErr)}
+	}
+	if polled.SelfPolluted {
+		return classic.PostVerifyResult{OK: false, Detail: "post-action frame self-polluted"}
+	}
+	if expectShot && len(polled.EncodedJPEG) == 0 {
+		return classic.PostVerifyResult{OK: false, Detail: "post-action screenshot missing"}
+	}
+	ok2, detail2 := verifyClassicPostActionWithPolicy(before, polled, act, expectShot)
+	if ok2 {
+		return classic.PostVerifyResult{OK: true, Detail: detail2, LatestSnapshot: &polled}
+	}
+	if detail2 == postVerifyNoChangeDetail {
+		return classic.PostVerifyResult{OK: false, SoftUnchanged: true, Detail: detail2, LatestSnapshot: &polled}
+	}
+	return classic.PostVerifyResult{OK: false, Detail: detail2}
+}
 
 // verifyClassicPostAction evaluates multi-signal post-action progress using len(before.EncodedJPEG) > 0
 // to determine whether a post-action screenshot is strictly required.
@@ -60,7 +193,7 @@ func verifyClassicPostActionWithPolicy(before, after domain.ObservationSnapshot,
 	if isSubtleOrNonVisualAction(act.Kind) || (!expectScreenshots && (len(before.EncodedJPEG) == 0 || len(after.EncodedJPEG) == 0)) {
 		return true, "submitted action accepted; subsequent planner observation + unchanged-screen circuit breaker enforces progress"
 	}
-	return false, "no observable UI state change after submitted pointer action"
+	return false, postVerifyNoChangeDetail
 }
 
 func hasObservablePostActionChange(before, after domain.ObservationSnapshot, act domain.Action) bool {

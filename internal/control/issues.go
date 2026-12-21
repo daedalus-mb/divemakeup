@@ -17,7 +17,7 @@ const (
 	IssueSeverityCritical IssueSeverity = "critical"
 )
 
-// IssueCode uniquely identifies one of the 19 structured M1 Tutor runtime issues.
+// IssueCode uniquely identifies one of the 20 structured M1 Tutor runtime issues.
 type IssueCode string
 
 const (
@@ -40,6 +40,7 @@ const (
 	IssueReauthorizationRequired       IssueCode = "reauthorization_required"
 	IssueSessionNotStarted             IssueCode = "session_not_started"
 	IssueCaptureBackendUnavailable     IssueCode = "capture_backend_unavailable"
+	IssueCaptureTransientBusy          IssueCode = "capture_transient_busy"
 )
 
 // IssueActionKind enumerates purely declarative user-clickable actions attached to an Issue.
@@ -177,7 +178,7 @@ func ActionLabels(kind IssueActionKind) (zh, en string) {
 	}
 }
 
-// AllIssueCodes returns all 19 canonical M1 IssueCode values in deterministic order.
+// AllIssueCodes returns all 20 canonical M1 IssueCode values in deterministic order.
 func AllIssueCodes() []IssueCode {
 	return []IssueCode{
 		IssueScreenPermissionRequired,
@@ -199,6 +200,7 @@ func AllIssueCodes() []IssueCode {
 		IssueReauthorizationRequired,
 		IssueSessionNotStarted,
 		IssueCaptureBackendUnavailable,
+		IssueCaptureTransientBusy,
 	}
 }
 
@@ -415,6 +417,17 @@ func NewIssue(code IssueCode) Issue {
 			Actions:    []IssueAction{makeAction(ActionOpenSettings, true), makeAction(ActionRetrySession, false), makeAction(ActionDismiss, false)},
 			OccurredAt: now,
 		}
+	case IssueCaptureTransientBusy:
+		return Issue{
+			Code:       code,
+			Severity:   IssueSeverityWarning,
+			TitleZH:    "屏幕画面正在切换，请重试",
+			TitleEN:    "Screen Changing During Capture — Please Retry",
+			SummaryZH:  "抓帧瞬间检测到前台窗口或显示器画面发生变化，安全校验已中止本次采集。请待窗口动画稳定后点击重试。",
+			SummaryEN:  "The active window or display layout changed mid-capture, so verification aborted safely. Retry once window animations settle.",
+			Actions:    []IssueAction{makeAction(ActionRetrySession, true), makeAction(ActionDismiss, false)},
+			OccurredAt: now,
+		}
 	default:
 		return Issue{
 			Code:       IssueNetworkDisconnected,
@@ -482,6 +495,8 @@ func ClassifyError(err error) Issue {
 		return NewIssue(IssueMicPermissionDenied)
 	case strings.Contains(msg, "hotkey") || strings.Contains(msg, "shortcut"):
 		return NewIssue(IssueHotkeyUnavailable)
+	case strings.Contains(msg, "ptt blocked") || strings.Contains(msg, "push-to-talk blocked"):
+		return NewIssue(IssueSessionNotStarted)
 	case strings.Contains(msg, "budget") || strings.Contains(msg, "hard limit"):
 		return NewIssue(IssueBudgetHardLimitReached)
 	case strings.Contains(msg, "turn already in progress") || strings.Contains(msg, "reauth in progress") ||
@@ -496,7 +511,17 @@ func ClassifyError(err error) Issue {
 			Actions:    []IssueAction{makeAction(ActionDismiss, true)},
 			OccurredAt: time.Now(),
 		}
-	case strings.Contains(msg, "no active tutor session"):
+	case strings.Contains(msg, "changed during capture") ||
+		strings.Contains(msg, "topology or active window changed") ||
+		strings.Contains(msg, "display topology changed"):
+		return NewIssue(IssueCaptureTransientBusy)
+	case strings.Contains(msg, "no active tutor session") ||
+		strings.Contains(msg, "session: not active") ||
+		strings.Contains(msg, "session not active") ||
+		strings.Contains(msg, "session is not active") ||
+		strings.Contains(msg, "provider is closed") ||
+		strings.Contains(msg, "provider is not connected") ||
+		strings.Contains(msg, "provider is single-use"):
 		return NewIssue(IssueSessionNotStarted)
 	case errors.Is(err, context.DeadlineExceeded):
 		return NewIssue(IssueNetworkDisconnected)

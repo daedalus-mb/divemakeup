@@ -6,7 +6,7 @@ import (
 )
 
 // Supplemental 8-language informational IssueCode constants emitted when PTT is invoked
-// in text-only modes (kept outside the 19 canonical M1 IssueCodes in AllIssueCodes).
+// in text-only modes (kept outside the 20 canonical M1 IssueCodes in AllIssueCodes).
 const (
 	IssueOfflineSandboxTextOnly IssueCode = "offline_sandbox_text_only"
 	IssueCustomHTTPTextOnly     IssueCode = "custom_http_text_only"
@@ -183,6 +183,7 @@ var localizedIssueTexts = map[string]map[IssueCode]localizedIssueCopy{
 		IssueReauthorizationRequired:       {"敏感設定已變更，舊工作階段已結束", "由於模型、螢幕或隱私設定變更，請確認後重新開始。"},
 		IssueSessionNotStarted:             {"尚未啟動即時工作階段", "請先啟動即時工作階段後再使用語音錄製，或前往設定檢查模型組態。"},
 		IssueCaptureBackendUnavailable:     {"目前桌面環境暫無法擷取螢幕", "目前桌面工作階段無法啟動原生螢幕擷取（Linux Wayland 請確認已安裝 xdg-desktop-portal 與 PipeWire；X11 請確認 DISPLAY 正常）。您也可在設定中將螢幕共享設為「關閉」，以純語音/文字模式繼續使用。"},
+		IssueCaptureTransientBusy:          {"螢幕畫面正在切換，請重試", "擷取瞬間偵測到前景視窗或顯示器畫面發生變化，安全校驗已中止本次擷取。請待視窗動畫穩定後點擊重試。"},
 		IssueOfflineSandboxTextOnly:        {"離線沙盒僅支援文字練習", "目前處於零權限離線練習模式，請使用「輸入」傳送練習問題，或先在設定配置提供方後點擊「開始教學」使用語音。"},
 		IssueCustomHTTPTextOnly:            {"自訂 HTTP 模型僅支援文字與截圖輸入", "目前自訂模型不支援原始語音串流，請點擊「輸入」傳送文字問題，或在設定中切換即時語音提供方。"},
 	},
@@ -206,6 +207,7 @@ var localizedIssueTexts = map[string]map[IssueCode]localizedIssueCopy{
 		IssueReauthorizationRequired:       {"設定変更により旧セッションを終了しました", "新しい設定でセッションを再開してください。"},
 		IssueSessionNotStarted:             {"アクティブなライブセッションがありません", "音声入力を使用する前にライブセッションを開始するか、設定で AI モデルを確認してください。"},
 		IssueCaptureBackendUnavailable:     {"このデスクトップ環境では画面キャプチャを利用できません", "この環境ではネイティブ画面キャプチャを開始できません（Linux Wayland は xdg-desktop-portal と PipeWire、X11 は DISPLAY を確認してください）。設定で画面共有を「オフ」にすると音声/テキストのみで利用できます。"},
+		IssueCaptureTransientBusy:          {"画面が切り替わり中です — 再試行してください", "キャプチャ中にアクティブウィンドウまたはディスプレイ構成が変化したため、安全検証により中断しました。アニメーションが落ち着いてから再試行してください。"},
 		IssueOfflineSandboxTextOnly:        {"オフラインサンドボックスはテキスト入力のみ対応", "ゼロ権限の練習モードです。「質問」からテキストを入力するか、設定でモデルを構成して音声をご利用ください。"},
 		IssueCustomHTTPTextOnly:            {"カスタム HTTP モデルはテキストと画面のみ対応", "このエンドポイントは生の音声ストリームに未対応です。「質問」からテキストを送信するか、リアルタイム音声モデルに切り替えてください。"},
 	},
@@ -229,6 +231,7 @@ var localizedIssueTexts = map[string]map[IssueCode]localizedIssueCopy{
 		IssueReauthorizationRequired:       {"Einstellungen geändert — Sitzung beendet", "Starten Sie eine neue Sitzung mit den aktualisierten Einstellungen."},
 		IssueSessionNotStarted:             {"Keine aktive Live-Sitzung", "Starten Sie zuerst eine Live-Sitzung für die Spracheingabe oder prüfen Sie Ihr KI-Modell in den Einstellungen."},
 		IssueCaptureBackendUnavailable:     {"Bildschirmaufnahme auf diesem Desktop nicht verfügbar", "Die native Bildschirmaufnahme ist in dieser Umgebung nicht verfügbar (Linux Wayland: xdg-desktop-portal & PipeWire prüfen; X11: DISPLAY prüfen). In den Einstellungen können Sie die Bildschirmfreigabe deaktivieren, um nur per Sprache/Text fortzufahren."},
+		IssueCaptureTransientBusy:          {"Bildschirm ändert sich — bitte erneut versuchen", "Das aktive Fenster oder die Display-Anordnung hat sich während der Aufnahme geändert. Bitte versuchen Sie es erneut, sobald die Animationen abgeschlossen sind."},
 		IssueOfflineSandboxTextOnly:        {"Offline-Sandbox unterstützt nur Texteingabe", "Sie befinden sich im schreibgeschützten Übungsmodus. Nutzen Sie Textfragen oder richten Sie einen Anbieter für Sprache ein."},
 		IssueCustomHTTPTextOnly:            {"Eigene HTTP-Modelle nutzen nur Text + Screenshot", "Dieser Endpunkt akzeptiert kein rohes Audiosignal. Senden Sie Textfragen oder wechseln Sie zu einem Echtzeit-Sprachanbieter."},
 	},
@@ -252,6 +255,7 @@ var localizedIssueTexts = map[string]map[IssueCode]localizedIssueCopy{
 		IssueReauthorizationRequired:       {"보안 설정 변경으로 이전 세션 종료", "새 설정 확인 후 세션을 다시 시작해 주세요."},
 		IssueSessionNotStarted:             {"활성 라이브 세션 없음", "음성 입력을 사용하기 전에 라이브 세션을 시작하거나 설정에서 AI 모델 구성을 확인하세요."},
 		IssueCaptureBackendUnavailable:     {"이 데스크톱 환경에서는 화면 캡처를 사용할 수 없습니다", "현재 환경에서 네이티브 화면 캡처를 시작할 수 없습니다(Linux Wayland는 xdg-desktop-portal과 PipeWire, X11은 DISPLAY를 확인하세요). 설정에서 화면 공유를 '끄기'로 전환하면 음성/텍스트 전용으로 사용할 수 있습니다."},
+		IssueCaptureTransientBusy:          {"화면이 전환 중입니다 — 다시 시도해 주세요", "캡처 순간 활성 창 또는 디스플레이 구성이 변경되어 안전 검증이 중단되었습니다. 창 애니메이션이 안정된 후 다시 시도해 주세요."},
 		IssueOfflineSandboxTextOnly:        {"오프라인 샌드박스는 텍스트 연습만 지원합니다", "권한 없는 연습 모드입니다. 텍스트 질문을 입력하거나 설정에서 제공자를 구성한 뒤 음성을 사용하세요."},
 		IssueCustomHTTPTextOnly:            {"사용자 지정 HTTP 모델은 텍스트·스크린샷만 지원", "이 엔드포인트는 실시간 오디오 스트림을 받지 않습니다. 텍스트 질문을 보내거나 실시간 음성 모델로 전환하세요."},
 	},
@@ -275,6 +279,7 @@ var localizedIssueTexts = map[string]map[IssueCode]localizedIssueCopy{
 		IssueReauthorizationRequired:       {"Ajustes sensibles cambiados — Sesión cerrada", "Inicia una nueva sesión para aplicar la configuración."},
 		IssueSessionNotStarted:             {"No hay sesión en vivo activa", "Inicia una sesión en vivo antes de usar la captura de voz o revisa tu modelo de IA en Ajustes."},
 		IssueCaptureBackendUnavailable:     {"Captura de pantalla no disponible en este escritorio", "La captura nativa no está disponible en este entorno (en Linux Wayland revisa xdg-desktop-portal y PipeWire; en X11 revisa DISPLAY). Puedes desactivar la compartición de pantalla en Ajustes para usar solo voz y texto."},
+		IssueCaptureTransientBusy:          {"La pantalla está cambiando — reintenta", "La ventana activa o la configuración de pantalla cambió durante la captura, por lo que la verificación se detuvo de forma segura. Reintenta cuando las animaciones se estabilicen."},
 		IssueOfflineSandboxTextOnly:        {"El sandbox sin conexión solo admite texto", "Estás en el modo de práctica sin permisos. Usa texto para probar preguntas o configura un proveedor para voz."},
 		IssueCustomHTTPTextOnly:            {"Los modelos HTTP personalizados solo admiten texto y captura", "Este endpoint no acepta audio PCM en bruto. Envía preguntas de texto o cambia a un proveedor de voz en tiempo real."},
 	},
@@ -298,6 +303,7 @@ var localizedIssueTexts = map[string]map[IssueCode]localizedIssueCopy{
 		IssueReauthorizationRequired:       {"Réglages sensibles modifiés — Session arrêtée", "Démarrez une nouvelle session pour appliquer les changements."},
 		IssueSessionNotStarted:             {"Aucune session en direct active", "Démarrez une session en direct avant d'utiliser la capture vocale ou vérifiez votre modèle IA dans Réglages."},
 		IssueCaptureBackendUnavailable:     {"Capture d'écran indisponible sur ce bureau", "La capture native est indisponible dans cet environnement (sous Linux Wayland vérifiez xdg-desktop-portal et PipeWire ; sous X11 vérifiez DISPLAY). Vous pouvez désactiver le partage d'écran dans Réglages pour le mode voix/texte uniquement."},
+		IssueCaptureTransientBusy:          {"L'écran change — veuillez réessayer", "La fenêtre active ou la disposition des écrans a changé pendant la capture. La vérification s'est arrêtée par sécurité ; réessayez une fois les animations stabilisées."},
 		IssueOfflineSandboxTextOnly:        {"Le sandbox hors ligne accepte uniquement le texte", "Vous êtes en mode d'entraînement sans autorisation. Utilisez le texte ou configurez un fournisseur pour la voix."},
 		IssueCustomHTTPTextOnly:            {"Les modèles HTTP personnalisés n'acceptent que texte et capture", "Ce point de terminaison n'accepte pas l'audio brut. Posez votre question par écrit ou passez à un fournisseur vocal en temps réel."},
 	},

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"image/png"
 	"math"
 	"os"
@@ -403,10 +404,15 @@ func TestSessionCorePTTLeaseMutualExclusionHardDurationAndCommitProvenance(t *te
 		t.Fatalf("expected >=2 IssueTogglePTTTimeout issues (CommitPTT overdue + watchdog), got %d (%v)", timeoutCount, issues)
 	}
 
-	// 5. Concurrent single-slot race across 4 goroutines -> strictly <= 1 active commit succeeds (Pi P2-9).
+	// 5. Concurrent single-slot race across 4 goroutines -> strictly 1 active owner acquires and commits (Pi P2-9).
 	var wg sync.WaitGroup
+	var attemptWg sync.WaitGroup
+	var begunCount atomic.Int32
+	var conflictCount atomic.Int32
 	var totalCommits atomic.Int32
 	barrier := make(chan struct{})
+	allAttempted := make(chan struct{})
+	attemptWg.Add(4)
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
 		go func(idx int) {
@@ -416,18 +422,28 @@ func TestSessionCorePTTLeaseMutualExclusionHardDurationAndCommitProvenance(t *te
 			if idx%2 == 1 {
 				src = PTTSourceGlobalToggle
 			}
-			if tk, e := core.BeginPTT(src); e == nil {
-				time.Sleep(5 * time.Millisecond)
+			tk, e := core.BeginPTT(src)
+			if e == nil {
+				begunCount.Add(1)
+				attemptWg.Done()
+				<-allAttempted
 				if _, ok, _ := core.CommitPTT(context.Background(), src, tk); ok {
 					totalCommits.Add(1)
 				}
+				return
 			}
+			if errors.Is(e, ErrPTTLeaseConflict) {
+				conflictCount.Add(1)
+			}
+			attemptWg.Done()
 		}(i)
 	}
 	close(barrier)
+	attemptWg.Wait()
+	close(allAttempted)
 	wg.Wait()
-	if totalCommits.Load() > 1 {
-		t.Fatalf("simultaneous PTT race allowed >1 commit: got %d", totalCommits.Load())
+	if begunCount.Load() != 1 || conflictCount.Load() != 3 || totalCommits.Load() > 1 {
+		t.Fatalf("simultaneous PTT race invariant failed: begun=%d conflicts=%d commits=%d", begunCount.Load(), conflictCount.Load(), totalCommits.Load())
 	}
 }
 

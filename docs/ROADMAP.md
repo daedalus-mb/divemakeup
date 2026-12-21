@@ -19,7 +19,23 @@
 
 ---
 
-## Current Release — `v0.7.9` (4-Mode Operation Safety, 60fps AI Cursor Companion, Windows MSIX & Pool Hardening, OpenCode Go & macOS Post-Approval Hardening)
+## Current Release — `v0.7.11` (Voice Input & Realtime Reconnect Overhaul + Issue `#18` Browser & macOS Reliability)
+
+- **`v0.7.11`** ([Issue `#18`](https://github.com/web-casa/divemakeup/issues/18)):
+  - **Voice Input & Realtime Reconnect Overhaul**: Hybrid **Tap-to-Talk (`<300ms` latched continuous listening surviving focus switches) + Hold-to-Talk (`>=300ms` release-to-send)** on the floating `LiveBar` with persistent blue `[🎤]` availability in Controlled Execution idle state; explicit 3-stage voice feedback (**Preparing Voice → Live Waveform Listening → Transcribing**) eliminating leading-word clipping and post-speech gaps; silent idle WebSocket retirement + transparent on-demand auto-reconnect across Qwen Omni Realtime, OpenAI Realtime, Gemini Live, and Doubao; automatic Control Center unsaved draft sync on Retry; safe same-vendor Bailian/Qwen key fallback; and strict `IssueCaptureTransientBusy` separation from `IssueNetworkDisconnected`.
+  - **Browser & Multi-Model Planner Reliability (`#18`)**: Shared HTTP + CLI Bridge required-field alias normalization (`url`/`href`/`app`/`app_name`/`target`/`value` → `text` with raw `ValidateOpenURLTarget`/`ValidateOpenAppTarget` enforcement) + atomic micro-batch pre-validation and up to 2 zero-screenshot inline schema-repair retries; bounded non-locking `ErrObservationChanged` retry (`60ms -> 110ms -> 160ms`) and `coldRetryUsed` ordering fix; macOS **Stage Manager** shell-layer (`WindowManager` / `Dock`) filtering with minimal-privilege `"desktop"` launch routing and 2-sample geometry `Bounds` settle verification; macOS **Lockdown Mode** `AXFrontmost` focus-handoff fallback + read-only `LDMGlobalEnabled` diagnostic in the 5-row **Check my computer** self-check; and `220ms` async pointer-click post-verification re-sampling with single soft-unchanged recovery and anti-repeat coordinate circuit-breaker.
+
+---
+
+## Previous Releases — `v0.7.0` – `v0.7.10`
+
+- **`v0.7.10`** (Full-Duplex Voice 4-Piece Guard, 9-Line Scroll Verify, Window Lock, Self-Check, MCP Observe & `SenseVoice-Small int8`):
+  - **Full-Duplex Voice 4-Piece Guard**: Speculative audio/transcript gating until action verification, `0.15` backchannel ducking vs `<15ms` standalone `"Stop"`, echo-discard watchdog preservation, and non-destructive CJK mid-task revision.
+  - **9-Line Directional Scroll Verification & 120ms Settle**: Parallel pixel correlation detecting reversed or no-op scrolls across Retina and rotated displays.
+  - **`One window only` Scope Lock & 5-Row `Check my computer` Self-Diagnostics**: `ipc.MsgSetWindowLock` pins actions to the active window (sanitized `locked_app_label`) with 5-row green-light health checks.
+  - **Chunked Typing Physical-Key Yield & Windows `GetWindowBand` UAC Yield**: Per-16-UTF16-unit takeover checks (`DispatchedRunes`, `ProgressUnconfirmed` anti-replay) and elevated/UAC prompt yield.
+  - **MCP Observe-First (`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`), Cooldown Fallback, Cost HUD & OpenAI `Priority` Tier**: Single-use 30s `SafetyBroker` observation tokens, exponential cooldown fallback on `429`/5xx, and live nanodollar session Cost HUD.
+  - **`SenseVoice-Small int8` (~166 MB) Offline Speech**: Zero-idle-RAM `sherpa-onnx` `v2.0.4` (`Apache-2.0`) + `SenseVoiceSmall` (`FunASR Model License`) over 256-bit Bearer-authenticated loopback `/v1/audio/transcriptions` (Direct builds only).
 
 - **`v0.7.9`** ([Issues #16, #17 & #18](https://github.com/web-casa/divemakeup/issues)):
   - **4-Mode Operation Safety (`Full Auto` for VMs + Friction-Free `AI Auto` + Inline Floating & Approval Switchers)**: New **`Full Auto` (`full_auto`)** tier for VMs & sandboxes (100% zero approval popups across terminal, installs, deletes, cross-app, and unmasked VM password/admin prompts; anti-keystroke physical-pointer confirmation guard; preserves `<15ms` `Esc` / `[■ Stop]` / voice `"Stop"` emergency stop & OS lockscreen fail-closed protection); friction-free **`AI Auto` (`relaxed_safe`)** where everyday app launches (`open_app "Safari"`, `Notes`, `VS Code`), window switching (`Cmd+Tab` / `FocusWindow`), tab close (`Cmd+W`), and multi-app clicks run with zero approval popups even in web-tainted sessions (prompting only for real shells/terminals, payments, destructive deletes, password managers, or full app quit); and instant 1-click 4-mode selector (`Full Auto | AI Auto | Ask First | Read-Only`) on the **first screen of Floating Bar Settings** AND embedded inside the **isolated `dive-approval` dialog** with reactive 8-locale localization.

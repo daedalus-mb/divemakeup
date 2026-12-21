@@ -174,3 +174,151 @@ func TestManagedLocalTokenFilePortBindingAndCleanup(t *testing.T) {
 		t.Fatalf("expected token file removed, stat err=%v", err)
 	}
 }
+
+func TestFallbackSecretKeysForPrimarySameVendorIsolation(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  ProviderConfig
+		want []SecretKey
+	}{
+		// ProviderCustom -> verified official vendor key only.
+		{
+			name: "custom dashscope cn falls back to qwen",
+			cfg:  ProviderConfig{Active: ProviderCustom, CustomBaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"},
+			want: []SecretKey{SecretKeyQwenAPIKey},
+		},
+		{
+			name: "custom dashscope intl falls back to qwen",
+			cfg:  ProviderConfig{Active: ProviderCustom, CustomBaseURL: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"},
+			want: []SecretKey{SecretKeyQwenAPIKey},
+		},
+		{
+			name: "custom openai falls back to openai",
+			cfg:  ProviderConfig{Active: ProviderCustom, CustomBaseURL: "https://api.openai.com/v1"},
+			want: []SecretKey{SecretKeyOpenAIAPIKey},
+		},
+		{
+			name: "custom unknown host has no fallback",
+			cfg:  ProviderConfig{Active: ProviderCustom, CustomBaseURL: "https://proxy.thirdparty.example/v1"},
+			want: nil,
+		},
+		{
+			name: "custom loopback has no fallback",
+			cfg:  ProviderConfig{Active: ProviderCustom, CustomBaseURL: "http://127.0.0.1:11434/v1"},
+			want: nil,
+		},
+		// ProviderQwen -> SecretKeyCustomAPIKey ONLY when CustomBaseURL is official DashScope HTTPS.
+		{
+			name: "qwen with official dashscope cn custom url falls back to custom slot",
+			cfg:  ProviderConfig{Active: ProviderQwen, CustomBaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"},
+			want: []SecretKey{SecretKeyCustomAPIKey},
+		},
+		{
+			name: "qwen with official dashscope intl custom url falls back to custom slot",
+			cfg:  ProviderConfig{Active: ProviderQwen, CustomBaseURL: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"},
+			want: []SecretKey{SecretKeyCustomAPIKey},
+		},
+		{
+			name: "qwen with empty custom url must not fall back",
+			cfg:  ProviderConfig{Active: ProviderQwen, CustomBaseURL: ""},
+			want: nil,
+		},
+		{
+			name: "qwen with openrouter custom url must not fall back",
+			cfg:  ProviderConfig{Active: ProviderQwen, CustomBaseURL: "https://openrouter.ai/api/v1"},
+			want: nil,
+		},
+		{
+			name: "qwen with deepseek custom url must not fall back",
+			cfg:  ProviderConfig{Active: ProviderQwen, CustomBaseURL: "https://api.deepseek.com/v1"},
+			want: nil,
+		},
+		{
+			name: "qwen with openai custom url must not fall back",
+			cfg:  ProviderConfig{Active: ProviderQwen, CustomBaseURL: "https://api.openai.com/v1"},
+			want: nil,
+		},
+		{
+			name: "qwen with loopback custom url must not fall back",
+			cfg:  ProviderConfig{Active: ProviderQwen, CustomBaseURL: "http://127.0.0.1:11434/v1"},
+			want: nil,
+		},
+		{
+			name: "qwen with plain http dashscope custom url must not fall back",
+			cfg:  ProviderConfig{Active: ProviderQwen, CustomBaseURL: "http://dashscope.aliyuncs.com/compatible-mode/v1"},
+			want: nil,
+		},
+		{
+			name: "qwen with spoofed dashscope host must not fall back",
+			cfg:  ProviderConfig{Active: ProviderQwen, CustomBaseURL: "https://dashscope.aliyuncs.com.evil.example/v1"},
+			want: nil,
+		},
+		// ProviderOpenAI / ProviderGemini / ProviderDoubao strictly origin-verified same-vendor only.
+		{
+			name: "openai with official openai custom url falls back to custom slot",
+			cfg:  ProviderConfig{Active: ProviderOpenAI, CustomBaseURL: "https://api.openai.com/v1"},
+			want: []SecretKey{SecretKeyCustomAPIKey},
+		},
+		{
+			name: "openai with dashscope custom url must not fall back",
+			cfg:  ProviderConfig{Active: ProviderOpenAI, CustomBaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"},
+			want: nil,
+		},
+		{
+			name: "gemini with official gemini custom url falls back to custom slot",
+			cfg:  ProviderConfig{Active: ProviderGemini, CustomBaseURL: "https://generativelanguage.googleapis.com/v1beta/openai"},
+			want: []SecretKey{SecretKeyCustomAPIKey},
+		},
+		{
+			name: "gemini with openai custom url must not fall back",
+			cfg:  ProviderConfig{Active: ProviderGemini, CustomBaseURL: "https://api.openai.com/v1"},
+			want: nil,
+		},
+		{
+			name: "doubao never falls back to custom slot even on ark or openspeech",
+			cfg:  ProviderConfig{Active: ProviderDoubao, CustomBaseURL: "https://ark.cn-beijing.volces.com/api/v3"},
+			want: nil,
+		},
+		{
+			name: "doubao openspeech wss has no custom slot fallback",
+			cfg:  ProviderConfig{Active: ProviderDoubao, CustomBaseURL: "https://openspeech.bytedance.com/api/v3"},
+			want: nil,
+		},
+		{
+			name: "mock provider has no fallback",
+			cfg:  ProviderConfig{Active: ProviderMock, CustomBaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"},
+			want: nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := FallbackSecretKeysForPrimary(tc.cfg)
+			if len(got) != len(tc.want) {
+				t.Fatalf("FallbackSecretKeysForPrimary(%+v) = %v, want %v", tc.cfg, got, tc.want)
+			}
+			for i := range tc.want {
+				if got[i] != tc.want[i] {
+					t.Fatalf("FallbackSecretKeysForPrimary(%+v)[%d] = %q, want %q", tc.cfg, i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+
+	// End-to-end verification with ResolveSecretWithFallback for DashScope same-vendor key reuse.
+	store := NewMemorySecretStore()
+	if err := store.Set(SecretKeyCustomAPIKey, []byte("dashscope-saved-in-custom")); err != nil {
+		t.Fatal(err)
+	}
+	qwenSameVendor := ProviderConfig{Active: ProviderQwen, CustomBaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"}
+	got, matched, err := ResolveSecretWithFallback(store, qwenSameVendor.ActiveSecretKey(), FallbackSecretKeysForPrimary(qwenSameVendor)...)
+	if err != nil || matched != SecretKeyCustomAPIKey || !bytes.Equal(got, []byte("dashscope-saved-in-custom")) {
+		t.Fatalf("expected DashScope same-vendor fallback, matched=%q err=%v", matched, err)
+	}
+	ZeroBytes(got)
+
+	qwenCrossVendor := ProviderConfig{Active: ProviderQwen, CustomBaseURL: "https://openrouter.ai/api/v1"}
+	if _, _, err := ResolveSecretWithFallback(store, qwenCrossVendor.ActiveSecretKey(), FallbackSecretKeysForPrimary(qwenCrossVendor)...); !IsSecretMissing(err) {
+		t.Fatalf("cross-vendor custom url must NOT fall back to custom slot, got err=%v", err)
+	}
+}

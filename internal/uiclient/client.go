@@ -166,18 +166,19 @@ type ActionVisualFeedback struct {
 
 // BrokerStatus is the sanitized broker readiness snapshot visible to RoleUI.
 type BrokerStatus struct {
-	SessionID         string
-	Epoch             uint64
-	MonitorHealthy    bool
-	ApprovalReady     bool
-	SupervisorReady   bool
-	Draining          bool
-	LedgerHasOwned    bool
-	ApprovalTier      string
-	WindowLockEnabled bool
-	LockedWindowID    string
-	LockedAppLabel    string
-	ActionVisual      *ActionVisualFeedback
+	SessionID           string
+	Epoch               uint64
+	MonitorHealthy      bool
+	ApprovalReady       bool
+	SupervisorReady     bool
+	Draining            bool
+	LedgerHasOwned      bool
+	ApprovalTier        string
+	WindowLockEnabled   bool
+	LockedWindowID      string
+	LockedAppLabel      string
+	LockdownModeEnabled bool
+	ActionVisual        *ActionVisualFeedback
 }
 
 // TaskItem is a read-only durable task summary for the Native GPU Replay picker.
@@ -826,18 +827,19 @@ func (bc *BrokerReadClient) Status(ctx context.Context) (BrokerStatus, error) {
 		return BrokerStatus{}, err
 	}
 	return BrokerStatus{
-		SessionID:         resp.SessionID,
-		Epoch:             resp.Epoch,
-		MonitorHealthy:    resp.MonitorHealthy,
-		ApprovalReady:     resp.ApprovalReady,
-		SupervisorReady:   resp.SupervisorReady,
-		Draining:          resp.Draining,
-		LedgerHasOwned:    resp.LedgerHasOwned,
-		ApprovalTier:      resp.ApprovalTier,
-		WindowLockEnabled: resp.WindowLockEnabled,
-		LockedWindowID:    resp.LockedWindowID,
-		LockedAppLabel:    sanitizeVisualText(resp.LockedAppLabel, 128),
-		ActionVisual:      sanitizeActionVisualFeedback(resp.ActionVisual),
+		SessionID:           resp.SessionID,
+		Epoch:               resp.Epoch,
+		MonitorHealthy:      resp.MonitorHealthy,
+		ApprovalReady:       resp.ApprovalReady,
+		SupervisorReady:     resp.SupervisorReady,
+		Draining:            resp.Draining,
+		LedgerHasOwned:      resp.LedgerHasOwned,
+		ApprovalTier:        resp.ApprovalTier,
+		WindowLockEnabled:   resp.WindowLockEnabled,
+		LockedWindowID:      resp.LockedWindowID,
+		LockedAppLabel:      sanitizeVisualText(resp.LockedAppLabel, 128),
+		LockdownModeEnabled: resp.LockdownModeEnabled,
+		ActionVisual:        sanitizeActionVisualFeedback(resp.ActionVisual),
 	}, nil
 }
 

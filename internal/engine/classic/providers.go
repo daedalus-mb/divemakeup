@@ -85,6 +85,7 @@ const (
 Return ONLY valid JSON matching:
 {"done":false,"summary":"short step summary","thought":"brief reasoning","clarify_question":"","inspect_roi":null,"action":{"kind":"open_url|open_app|move|click|double_click|right_click|drag|scroll|text|press|hotkey|release|focus_window","element_id":0,"x":0,"y":0,"end_x":0,"end_y":0,"delta_x":0,"delta_y":0,"text":"","keys":[],"mouse_button":"","target_window_id":"","summary":""}}
 Or return a bounded single-turn sequence of 1..4 actions inside the current view via "actions":[ ... ] (preferred for deterministic chains like [click search input, text "query", press "return"] or [hotkey ["command","l"], text "https://google.com", press "return"]).
+Required fields: kind="open_url" MUST put the full http:// or https:// URL in "text"; kind="open_app" MUST put the application name in "text"; kind="text" requires non-empty "text"; kind="press" or "hotkey" requires non-empty "keys"; kind="focus_window" requires "target_window_id".
 Prefer {"kind":"open_url","text":"https://..."} to open any HTTP/HTTPS URL directly in 1 step instead of multiple Spotlight/hotkey steps.
 Prefer {"kind":"open_app","text":"App Name"} to launch or switch to an application directly in 1 step. When falling back to OS launchers: on macOS prefer "hotkey" with ["command","space"] (Spotlight), then "text" with the app name, then "hotkey" with ["return"]; on Windows prefer "hotkey" with ["win"] (Start search), then "text" with the app name, then "hotkey" with ["return"].
 When "Interactive Controls" are listed, prefer setting 1-based "element_id" on pointer actions (click, double_click, right_click, move) to hit the exact control center.
@@ -116,6 +117,7 @@ type PlanRequest struct {
 	InspectJPEG      []byte                   // Optional 2x zoomed privacy-checked crop from a read-only inspect step (v0.5.3).
 	InspectTransform *grounding.ZoomTransform // Exact mapping of InspectJPEG back to full-frame pixels.
 	AdvisoryHint     string                   // Optional non-authoritative harness advisory (e.g. unchanged screen after verified step).
+	OmitScreenshot   bool                     // When true (e.g. inline schema-repair retry), planners MUST omit screenshots.
 }
 
 // PlanDecision is the bounded single step or micro-batch (1..4 actions) returned by a Classic planner.
@@ -162,41 +164,6 @@ type Planner interface {
 	Plan(ctx context.Context, req PlanRequest) (PlanDecision, error)
 }
 
-type jsonActionWire struct {
-	Kind           string   `json:"kind"`
-	ElementID      int      `json:"element_id,omitempty"`
-	X              float64  `json:"x,omitempty"`
-	Y              float64  `json:"y,omitempty"`
-	EndX           float64  `json:"end_x,omitempty"`
-	EndY           float64  `json:"end_y,omitempty"`
-	DeltaX         float64  `json:"delta_x,omitempty"`
-	DeltaY         float64  `json:"delta_y,omitempty"`
-	Text           string   `json:"text,omitempty"`
-	Keys           []string `json:"keys,omitempty"`
-	MouseButton    string   `json:"mouse_button,omitempty"`
-	TargetWindowID string   `json:"target_window_id,omitempty"`
-	DisplayID      string   `json:"display_id,omitempty"`
-	Summary        string   `json:"summary,omitempty"`
-}
-
-type jsonInspectROIWire struct {
-	X      float64 `json:"x"`
-	Y      float64 `json:"y"`
-	Width  float64 `json:"width"`
-	Height float64 `json:"height"`
-}
-
-type jsonPlanWire struct {
-	Done            bool                `json:"done"`
-	Summary         string              `json:"summary"`
-	Thought         string              `json:"thought,omitempty"`
-	ClarifyQuestion string              `json:"clarify_question,omitempty"`
-	Refused         bool                `json:"refused,omitempty"`
-	InspectROI      *jsonInspectROIWire `json:"inspect_roi,omitempty"`
-	Action          *jsonActionWire     `json:"action,omitempty"`
-	Actions         []jsonActionWire    `json:"actions,omitempty"`
-}
-
 const maxPlannerTextRunes = 512
 
 // sanitizePlannerText validates UTF-8, strips control characters, and caps planner-authored
@@ -222,76 +189,6 @@ func sanitizePlannerText(raw string) string {
 		return string(runes[:maxPlannerTextRunes])
 	}
 	return clean
-}
-
-func (a jsonActionWire) toDomainAction() (domain.Action, error) {
-	kind := strings.TrimSpace(a.Kind)
-	if kind == "" {
-		return domain.Action{}, errors.New("classic: planner returned action without kind")
-	}
-	return domain.Action{
-		Kind:           domain.ActionKind(kind),
-		TargetPoint:    domain.Point{X: a.X, Y: a.Y},
-		EndPoint:       domain.Point{X: a.EndX, Y: a.EndY},
-		DeltaX:         a.DeltaX,
-		DeltaY:         a.DeltaY,
-		Text:           a.Text,
-		Keys:           a.Keys,
-		MouseButton:    strings.TrimSpace(a.MouseButton),
-		TargetWindowID: strings.TrimSpace(a.TargetWindowID),
-		DisplayID:      strings.TrimSpace(a.DisplayID),
-		Summary:        sanitizePlannerText(a.Summary),
-	}, nil
-}
-
-func (w jsonPlanWire) toDecision() (PlanDecision, error) {
-	dec := PlanDecision{
-		Done:            w.Done,
-		Summary:         sanitizePlannerText(w.Summary),
-		Thought:         sanitizePlannerText(w.Thought),
-		ClarifyQuestion: sanitizePlannerText(w.ClarifyQuestion),
-		Refused:         w.Refused,
-	}
-	if dec.Done || dec.ClarifyQuestion != "" || dec.Refused {
-		return dec, nil
-	}
-	if w.InspectROI != nil {
-		roi := domain.Rect{X: w.InspectROI.X, Y: w.InspectROI.Y, Width: w.InspectROI.Width, Height: w.InspectROI.Height}
-		if !roi.Valid() {
-			return PlanDecision{}, errors.New("classic: planner returned invalid inspect_roi")
-		}
-		dec.InspectROI = &roi
-		return dec, nil
-	}
-	if len(w.Actions) > 0 {
-		limit := min(len(w.Actions), MaxBatchActions)
-		dec.Actions = make([]domain.Action, 0, limit)
-		dec.ActionElementIDs = make([]int, 0, limit)
-		for i := 0; i < limit; i++ {
-			act, err := w.Actions[i].toDomainAction()
-			if err != nil {
-				return PlanDecision{}, err
-			}
-			dec.Actions = append(dec.Actions, act)
-			dec.ActionElementIDs = append(dec.ActionElementIDs, w.Actions[i].ElementID)
-		}
-		first := dec.Actions[0]
-		dec.Action = &first
-		dec.TargetElementID = dec.ActionElementIDs[0]
-		return dec, nil
-	}
-	if w.Action == nil || strings.TrimSpace(w.Action.Kind) == "" {
-		return PlanDecision{}, errors.New("classic: planner returned done=false without a valid action")
-	}
-	act, err := w.Action.toDomainAction()
-	if err != nil {
-		return PlanDecision{}, err
-	}
-	dec.Action = &act
-	dec.TargetElementID = w.Action.ElementID
-	dec.Actions = []domain.Action{act}
-	dec.ActionElementIDs = []int{w.Action.ElementID}
-	return dec, nil
 }
 
 func newHardenedHTTPClient(timeout time.Duration) *http.Client {
@@ -324,15 +221,8 @@ func buildUserPromptText(req PlanRequest) string {
 	w := req.Observation.ActiveWindow
 	fmt.Fprintf(&b, "Active Window: id=%q app=%q title=%q bounds=(%.0f,%.0f %.0fx%.0f)\n",
 		w.WindowID, w.AppID, w.Title, w.Bounds.X, w.Bounds.Y, w.Bounds.Width, w.Bounds.Height)
-	if len(req.AXElements) > 0 {
-		b.WriteString("Interactive Controls (use element_id or x,y):\n")
-		for i, el := range req.AXElements {
-			c := el.Center()
-			role := sanitizePlannerText(el.Role)
-			name := sanitizePlannerText(el.Name)
-			fmt.Fprintf(&b, "  [%d] role=%q name=%q center=(%.0f,%.0f) focused=%t\n",
-				i+1, role, name, c.X, c.Y, el.Focused)
-		}
+	if tbl := FormatAXElementsTable(req.AXElements); tbl != "" {
+		b.WriteString(tbl)
 	}
 	if len(req.History) > 0 {
 		b.WriteString("Recent Steps:\n")
@@ -359,7 +249,7 @@ func buildUserPromptText(req PlanRequest) string {
 }
 
 func selectPlannerImageJPEG(req PlanRequest) []byte {
-	if req.Observation.SelfPolluted {
+	if req.OmitScreenshot || req.Observation.SelfPolluted {
 		return nil
 	}
 	if len(req.InspectJPEG) > 0 {
@@ -776,13 +666,9 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 		return PlanDecision{}, errors.New("classic openai: empty completion content")
 	}
 
-	var wire jsonPlanWire
-	if err := json.Unmarshal([]byte(extractPlannerJSON(rawPlan)), &wire); err != nil {
-		return PlanDecision{}, fmt.Errorf("classic openai: decode plan JSON: %w", err)
-	}
-	dec, err := wire.toDecision()
+	dec, err := ParsePlanJSON(rawPlan)
 	if err != nil {
-		return PlanDecision{}, err
+		return PlanDecision{}, fmt.Errorf("classic openai: %w", err)
 	}
 	if len(extraContent) > 0 {
 		dec.ExtraContent = append(json.RawMessage(nil), extraContent...)
@@ -930,18 +816,18 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 				"input_schema": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"kind":             map[string]string{"type": "string"},
-						"element_id":       map[string]string{"type": "integer"},
-						"x":                map[string]string{"type": "number"},
-						"y":                map[string]string{"type": "number"},
-						"end_x":            map[string]string{"type": "number"},
-						"end_y":            map[string]string{"type": "number"},
-						"delta_x":          map[string]string{"type": "number"},
-						"delta_y":          map[string]string{"type": "number"},
-						"text":             map[string]string{"type": "string"},
-						"keys":             map[string]any{"type": "array", "items": map[string]string{"type": "string"}},
+						"kind":             map[string]string{"type": "string", "description": "One of: open_url, open_app, move, click, double_click, right_click, drag, scroll, text, press, hotkey, release, focus_window."},
+						"element_id":       map[string]string{"type": "integer", "description": "Optional 1-based interactive control ID from the Interactive Controls table."},
+						"x":                map[string]string{"type": "number", "description": "Target X coordinate."},
+						"y":                map[string]string{"type": "number", "description": "Target Y coordinate."},
+						"end_x":            map[string]string{"type": "number", "description": "Drag end X coordinate."},
+						"end_y":            map[string]string{"type": "number", "description": "Drag end Y coordinate."},
+						"delta_x":          map[string]string{"type": "number", "description": "Horizontal scroll delta (non-zero for horizontal scroll)."},
+						"delta_y":          map[string]string{"type": "number", "description": "Vertical scroll delta (non-zero for vertical scroll)."},
+						"text":             map[string]string{"type": "string", "description": "Required payload: for kind=\"open_url\" put the full https://... (or http://...) URL here; for kind=\"open_app\" put the application name here; for kind=\"text\" put the exact text to type here."},
+						"keys":             map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "description": "Required non-empty key list for kind=\"press\" or kind=\"hotkey\"."},
 						"mouse_button":     map[string]string{"type": "string"},
-						"target_window_id": map[string]string{"type": "string"},
+						"target_window_id": map[string]string{"type": "string", "description": "Required window ID for kind=\"focus_window\"."},
 						"summary":          map[string]string{"type": "string"},
 					},
 					"required": []string{"kind"},
@@ -1062,7 +948,7 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 					Summary string  `json:"summary"`
 				}
 				if err := json.Unmarshal(blk.Input, &insp); err != nil {
-					return PlanDecision{}, fmt.Errorf("classic anthropic: decode inspect_region: %w", err)
+					return PlanDecision{}, fmt.Errorf("classic anthropic: %w", &SchemaValidationError{Reason: fmt.Sprintf("decode inspect_region: %v", err)})
 				}
 				return jsonPlanWire{
 					Summary: insp.Summary,
@@ -1079,20 +965,24 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 					Summary string `json:"summary"`
 				}
 				if err := json.Unmarshal(blk.Input, &fin); err != nil {
-					return PlanDecision{}, fmt.Errorf("classic anthropic: decode finish_task: %w", err)
+					return PlanDecision{}, fmt.Errorf("classic anthropic: %w", &SchemaValidationError{Reason: fmt.Sprintf("decode finish_task: %v", err)})
 				}
 				return PlanDecision{Done: true, Summary: sanitizePlannerText(fin.Summary), Thought: sanitizePlannerText(thought)}, nil
 			case "desktop_action":
 				var act jsonActionWire
 				if err := json.Unmarshal(blk.Input, &act); err != nil {
-					return PlanDecision{}, fmt.Errorf("classic anthropic: decode desktop_action: %w", err)
+					return PlanDecision{}, fmt.Errorf("classic anthropic: %w", &SchemaValidationError{Reason: fmt.Sprintf("decode desktop_action: %v", err)})
 				}
-				return jsonPlanWire{
+				dec, err := (jsonPlanWire{
 					Done:    false,
 					Summary: act.Summary,
 					Thought: thought,
 					Action:  &act,
-				}.toDecision()
+				}).toDecision()
+				if err != nil {
+					return PlanDecision{}, fmt.Errorf("classic anthropic: %w", err)
+				}
+				return dec, nil
 			}
 		}
 	}
@@ -1330,9 +1220,9 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 		return PlanDecision{}, errors.New("classic openai_responses: empty output_text")
 	}
 
-	var wire jsonPlanWire
-	if err := json.Unmarshal([]byte(extractPlannerJSON(txt)), &wire); err != nil {
-		return PlanDecision{}, fmt.Errorf("classic openai_responses: decode plan JSON: %w", err)
+	dec, err := ParsePlanJSON(txt)
+	if err != nil {
+		return PlanDecision{}, fmt.Errorf("classic openai_responses: %w", err)
 	}
-	return wire.toDecision()
+	return dec, nil
 }

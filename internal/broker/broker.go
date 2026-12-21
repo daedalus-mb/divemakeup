@@ -227,12 +227,13 @@ func sanitizeActionReason(reason string) string {
 }
 
 type approvalTarget struct {
-	Window          domain.WindowIdentity
-	DisplayRevision uint64
-	TargetRevision  uint64
-	RegionDigest    string
-	BeforeFrame     *image.RGBA
-	Layout          domain.CompositionLayout
+	Window               domain.WindowIdentity
+	DisplayRevision      uint64
+	TargetRevision       uint64
+	RegionDigest         string
+	BeforeFrame          *image.RGBA
+	Layout               domain.CompositionLayout
+	DesktopActionAllowed *bool
 }
 
 type pendingChallenge struct {
@@ -285,6 +286,7 @@ type SafetyBroker struct {
 	maxTrackedActions      int
 	nowFn                  func() time.Time
 	physicalCoords         bool
+	lockdownModeEnabled    bool
 
 	policyRevision   atomic.Uint64
 	monitorHealthy   atomic.Bool
@@ -352,6 +354,7 @@ type Config struct {
 	MaxPendingChallenges   int
 	MaxTrackedActions      int
 	RelaxedApproval        bool
+	LockdownModeEnabled    bool
 	NowFn                  func() time.Time
 }
 
@@ -438,6 +441,7 @@ func NewSafetyBroker(cfg Config) (*SafetyBroker, error) {
 		maxTrackedActions:      cfg.MaxTrackedActions,
 		nowFn:                  nowFn,
 		physicalCoords:         domain.DesktopUsesPhysicalCoords(runtime.GOOS),
+		lockdownModeEnabled:    cfg.LockdownModeEnabled,
 		challenges:             make(map[string]*pendingChallenge),
 		actions:                make(map[string]actionRecord),
 		approvalPolicy:         NewApprovalPolicyController(),
@@ -1421,6 +1425,9 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 			return b.rejected(proposal, err.Error()), err
 		}
 	}
+	// Capture desktop launcher allowlist verdict BEFORE CanonicalizeActionKeysStrict aliases
+	// "super"/"meta" to "cmd" or deduplicates repeated modifiers like ["cmd","command","space"].
+	rawDesktopAllowed := isDesktopAllowedAction(proposal.Action)
 	if len(proposal.Action.Keys) > 0 {
 		canonKeys, err := domain.CanonicalizeActionKeysStrict(proposal.Action.Keys, "")
 		if err != nil {
@@ -1545,7 +1552,7 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 	}
 
 	// Perform live observation & risk evaluation WITHOUT holding b.mu or b.dispatchMu.
-	obs, err := b.verifyTarget(ctx, proposal, nil)
+	obs, err := b.verifyTargetWithOpts(ctx, proposal, nil, false, false, &rawDesktopAllowed)
 	if err != nil {
 		return failReserved(err.Error(), err)
 	}
@@ -1645,12 +1652,13 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 		}
 
 		target := approvalTarget{
-			Window:          targetWin,
-			DisplayRevision: obs.DisplayRevision,
-			TargetRevision:  obs.TargetRevision,
-			RegionDigest:    obs.TargetRegionDigest,
-			BeforeFrame:     beforeFrame,
-			Layout:          cloneLayout(obs.Layout),
+			Window:               targetWin,
+			DisplayRevision:      obs.DisplayRevision,
+			TargetRevision:       obs.TargetRevision,
+			RegionDigest:         obs.TargetRegionDigest,
+			BeforeFrame:          beforeFrame,
+			Layout:               cloneLayout(obs.Layout),
+			DesktopActionAllowed: &rawDesktopAllowed,
 		}
 		prompt, err := b.mintChallenge(proposal, target, obs.Layout, policyRev, leaseGen, riskEval.EffectiveRisk, floorVerdict.NeedsHand, irreversible)
 		if err != nil {
@@ -1671,12 +1679,13 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 	}
 
 	directTarget := approvalTarget{
-		Window:          targetWin,
-		DisplayRevision: obs.DisplayRevision,
-		TargetRevision:  obs.TargetRevision,
-		RegionDigest:    obs.TargetRegionDigest,
-		BeforeFrame:     beforeFrame,
-		Layout:          cloneLayout(obs.Layout),
+		Window:               targetWin,
+		DisplayRevision:      obs.DisplayRevision,
+		TargetRevision:       obs.TargetRevision,
+		RegionDigest:         obs.TargetRegionDigest,
+		BeforeFrame:          beforeFrame,
+		Layout:               cloneLayout(obs.Layout),
+		DesktopActionAllowed: &rawDesktopAllowed,
 	}
 	res, err := b.dispatch(ctx, proposal, &directTarget, policyRev, leaseGen, irreversible, false, false, time.Time{})
 	var esc *repeatClickEscalationError
@@ -1924,7 +1933,7 @@ func (b *SafetyBroker) checkGlobalGates(proposal domain.ActionProposal) error {
 }
 
 func (b *SafetyBroker) verifyTarget(ctx context.Context, proposal domain.ActionProposal, expected *approvalTarget) (domain.ObservationSnapshot, error) {
-	return b.verifyTargetWithOpts(ctx, proposal, expected, false, false)
+	return b.verifyTargetWithOpts(ctx, proposal, expected, false, false, nil)
 }
 
 func (b *SafetyBroker) verifyTargetWithOpts(
@@ -1933,6 +1942,7 @@ func (b *SafetyBroker) verifyTargetWithOpts(
 	expected *approvalTarget,
 	fromApproval bool,
 	deferPixelDigestToPatch bool,
+	desktopAllowedOverride *bool,
 ) (domain.ObservationSnapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return domain.ObservationSnapshot{}, fmt.Errorf("%w: %v", ErrTargetVerification, err)
@@ -2022,6 +2032,72 @@ func (b *SafetyBroker) verifyTargetWithOpts(
 		return obs, nil
 	}
 	if obs.ActiveWindow.WindowID == "" || obs.ActiveWindow.PID <= 0 || obs.ActiveWindow.ProcessStartUnixNano <= 0 {
+		if isDesktopPseudoWindow(obs.ActiveWindow) {
+			// Explicit minimal-privilege rule for macOS Stage Manager / empty-desktop pseudo-target:
+			// permit ONLY non-pointer desktop-launching actions when lockscreen, secure input,
+			// sensitive app, occluding modal (even in full_auto), and single-window lock are all clear.
+			if isLockscreenWindow(obs.ActiveWindow) ||
+				obs.ActiveWindow.IsSecureInput ||
+				obs.ActiveWindow.SensitiveApp ||
+				obs.TopModalWindow != nil {
+				return domain.ObservationSnapshot{}, fmt.Errorf("%w: desktop target blocked by security or modal state", ErrTargetVerification)
+			}
+			if b.WindowLock().Enabled {
+				return domain.ObservationSnapshot{}, fmt.Errorf("%w: active window drifted outside locked scope", ErrWindowLockFocusDrifted)
+			}
+			desktopOK := isDesktopAllowedAction(proposal.Action)
+			if desktopAllowedOverride != nil {
+				desktopOK = *desktopAllowedOverride
+			} else if expected != nil && expected.DesktopActionAllowed != nil {
+				desktopOK = *expected.DesktopActionAllowed
+			}
+			if !desktopOK {
+				return domain.ObservationSnapshot{}, fmt.Errorf("%w: action %q is not permitted on desktop target", ErrTargetVerification, proposal.Action.Kind)
+			}
+			if proposal.Action.TargetWindowID != "" && proposal.Action.TargetWindowID != "desktop" {
+				return domain.ObservationSnapshot{}, fmt.Errorf("%w: active window does not match requested target window", ErrTargetVerification)
+			}
+			if proposal.DisplayRevision != 0 && obs.DisplayRevision != proposal.DisplayRevision {
+				return domain.ObservationSnapshot{}, fmt.Errorf("%w: display topology revision changed", ErrTargetVerification)
+			}
+			if proposal.TargetRevision != 0 && obs.TargetRevision != proposal.TargetRevision {
+				return domain.ObservationSnapshot{}, fmt.Errorf("%w: target window revision changed", ErrTargetVerification)
+			}
+			if d := strings.TrimSpace(proposal.Action.DisplayID); d != "" && len(obs.Layout.Tiles) > 0 {
+				if err := obs.Layout.Validate(); err != nil {
+					return domain.ObservationSnapshot{}, fmt.Errorf("%w: invalid composition layout: %v", ErrTargetVerification, err)
+				}
+				foundDisplay := false
+				for _, tile := range obs.Layout.Tiles {
+					if tile.DisplayID == d {
+						foundDisplay = true
+						break
+					}
+				}
+				if !foundDisplay {
+					return domain.ObservationSnapshot{}, fmt.Errorf("%w: display %q not in authorized layout", ErrTargetVerification, d)
+				}
+			}
+			if expected != nil {
+				if !isDesktopPseudoWindow(expected.Window) {
+					return domain.ObservationSnapshot{}, fmt.Errorf("%w: target window instance changed before dispatch", ErrTargetVerification)
+				}
+				if obs.DisplayRevision != expected.DisplayRevision {
+					return domain.ObservationSnapshot{}, fmt.Errorf("%w: target display/revision drifted before dispatch", ErrTargetVerification)
+				}
+				if fromApproval {
+					if obs.TargetRevision < expected.TargetRevision {
+						return domain.ObservationSnapshot{}, fmt.Errorf("%w: target display/revision drifted before dispatch", ErrTargetVerification)
+					}
+				} else if obs.TargetRevision != expected.TargetRevision {
+					return domain.ObservationSnapshot{}, fmt.Errorf("%w: target display/revision drifted before dispatch", ErrTargetVerification)
+				}
+				if !deferPixelDigestToPatch && obs.TargetRegionDigest != expected.RegionDigest {
+					return domain.ObservationSnapshot{}, fmt.Errorf("%w: target display/revision/visual digest drifted before dispatch", ErrTargetVerification)
+				}
+			}
+			return obs, nil
+		}
 		return domain.ObservationSnapshot{}, fmt.Errorf("%w: incomplete active window identity", ErrTargetVerification)
 	}
 	if obs.ActiveWindow.Integrity == domain.IntegrityUnknown || obs.ActiveWindow.Integrity >= domain.IntegrityHigh {
@@ -2218,7 +2294,7 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 		// Check strict post-approval observation freshness: when fromApproval is true, obs MUST be
 		// captured strictly at or after approvedAt (zero pre-approval cache reuse; Codex P1-4).
 		verifyFresh := func(sctx context.Context) (domain.ObservationSnapshot, error) {
-			obs, err := b.verifyTargetWithOpts(sctx, proposal, expected, fromApproval, usePatchVerify)
+			obs, err := b.verifyTargetWithOpts(sctx, proposal, expected, fromApproval, usePatchVerify, nil)
 			if err != nil {
 				return domain.ObservationSnapshot{}, err
 			}
@@ -2818,6 +2894,99 @@ func isLockscreenWindow(win domain.WindowIdentity) bool {
 	return domain.IsOSLockscreenWindow(win)
 }
 
+func isDesktopPseudoWindow(win domain.WindowIdentity) bool {
+	return win.WindowID == "desktop" &&
+		win.PID == 0 &&
+		win.ProcessStartUnixNano == 0 &&
+		win.Integrity == domain.IntegrityMedium
+}
+
+func isDesktopAllowedAction(act domain.Action) bool {
+	switch act.Kind {
+	case domain.ActionOpenApp, domain.ActionOpenURL:
+		return true
+	case domain.ActionHotkey:
+		return isDesktopLauncherHotkey(act)
+	default:
+		return false
+	}
+}
+
+// isDesktopLauncherHotkey restricts ActionHotkey on the "desktop" (PID == 0) pseudo-target
+// strictly to non-held canonical 2-key global OS launcher shortcuts.
+func isDesktopLauncherHotkey(act domain.Action) bool {
+	if act.Hold || len(act.Keys) != 2 {
+		return false
+	}
+	k0 := strings.ToLower(strings.TrimSpace(act.Keys[0]))
+	k1 := strings.ToLower(strings.TrimSpace(act.Keys[1]))
+	if k0 == "" || k1 == "" || k0 == k1 {
+		return false
+	}
+
+	const (
+		modNone = iota
+		modCmd
+		modSuperWin
+		modCtrl
+		modAlt
+	)
+	var modKind int
+	var prim string
+	for _, k := range [2]string{k0, k1} {
+		switch k {
+		case "cmd", "command":
+			if modKind != modNone {
+				return false
+			}
+			modKind = modCmd
+		case "meta", "super", "win", "windows":
+			if modKind != modNone {
+				return false
+			}
+			modKind = modSuperWin
+		case "ctrl", "control":
+			if modKind != modNone {
+				return false
+			}
+			modKind = modCtrl
+		case "alt", "option":
+			if modKind != modNone {
+				return false
+			}
+			modKind = modAlt
+		case "space", "f2", "r", "s":
+			if prim != "" {
+				return false
+			}
+			prim = k
+		default:
+			return false
+		}
+	}
+	if modKind == modNone || prim == "" {
+		return false
+	}
+	switch prim {
+	case "space":
+		return modKind == modCmd || modKind == modSuperWin || modKind == modCtrl || modKind == modAlt
+	case "f2":
+		return modKind == modAlt
+	case "r", "s":
+		return runtime.GOOS != "darwin" && modKind == modSuperWin
+	default:
+		return false
+	}
+}
+
+// LockdownModeEnabled reports the read-only host macOS Lockdown Mode diagnostic flag.
+func (b *SafetyBroker) LockdownModeEnabled() bool {
+	if b == nil {
+		return false
+	}
+	return b.lockdownModeEnabled
+}
+
 func mapDesktopPointToFramePixel(p domain.ActionProposal, layout domain.CompositionLayout, bounds image.Rectangle, physicalSpace bool) (domain.Point, bool) {
 	pt := p.Action.TargetPoint
 	if !pt.Valid() || bounds.Empty() || layout.Validate() != nil {
@@ -3027,7 +3196,7 @@ func (b *SafetyBroker) waitForPostApprovalFocus(
 			}
 			return fmt.Errorf("%w: %v", ErrTargetVerification, err)
 		}
-		_, err := b.verifyTargetWithOpts(waitCtx, proposal, expected, true, deferPixelDigest)
+		_, err := b.verifyTargetWithOpts(waitCtx, proposal, expected, true, deferPixelDigest, nil)
 		if err == nil {
 			return nil
 		}
