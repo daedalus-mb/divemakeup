@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -326,8 +327,13 @@ func TestV079SubmitApprovalSetSafetyModeAndStructuredMetadata(t *testing.T) {
 	pMu.Lock()
 	p1 := lastPrompt
 	pMu.Unlock()
+	wantTarget := "https://shop.example.com/*"
+	if runtime.GOOS == "darwin" {
+		// On darwin, com.apple.Safari resolves via 1A foreground browser inheritance to "Safari".
+		wantTarget = "https://shop.example.com/* (Safari)"
+	}
 	if p1.PrincipalRole != domain.RoleRuntime || p1.ActionKind != domain.ActionOpenURL ||
-		p1.ActionTarget != "https://shop.example.com/*" || strings.Contains(p1.ActionTarget, "checkout") || strings.Contains(p1.ActionTarget, "TOP_SECRET_999") ||
+		p1.ActionTarget != wantTarget || strings.Contains(p1.ActionTarget, "checkout") || strings.Contains(p1.ActionTarget, "TOP_SECRET_999") ||
 		p1.ProposerNote != "Open checkout page" || p1.Lang != "zh" || p1.CurrentSafetyMode != "standard" {
 		t.Fatalf("unexpected structured ApprovalPrompt metadata: %+v", p1)
 	}
