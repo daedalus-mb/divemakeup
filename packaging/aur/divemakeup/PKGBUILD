@@ -23,7 +23,7 @@ options=('!strip' '!debug')
 
 source=("divemakeup-${pkgver}.tar.gz::https://github.com/web-casa/divemakeup/archive/refs/tags/v${pkgver}.tar.gz")
 # Checksum is stamped automatically by scripts/render_aur.sh during tagged GitHub Releases.
-sha256sums=('SKIP')
+sha256sums=('157e557adca541d52158a3956b04ce078b744ecf5316d96085f54e7a5bb7db98')
 
 build() {
   cd "${srcdir}/divemakeup-${pkgver}"

@@ -18,8 +18,8 @@ pkgbase = divemakeup-bin
 	options = !strip
 	options = !debug
 	source_x86_64 = DiveMakeup-0.7.12-linux-amd64-preview.tar.gz::https://github.com/web-casa/divemakeup/releases/download/v0.7.12/DiveMakeup-0.7.12-linux-amd64-preview.tar.gz
-	sha256sums_x86_64 = SKIP
+	sha256sums_x86_64 = 1c28845bfd44c1ec56bfd5261e4132b593700ab7d630ab8afe1dcb7c77fddb10
 	source_aarch64 = DiveMakeup-0.7.12-linux-arm64-preview.tar.gz::https://github.com/web-casa/divemakeup/releases/download/v0.7.12/DiveMakeup-0.7.12-linux-arm64-preview.tar.gz
-	sha256sums_aarch64 = SKIP
+	sha256sums_aarch64 = 7155c896b32f0f569960b270cb0bc32785b4a2e0d069763bf2e7c404f3af1ef5
 
 pkgname = divemakeup-bin
