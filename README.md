@@ -395,6 +395,8 @@ Requires **Go 1.27.5** (`GOTOOLCHAIN=local`). Always launch through `dive-launch
 
 ```bash
 # Build all 7 sibling binaries
+
+[![Spark](https://spark.entire.vc/badges/web-casa-divemakeup/spark.svg?style=flat&theme=orange&metric=none)](https://spark.entire.vc/mcps/web-casa-divemakeup?utm_source=github&utm_medium=readme&utm_campaign=badge&utm_content=flat-orange-none)
 go build -o bin/ ./cmd/...
 
 # Launch Dive Makeup (defaults to read-only M1 Tutor UI; follows OS language across 8 locales)
