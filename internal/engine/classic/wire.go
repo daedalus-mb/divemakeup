@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime"
 	"strings"
 
 	"github.com/web-casa/divemakeup/internal/decision/grounding"
@@ -49,6 +50,7 @@ type ActionWire struct {
 	URL            json.RawMessage `json:"url,omitempty"`
 	Href           json.RawMessage `json:"href,omitempty"`
 	App            json.RawMessage `json:"app,omitempty"`
+	Browser        json.RawMessage `json:"browser,omitempty"`
 	AppName        json.RawMessage `json:"app_name,omitempty"`
 	Application    json.RawMessage `json:"application,omitempty"`
 	Name           json.RawMessage `json:"name,omitempty"`
@@ -103,6 +105,7 @@ func (a *ActionWire) UnmarshalJSON(data []byte) error {
 		URL            json.RawMessage `json:"url,omitempty"`
 		Href           json.RawMessage `json:"href,omitempty"`
 		App            json.RawMessage `json:"app,omitempty"`
+		Browser        json.RawMessage `json:"browser,omitempty"`
 		AppName        json.RawMessage `json:"app_name,omitempty"`
 		Application    json.RawMessage `json:"application,omitempty"`
 		Name           json.RawMessage `json:"name,omitempty"`
@@ -164,6 +167,7 @@ func (a *ActionWire) UnmarshalJSON(data []byte) error {
 		URL:            rw.URL,
 		Href:           rw.Href,
 		App:            rw.App,
+		Browser:        rw.Browser,
 		AppName:        rw.AppName,
 		Application:    rw.Application,
 		Name:           rw.Name,
@@ -253,6 +257,41 @@ func (a ActionWire) resolveText() string {
 	return a.Text
 }
 
+// resolveOpenURLBrowser extracts and validates the raw optional browser target field for open_url.
+// Non-null non-string JSON values or conflicting browser families fail closed with *SchemaValidationError.
+// The returned string is kept unmodified so domain.ValidateOpenURLBrowserTarget validates it strictly.
+func (a ActionWire) resolveOpenURLBrowser() (string, error) {
+	if domain.ActionKind(strings.TrimSpace(a.Kind)) != domain.ActionOpenURL {
+		return "", nil
+	}
+	candidates := []json.RawMessage{a.App, a.Browser, a.AppName, a.Application}
+	first := ""
+	for _, raw := range candidates {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			continue
+		}
+		if trimmed[0] != '"' {
+			return "", &SchemaValidationError{Reason: "open_url browser field must be a string"}
+		}
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return "", &SchemaValidationError{Reason: "open_url browser field must be a string"}
+		}
+		if strings.TrimSpace(s) == "" {
+			continue
+		}
+		if first == "" {
+			first = s
+			continue
+		}
+		if !strings.EqualFold(first, s) && !domain.SameBrowserFamily(first, s) {
+			return "", &SchemaValidationError{Reason: "open_url has conflicting browser fields"}
+		}
+	}
+	return first, nil
+}
+
 // ToDomainAction converts ActionWire into a domain.Action with raw alias fallback on Text.
 func (a ActionWire) ToDomainAction() (domain.Action, error) {
 	return a.toDomainAction()
@@ -262,6 +301,14 @@ func (a ActionWire) toDomainAction() (domain.Action, error) {
 	kind := strings.TrimSpace(a.Kind)
 	if kind == "" {
 		return domain.Action{}, &SchemaValidationError{Reason: "action is missing required field \"kind\""}
+	}
+	var app string
+	if domain.ActionKind(kind) == domain.ActionOpenURL {
+		var err error
+		app, err = a.resolveOpenURLBrowser()
+		if err != nil {
+			return domain.Action{}, err
+		}
 	}
 	if a.wireDecoded {
 		switch domain.ActionKind(kind) {
@@ -302,6 +349,7 @@ func (a ActionWire) toDomainAction() (domain.Action, error) {
 		DeltaX:         a.DeltaX,
 		DeltaY:         a.DeltaY,
 		Text:           a.resolveText(),
+		App:            app,
 		Keys:           a.Keys,
 		MouseButton:    strings.TrimSpace(a.MouseButton),
 		TargetWindowID: strings.TrimSpace(a.TargetWindowID),
@@ -420,6 +468,11 @@ func validatePlannedActionFields(act domain.Action, elemID int, bi int, maxAX in
 		if _, err := domain.ValidateOpenURLTarget(act.Text); err != nil {
 			return &SchemaValidationError{Reason: fmt.Sprintf("action[%d] open_url has invalid target in \"text\": %v", bi, err)}
 		}
+		if strings.TrimSpace(act.App) != "" {
+			if _, err := domain.ValidateOpenURLBrowserTarget(act.App, runtime.GOOS); err != nil {
+				return &SchemaValidationError{Reason: fmt.Sprintf("action[%d] open_url has invalid browser in \"app\": %v", bi, err)}
+			}
+		}
 	case domain.ActionOpenApp:
 		if strings.TrimSpace(act.Text) == "" {
 			return &SchemaValidationError{Reason: fmt.Sprintf("action[%d] open_app requires non-empty application name in \"text\"", bi)}
@@ -455,6 +508,9 @@ func validatePlannedActionFields(act domain.Action, elemID int, bi int, maxAX in
 			}
 		}
 	case domain.ActionDrag:
+		if elemID != 0 {
+			return &SchemaValidationError{Reason: fmt.Sprintf("action[%d] drag does not accept element_id; specify explicit x, y, end_x, and end_y coordinates", bi)}
+		}
 		if !isFiniteFloat(act.TargetPoint.X) || !isFiniteFloat(act.TargetPoint.Y) ||
 			!isFiniteFloat(act.EndPoint.X) || !isFiniteFloat(act.EndPoint.Y) {
 			return &SchemaValidationError{Reason: fmt.Sprintf("action[%d] drag requires finite x, y, end_x, and end_y coordinates", bi)}
@@ -504,7 +560,7 @@ func validatePlannedBatch(actions []domain.Action, elemIDs []int, maxAX int) err
 func formatSchemaRepairHint(err error) string {
 	detail := sanitizePlannerText(err.Error())
 	return fmt.Sprintf(
-		"Schema repair required (previous reply rejected before execution): %s. Return ONLY valid JSON matching the schema with all required fields: kind=\"open_url\" puts full http/https URL in \"text\"; kind=\"open_app\" puts valid application name in \"text\"; kind=\"text\" requires non-empty \"text\"; kind=\"press\"/\"hotkey\" require non-empty \"keys\"; kind=\"focus_window\" requires \"target_window_id\"; pointer/drag/scroll require explicit finite x,y when element_id is omitted (plus end_x,end_y for drag and non-zero delta_x/delta_y for scroll); \"actions\" length must be 1..%d.",
+		"Schema repair required (previous reply rejected before execution): %s. Return ONLY valid JSON matching the schema with all required fields: kind=\"open_url\" puts full http/https URL in \"text\" (and optional target browser name in \"app\"); kind=\"open_app\" puts valid application name in \"text\"; kind=\"text\" requires non-empty \"text\"; kind=\"press\"/\"hotkey\" require non-empty \"keys\"; kind=\"focus_window\" requires \"target_window_id\"; pointer/drag/scroll require explicit finite x,y when element_id is omitted (plus end_x,end_y for drag and non-zero delta_x/delta_y for scroll); \"actions\" length must be 1..%d.",
 		detail, MaxBatchActions,
 	)
 }

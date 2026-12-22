@@ -130,6 +130,7 @@ type WindowIdentity struct {
 	PID                  int
 	ProcessStartUnixNano int64
 	AppID                string
+	BundleID             string // Optional trusted-root bundle identifier or executable basename (immune to display-name localization and X11 WM_CLASS spoofing; "untrusted:<name>" outside trusted install roots).
 	Title                string
 	Bounds               Rect
 	Integrity            IntegrityLevel
@@ -231,10 +232,17 @@ type Action struct {
 	DeltaY         float64
 	Speed          SpeedPreset
 	Text           string
-	Keys           []string
-	MouseButton    string
-	Hold           bool
-	TargetWindowID string
+	// App optionally specifies a validated allowlisted target browser for ActionOpenURL.
+	// Must be empty for all non-ActionOpenURL actions (enforced fail-closed by SafetyBroker).
+	App string
+	// DisableBrowserInheritance instructs SafetyBroker NOT to inherit the active foreground browser
+	// when ActionOpenURL has App == "" (used when the user prompt contains browser negation or
+	// multi-browser ambiguity). Must be false on non-ActionOpenURL or when App != "".
+	DisableBrowserInheritance bool
+	Keys                      []string
+	MouseButton               string
+	Hold                      bool
+	TargetWindowID            string
 	// TargetPID is strictly broker-authoritative (stamped by SafetyBroker after target verification
 	// and before approval digest minting); proposers MUST leave it 0 (validateActionSyntax rejects non-zero).
 	TargetPID    int

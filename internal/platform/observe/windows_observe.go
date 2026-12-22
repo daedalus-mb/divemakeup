@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -725,12 +726,13 @@ func inspectWindow(hwnd uintptr) (domain.WindowIdentity, bool) {
 	_, _, _ = procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&titleBuf[0])), uintptr(len(titleBuf)))
 	title := windows.UTF16ToString(titleBuf[:])
 
-	appID, startNano, integrity := inspectProcess(uint32(pid))
+	appID, bundleID, startNano, integrity := inspectProcess(uint32(pid))
 	return domain.WindowIdentity{
 		WindowID:             strconv.FormatUint(uint64(hwnd), 16),
 		PID:                  pid,
 		ProcessStartUnixNano: startNano,
 		AppID:                appID,
+		BundleID:             bundleID,
 		Title:                title,
 		Bounds: domain.Rect{
 			X:      float64(rc.Left),
@@ -742,22 +744,78 @@ func inspectWindow(hwnd uintptr) (domain.WindowIdentity, bool) {
 	}, true
 }
 
-func inspectProcess(pid uint32) (appID string, startUnixNano int64, integrity domain.IntegrityLevel) {
+func defaultWindowsTrustedProcRoots() []string {
+	var roots []string
+	addRoot := func(raw string) {
+		r := strings.TrimSpace(raw)
+		if r == "" {
+			return
+		}
+		r = filepath.Clean(r)
+		if !filepath.IsAbs(r) {
+			return
+		}
+		for _, existing := range roots {
+			if strings.EqualFold(existing, r) {
+				return
+			}
+		}
+		roots = append(roots, r)
+	}
+	addRoot(os.Getenv("ProgramFiles"))
+	addRoot(os.Getenv("ProgramFiles(x86)"))
+	addRoot(os.Getenv("SystemRoot"))
+	addRoot(os.Getenv("WINDIR"))
+	if drive := strings.TrimSpace(os.Getenv("SystemDrive")); drive != "" {
+		addRoot(drive + `\Program Files`)
+		addRoot(drive + `\Program Files (x86)`)
+		addRoot(drive + `\Windows`)
+	}
+	return roots
+}
+
+func classifyWindowsProcExePath(fullPath string, trustedRoots []string) (appID, bundleID string) {
+	trimmed := strings.TrimSpace(fullPath)
+	if trimmed == "" {
+		return "", ""
+	}
+	cleaned := filepath.Clean(trimmed)
+	appID = filepath.Base(cleaned)
+	if appID == "" || appID == "." || appID == `\` {
+		return "", ""
+	}
+	cp := strings.ToLower(cleaned)
+	for _, root := range trustedRoots {
+		cr := strings.ToLower(filepath.Clean(root))
+		if cr == "" {
+			continue
+		}
+		if !strings.HasSuffix(cr, `\`) {
+			cr += `\`
+		}
+		if strings.HasPrefix(cp, cr) {
+			return appID, appID
+		}
+	}
+	return appID, "untrusted:" + appID
+}
+
+func inspectProcess(pid uint32) (appID, bundleID string, startUnixNano int64, integrity domain.IntegrityLevel) {
 	if pid == 0 {
-		return "", 0, domain.IntegrityUnknown
+		return "", "", 0, domain.IntegrityUnknown
 	}
 	hProc, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
 		// Fail closed: unable to inspect process identity/integrity -> IntegrityUnknown
 		// (SafetyBroker rejects both IntegrityUnknown and >= IntegrityHigh).
-		return "", 0, domain.IntegrityUnknown
+		return "", "", 0, domain.IntegrityUnknown
 	}
 	defer windows.CloseHandle(hProc)
 
 	var pathBuf [windows.MAX_PATH]uint16
 	size := uint32(len(pathBuf))
 	if err := windows.QueryFullProcessImageName(hProc, 0, &pathBuf[0], &size); err == nil {
-		appID = filepath.Base(windows.UTF16ToString(pathBuf[:size]))
+		appID, bundleID = classifyWindowsProcExePath(windows.UTF16ToString(pathBuf[:size]), defaultWindowsTrustedProcRoots())
 	}
 
 	var creation, exit, kernel, user windows.Filetime
@@ -772,7 +830,7 @@ func inspectProcess(pid uint32) (appID string, startUnixNano int64, integrity do
 	}
 
 	integrity = queryProcessIntegrity(hProc)
-	return appID, startUnixNano, integrity
+	return appID, bundleID, startUnixNano, integrity
 }
 
 func queryProcessIntegrity(hProc windows.Handle) domain.IntegrityLevel {

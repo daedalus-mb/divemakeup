@@ -20,6 +20,126 @@ import (
 	"github.com/web-casa/divemakeup/internal/store"
 )
 
+func TestMCPServerVersionAndOpenURLAppField(t *testing.T) {
+	if mcpserver.ServerVersion != "0.7.12" {
+		t.Fatalf("expected ServerVersion 0.7.12, got %q", mcpserver.ServerVersion)
+	}
+
+	var mu sync.Mutex
+	var gotProps []domain.ActionProposal
+	stub := &recordingMCPBackend{
+		onPropose: func(p domain.ActionProposal) (domain.ActionResult, error) {
+			mu.Lock()
+			gotProps = append(gotProps, p)
+			mu.Unlock()
+			return domain.ActionResult{ActionID: p.ActionID, Epoch: p.Epoch, Outcome: domain.OutcomeVerified}, nil
+		},
+	}
+	srv, err := mcpserver.NewServer(stub)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ctx := context.Background()
+	stT, clT := mcp.NewInMemoryTransports()
+	srvCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.Run(srvCtx, stT) }()
+
+	cli := mcp.NewClient(&mcp.Implementation{Name: "test-host", Version: "1.0.0"}, nil)
+	session, err := cli.Connect(ctx, clT, nil)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer func() {
+		_ = session.Close()
+		cancel()
+		<-done
+	}()
+
+	// 1. open_url passes trimmed app field to backend.
+	res1, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "divemakeup_propose_action",
+		Arguments: map[string]any{
+			"action_id":      "mcp-open-url-1",
+			"session_id":     "sess-1",
+			"epoch":          1,
+			"observation_id": "obs-1",
+			"kind":           "open_url",
+			"text":           "https://www.google.com",
+			"app":            "  Safari  ",
+		},
+	})
+	if err != nil || res1.IsError {
+		t.Fatalf("open_url propose failed: res=%+v err=%v", res1, err)
+	}
+
+	// 2. Non-open_url passes app through so SafetyBroker enforces fail-closed rejection.
+	res2, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "divemakeup_propose_action",
+		Arguments: map[string]any{
+			"action_id":      "mcp-click-app-1",
+			"session_id":     "sess-1",
+			"epoch":          1,
+			"observation_id": "obs-2",
+			"kind":           "click",
+			"x":              10,
+			"y":              20,
+			"app":            "Safari",
+		},
+	})
+	if err != nil || res2.IsError {
+		t.Fatalf("click with app propose failed unexpectedly at stub: res=%+v err=%v", res2, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gotProps) != 2 {
+		t.Fatalf("expected 2 proposals, got %d", len(gotProps))
+	}
+	if gotProps[0].Action.Kind != domain.ActionOpenURL || gotProps[0].Action.Text != "https://www.google.com" || gotProps[0].Action.App != "Safari" {
+		t.Fatalf("unexpected open_url proposal: %+v", gotProps[0].Action)
+	}
+	if gotProps[1].Action.Kind != domain.ActionClick || gotProps[1].Action.App != "Safari" {
+		t.Fatalf("expected click proposal to pass app through for broker rejection, got %+v", gotProps[1].Action)
+	}
+}
+
+type recordingMCPBackend struct {
+	onPropose func(domain.ActionProposal) (domain.ActionResult, error)
+}
+
+func (b *recordingMCPBackend) Status(context.Context) (ipc.BrokerStatusResponse, error) {
+	return ipc.BrokerStatusResponse{}, nil
+}
+func (b *recordingMCPBackend) Observe(context.Context, ipc.BrokerObserveRequest) (ipc.BrokerObserveResponse, error) {
+	return ipc.BrokerObserveResponse{}, nil
+}
+func (b *recordingMCPBackend) AcquireLease(context.Context, string) (ipc.LeaseResponse, error) {
+	return ipc.LeaseResponse{}, nil
+}
+func (b *recordingMCPBackend) ReleaseLease(context.Context) (ipc.LeaseResponse, error) {
+	return ipc.LeaseResponse{}, nil
+}
+func (b *recordingMCPBackend) ProposeAction(_ context.Context, p domain.ActionProposal) (domain.ActionResult, error) {
+	if b.onPropose != nil {
+		return b.onPropose(p)
+	}
+	return domain.ActionResult{ActionID: p.ActionID, Epoch: p.Epoch, Outcome: domain.OutcomeVerified}, nil
+}
+func (b *recordingMCPBackend) ListTasks(context.Context, int) (ipc.TaskListResponse, error) {
+	return ipc.TaskListResponse{}, nil
+}
+func (b *recordingMCPBackend) CreateTask(context.Context, ipc.TaskCreateRequest) (ipc.TaskSummary, error) {
+	return ipc.TaskSummary{}, nil
+}
+func (b *recordingMCPBackend) ReadVFS(context.Context, string) (ipc.VFSFileResponse, error) {
+	return ipc.VFSFileResponse{}, nil
+}
+func (b *recordingMCPBackend) PatchVFS(context.Context, ipc.VFSPatchRequest) (ipc.VFSFileResponse, error) {
+	return ipc.VFSFileResponse{}, nil
+}
+
 type blockingTestExecutor struct {
 	mu           sync.Mutex
 	blockNext    bool

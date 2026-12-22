@@ -15,6 +15,7 @@ import (
 	"strings"
 	"structs"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -349,6 +350,136 @@ func shellExecuteOpen(target string) error {
 	return nil
 }
 
+var windowsTrustedBrowserRelPaths = map[string][]string{
+	"chrome.exe":         {`Google\Chrome\Application\chrome.exe`},
+	"msedge.exe":         {`Microsoft\Edge\Application\msedge.exe`},
+	"firefox.exe":        {`Mozilla Firefox\firefox.exe`},
+	"brave.exe":          {`BraveSoftware\Brave-Browser\Application\brave.exe`},
+	"chromium.exe":       {`Chromium\Application\chrome.exe`, `Chromium\Application\chromium.exe`},
+	"vivaldi.exe":        {`Vivaldi\Application\vivaldi.exe`},
+	"opera.exe":          {`Opera\opera.exe`, `Opera\launcher.exe`},
+	"librewolf.exe":      {`LibreWolf\librewolf.exe`},
+	"waterfox.exe":       {`Waterfox\waterfox.exe`},
+	"floorp.exe":         {`Ablaze Floorp\floorp.exe`},
+	"zen.exe":            {`Zen Browser\zen.exe`},
+	"mullvadbrowser.exe": {`Mullvad Browser\mullvadbrowser.exe`},
+}
+
+func trustedWindowsInstallRoots() []string {
+	var roots []string
+	addRoot := func(raw string) {
+		r := strings.TrimSpace(raw)
+		if r == "" {
+			return
+		}
+		r = filepath.Clean(r)
+		if !filepath.IsAbs(r) {
+			return
+		}
+		for _, existing := range roots {
+			if strings.EqualFold(existing, r) {
+				return
+			}
+		}
+		roots = append(roots, r)
+	}
+	addRoot(os.Getenv("ProgramFiles"))
+	addRoot(os.Getenv("ProgramFiles(x86)"))
+	if drive := strings.TrimSpace(os.Getenv("SystemDrive")); drive != "" {
+		addRoot(drive + `\Program Files`)
+		addRoot(drive + `\Program Files (x86)`)
+	}
+	return roots
+}
+
+func isPathUnderWindowsRoot(p, root string) bool {
+	cp := strings.ToLower(filepath.Clean(p))
+	cr := strings.ToLower(filepath.Clean(root))
+	if !strings.HasSuffix(cr, `\`) {
+		cr += `\`
+	}
+	return strings.HasPrefix(cp, cr)
+}
+
+func isTrustedWindowsRegularExe(p string, roots []string, expectedBase string) bool {
+	cleaned := filepath.Clean(strings.Trim(strings.TrimSpace(p), `"`))
+	if cleaned == "" || !filepath.IsAbs(cleaned) {
+		return false
+	}
+	if !strings.HasSuffix(strings.ToLower(cleaned), ".exe") {
+		return false
+	}
+	if expectedBase != "" && !strings.EqualFold(filepath.Base(cleaned), expectedBase) {
+		return false
+	}
+	matchedRoot := ""
+	for _, root := range roots {
+		if isPathUnderWindowsRoot(cleaned, root) {
+			matchedRoot = root
+			break
+		}
+	}
+	if matchedRoot == "" {
+		return false
+	}
+	// Verify file exists, is not a directory, and neither the exe nor any parent below root is a reparse point (symlink/junction).
+	cur := cleaned
+	for {
+		p16, err := syscall.UTF16PtrFromString(cur)
+		if err != nil {
+			return false
+		}
+		attrs, err := syscall.GetFileAttributes(p16)
+		if err != nil || attrs == syscall.INVALID_FILE_ATTRIBUTES {
+			return false
+		}
+		if cur == cleaned && attrs&syscall.FILE_ATTRIBUTE_DIRECTORY != 0 {
+			return false
+		}
+		if attrs&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+			return false
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur || strings.EqualFold(filepath.Clean(parent), filepath.Clean(matchedRoot)) || !isPathUnderWindowsRoot(parent, matchedRoot) {
+			break
+		}
+		cur = parent
+	}
+	return true
+}
+
+// resolveTrustedWindowsBrowserPath resolves an allowlisted browser executable strictly from
+// HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths or fixed canonical Program Files paths.
+// It NEVER reads HKCU registry overrides, NEVER calls exec.LookPath (PATH hijacking), and rejects
+// symlinks/junctions via FILE_ATTRIBUTE_REPARSE_POINT.
+func resolveTrustedWindowsBrowserPath(cleanBrowser string) (string, error) {
+	roots := trustedWindowsInstallRoots()
+	if len(roots) == 0 {
+		return "", fmt.Errorf("windows open_url: no trusted Program Files roots available")
+	}
+	const appPathsPrefix = `SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\`
+	if k, err := registry.OpenKey(registry.LOCAL_MACHINE, appPathsPrefix+cleanBrowser, registry.QUERY_VALUE); err == nil {
+		val, _, valErr := k.GetStringValue("")
+		_ = k.Close()
+		if valErr == nil {
+			cand := strings.Trim(strings.TrimSpace(val), `"`)
+			if isTrustedWindowsRegularExe(cand, roots, cleanBrowser) {
+				return filepath.Clean(cand), nil
+			}
+		}
+	}
+	relPaths := windowsTrustedBrowserRelPaths[strings.ToLower(cleanBrowser)]
+	for _, root := range roots {
+		for _, rel := range relPaths {
+			cand := filepath.Join(root, rel)
+			if isTrustedWindowsRegularExe(cand, roots, filepath.Base(rel)) {
+				return filepath.Clean(cand), nil
+			}
+		}
+	}
+	return "", fmt.Errorf("windows open_url: trusted executable for browser %q not found", cleanBrowser)
+}
+
 func resolveWindowsAppPath(cleanApp string) (string, error) {
 	candidates := []string{cleanApp}
 	if !strings.HasSuffix(strings.ToLower(cleanApp), ".exe") {
@@ -423,12 +554,28 @@ func (e *windowsExecutor) ExecuteWithProgress(ctx context.Context, act domain.Ac
 			return domain.OutcomeRejected, broker.ExecProgress{}, err
 		}
 		lower := strings.ToLower(cleanURL)
-		if strings.HasPrefix(cleanURL, "-") || (!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) {
+		if strings.HasPrefix(cleanURL, "-") || (!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) || strings.ContainsAny(cleanURL, "\"\\ \t\r\n") {
 			return domain.OutcomeRejected, broker.ExecProgress{}, fmt.Errorf("%w: only http/https URLs permitted", domain.ErrInvalidOpenURL)
 		}
-		if err := shellExecuteOpen(cleanURL); err != nil {
+		if strings.TrimSpace(act.App) == "" {
+			if err := shellExecuteOpen(cleanURL); err != nil {
+				return domain.OutcomeFailed, broker.ExecProgress{}, fmt.Errorf("windows open_url: %w", err)
+			}
+			return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
+		}
+		cleanBrowser, err := domain.ValidateOpenURLBrowserTarget(act.App, "windows")
+		if err != nil {
+			return domain.OutcomeRejected, broker.ExecProgress{}, err
+		}
+		exePath, err := resolveTrustedWindowsBrowserPath(cleanBrowser)
+		if err != nil {
+			return domain.OutcomeFailed, broker.ExecProgress{}, err
+		}
+		cmd := exec.Command(exePath, cleanURL)
+		if err := cmd.Start(); err != nil {
 			return domain.OutcomeFailed, broker.ExecProgress{}, fmt.Errorf("windows open_url: %w", err)
 		}
+		go func() { _ = cmd.Wait() }()
 		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil
 
 	case domain.ActionOpenApp:

@@ -762,7 +762,27 @@ func isRedundantNote(kind domain.ActionKind, target, note string) bool {
 	case domain.ActionOpenApp:
 		return lt != "" && (nt == "open app "+lt || nt == "open application "+lt || nt == "open "+lt || nt == "launch "+lt || nt == "open_app "+lt || nt == `open_app "`+lt+`"`)
 	case domain.ActionOpenURL:
-		return lt != "" && (nt == "open url "+lt || nt == "open "+lt || nt == "open_url "+lt)
+		if lt == "" {
+			return false
+		}
+		if nt == "open url "+lt || nt == "open "+lt || nt == "open_url "+lt {
+			return true
+		}
+		if idx := strings.LastIndex(lt, " ("); idx > 0 && strings.HasSuffix(lt, ")") {
+			baseURL := strings.TrimSpace(lt[:idx])
+			browser := strings.TrimSpace(lt[idx+2 : len(lt)-1])
+			if baseURL != "" && browser != "" {
+				if nt == "open url "+baseURL+" in "+browser ||
+					nt == "open "+baseURL+" in "+browser ||
+					nt == "open_url "+baseURL+" in "+browser ||
+					nt == "open url "+baseURL ||
+					nt == "open "+baseURL ||
+					nt == "open_url "+baseURL {
+					return true
+				}
+			}
+		}
+		return false
 	case domain.ActionFocusWindow:
 		return lt != "" && (nt == "focus "+lt || nt == "focus window "+lt || nt == "focus_window "+lt)
 	case domain.ActionHotkey, domain.ActionPress:

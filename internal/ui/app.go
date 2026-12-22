@@ -4624,7 +4624,7 @@ func formatExecTaskStage(lang Language, st uiclient.ExecTaskStatus) string {
 	case "awaiting_approval":
 		return c.ExecStageAwaitingApproval
 	case "completed":
-		if sum := sanitizeDiagDetail(st.Summary); sum != "" {
+		if sum := localizeCanonicalExecSummary(lang, sanitizeDiagDetail(st.Summary)); sum != "" {
 			return c.ExecStageCompleted + ": " + sum
 		}
 		return c.ExecStageCompleted
@@ -4635,7 +4635,7 @@ func formatExecTaskStage(lang Language, st uiclient.ExecTaskStatus) string {
 		if det := cleanSlogErrorDetail(sanitizeDiagDetail(st.Detail)); det != "" {
 			return c.ExecStagePaused + ": " + det
 		}
-		if sum := sanitizeDiagDetail(st.Summary); sum != "" {
+		if sum := localizeCanonicalExecSummary(lang, sanitizeDiagDetail(st.Summary)); sum != "" {
 			return c.ExecStagePaused + ": " + sum
 		}
 		return c.ExecStagePaused
@@ -4817,7 +4817,7 @@ func (a *DesktopApp) applyExecTaskStatusForGen(gen uint64, st uiclient.ExecTaskS
 	a.foldExecTaskCost(st)
 	terminal := isTerminalExecTaskState(st.State)
 	if !terminal && st.StepCount > 0 {
-		if stepSum := sanitizeDiagDetail(st.Summary); stepSum != "" {
+		if stepSum := localizeCanonicalExecSummary(a.currentLangSnapshot(), sanitizeDiagDetail(st.Summary)); stepSum != "" {
 			a.execTaskMu.Lock()
 			if a.execTaskGen == gen {
 				n := len(a.execTaskStepSummaries)

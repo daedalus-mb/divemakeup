@@ -55,6 +55,7 @@ var allowedNativeSymbols = map[string]struct{}{
 	"/usr/lib/libSystem.B.dylib":                                                   {},
 	// macOS read-only C symbols
 	"getenv":                                 {},
+	"proc_pidpath":                           {},
 	"CGGetActiveDisplayList":                 {},
 	"CGMainDisplayID":                        {},
 	"CGDisplayBounds":                        {},

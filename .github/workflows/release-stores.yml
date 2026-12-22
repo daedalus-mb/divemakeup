@@ -45,10 +45,10 @@ jobs:
       mas_build_number: ${{ steps.val.outputs.mas_build_number }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go 1.27.5
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.27.5"
           cache: true
@@ -87,10 +87,10 @@ jobs:
       TMPDIR: /tmp
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go 1.27.5
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.27.5"
           cache: true
@@ -175,7 +175,7 @@ jobs:
           rm -f "$RUNNER_TEMP/mas-app.p12" "$RUNNER_TEMP/mas-inst.p12" "$RUNNER_TEMP/mas.provisionprofile"
 
       - name: Upload MAS candidate artifact (for manual review & TestFlight validation)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: divemakeup-mas-candidate-${{ needs.verify-store-gates.outputs.version }}-b${{ needs.verify-store-gates.outputs.mas_build_number }}
           path: dist-mas/*
@@ -189,10 +189,10 @@ jobs:
     environment: store-candidates
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go 1.27.5
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.27.5"
           cache: true
@@ -216,7 +216,7 @@ jobs:
             -GoBin "go"
 
       - name: Upload Microsoft Store unsigned candidate artifact (for WACK & manual Partner Center upload)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: divemakeup-msstore-candidate-${{ needs.verify-store-gates.outputs.version }}
           path: dist-msstore/*

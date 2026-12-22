@@ -83,6 +83,7 @@ type CheckpointState struct {
 	SameActionUnchanged    int              `json:"same_action_unchanged,omitempty"`
 	LastUnchangedActionKey string           `json:"last_unchanged_action_key,omitempty"`
 	AntiRepeatAdvisory     string           `json:"anti_repeat_advisory,omitempty"`
+	LastOpenedBrowser      string           `json:"last_opened_browser,omitempty"`
 }
 
 // ValidateForResume fails closed if checkpoint metadata is invalid, NextSeq regresses below
@@ -131,6 +132,11 @@ func (c CheckpointState) ValidateForResume() error {
 	if len(c.Transcript) > 0 && c.Transcript[len(c.Transcript)-1].Outcome == outcomeSubmittedNoVisualDelta {
 		if c.ConsecutiveUnchanged < 1 || strings.TrimSpace(c.LastUnchangedActionKey) == "" {
 			return ErrCheckpointAmbiguousPending
+		}
+	}
+	if strings.TrimSpace(c.LastOpenedBrowser) != "" {
+		if _, err := domain.ValidateOpenURLBrowserTarget(c.LastOpenedBrowser, runtime.GOOS); err != nil {
+			return fmt.Errorf("classic: invalid checkpoint last_opened_browser: %w", err)
 		}
 	}
 	return nil
@@ -433,6 +439,7 @@ type resumeAntiRepeatState struct {
 	sameActionUnchanged    int
 	lastUnchangedActionKey string
 	antiRepeatAdvisory     string
+	lastOpenedBrowser      string
 }
 
 // Run executes up to cfg.MaxSteps bounded iterations for taskID starting at startEpoch.
@@ -459,6 +466,7 @@ func (e *Engine) ResumeFromCheckpoint(ctx context.Context, cp CheckpointState, s
 		sameActionUnchanged:    cp.SameActionUnchanged,
 		lastUnchangedActionKey: cp.LastUnchangedActionKey,
 		antiRepeatAdvisory:     cp.AntiRepeatAdvisory,
+		lastOpenedBrowser:      cp.LastOpenedBrowser,
 	}
 	return e.runInternal(ctx, cp.TaskID, cp.Prompt, startEpoch, cp.NextSeq, cp.Transcript, rs)
 }
@@ -493,15 +501,34 @@ func (e *Engine) runInternal(
 	lastUnchangedActionKey := ""
 	advisoryHint := ""
 	softUnchangedAntiRepeatActive := false
+	lastOpenedBrowser := ""
 	if resumeState != nil {
 		consecutiveUnchanged = resumeState.consecutiveUnchanged
 		sameActionUnchanged = resumeState.sameActionUnchanged
 		lastUnchangedActionKey = resumeState.lastUnchangedActionKey
 		advisoryHint = resumeState.antiRepeatAdvisory
+		if strings.TrimSpace(resumeState.lastOpenedBrowser) != "" {
+			if b, err := domain.ValidateOpenURLBrowserTarget(resumeState.lastOpenedBrowser, runtime.GOOS); err == nil {
+				lastOpenedBrowser = b
+			}
+		}
 		if consecutiveUnchanged > 0 && strings.TrimSpace(lastUnchangedActionKey) != "" &&
 			((len(priorTranscript) > 0 && priorTranscript[len(priorTranscript)-1].Outcome == outcomeSubmittedNoVisualDelta) ||
 				strings.TrimSpace(advisoryHint) != "") {
 			softUnchangedAntiRepeatActive = true
+		}
+	}
+
+	commitOpenedBrowser := func(act domain.Action, explicitBrowser string) {
+		switch act.Kind {
+		case domain.ActionOpenApp:
+			if b, err := domain.ValidateOpenURLBrowserTarget(act.Text, runtime.GOOS); err == nil {
+				lastOpenedBrowser = b
+			}
+		case domain.ActionOpenURL:
+			if explicitBrowser != "" {
+				lastOpenedBrowser = explicitBrowser
+			}
 		}
 	}
 
@@ -522,13 +549,14 @@ func (e *Engine) runInternal(
 			SameActionUnchanged:    sameActionUnchanged,
 			LastUnchangedActionKey: lastUnchangedActionKey,
 			AntiRepeatAdvisory:     advisoryHint,
+			LastOpenedBrowser:      lastOpenedBrowser,
 		}
 	}
 
 	// Zero-LLM desktop micro-command fast-path on fresh task start.
 	if len(priorTranscript) == 0 && startSeq == 1 {
 		if microAct, doneSummary, ok := MatchDesktopMicroCommand(prompt, runtime.GOOS); ok {
-			return e.runMicroCommandFastPath(ctx, taskID, startEpoch, startSeq, microAct, doneSummary, &res, &nextSeq, buildCheckpoint)
+			return e.runMicroCommandFastPath(ctx, taskID, startEpoch, startSeq, microAct, doneSummary, &res, &nextSeq, buildCheckpoint, commitOpenedBrowser)
 		}
 	}
 
@@ -1142,6 +1170,55 @@ func (e *Engine) runInternal(
 				res.Checkpoint = buildCheckpoint(false, true)
 				return res, nil
 			}
+			explicitOrTaskBrowser := ""
+			if act.Kind == domain.ActionOpenURL {
+				intent := domain.AnalyzePromptBrowserIntent(curPrompt, runtime.GOOS)
+				if strings.TrimSpace(act.App) != "" {
+					cleanApp, bErr := domain.ValidateOpenURLBrowserTarget(act.App, runtime.GOOS)
+					if bErr != nil {
+						res.Status = RunPausedRejected
+						res.Detail = bErr.Error()
+						res.Checkpoint = buildCheckpoint(false, true)
+						return res, bErr
+					}
+					if intent.IsNegated(cleanApp) {
+						if intent.Affirmative != "" {
+							act.App = intent.Affirmative
+							act.DisableBrowserInheritance = false
+							explicitOrTaskBrowser = intent.Affirmative
+						} else {
+							act.App = ""
+							act.DisableBrowserInheritance = true
+							explicitOrTaskBrowser = ""
+						}
+					} else {
+						act.App = cleanApp
+						act.DisableBrowserInheritance = false
+						explicitOrTaskBrowser = cleanApp
+					}
+				} else {
+					if intent.Affirmative != "" {
+						act.App = intent.Affirmative
+						act.DisableBrowserInheritance = false
+						explicitOrTaskBrowser = intent.Affirmative
+					} else if intent.Blocked() {
+						act.App = ""
+						act.DisableBrowserInheritance = true
+					} else {
+						_, fgIsBrowser := domain.CanonicalBrowserForWindow(stepBefore.ActiveWindow, runtime.GOOS)
+						if fgIsBrowser {
+							// Leave act.App == "" (DisableBrowserInheritance == false) so SafetyBroker
+							// authoritatively stamps its fresh lock-held foreground browser (1 A).
+							// Do NOT overwrite lastOpenedBrowser with foreground-inherited browser.
+						} else if lastOpenedBrowser != "" {
+							act.App = lastOpenedBrowser
+							act.DisableBrowserInheritance = false
+							explicitOrTaskBrowser = lastOpenedBrowser
+						}
+					}
+				}
+			}
+
 			riskEval := decision.EvaluateRiskFailClosed(
 				ctx,
 				e.cfg.Decider,
@@ -1331,6 +1408,7 @@ func (e *Engine) runInternal(
 					res.Checkpoint = buildCheckpoint(true, false)
 					return res, fErr
 				}
+				commitOpenedBrowser(act, explicitOrTaskBrowser)
 				softUnchangedAntiRepeatActive = false
 				seq++
 				nextSeq = seq
@@ -1480,6 +1558,7 @@ func (e *Engine) runInternal(
 					res.Checkpoint = buildCheckpoint(true, false)
 					return res, nil
 				}
+				commitOpenedBrowser(act, explicitOrTaskBrowser)
 				softUnchangedAntiRepeatActive = false
 				seq++
 				nextSeq = seq
@@ -1572,6 +1651,7 @@ func (e *Engine) runMicroCommandFastPath(
 	res *RunResult,
 	nextSeq *int,
 	buildCheckpoint func(ambiguous bool, safe bool) CheckpointState,
+	commitOpenedBrowser func(act domain.Action, explicitBrowser string),
 ) (RunResult, error) {
 	if err := ctx.Err(); err != nil {
 		res.Status = RunStoppedEpoch
@@ -1755,6 +1835,9 @@ func (e *Engine) runMicroCommandFastPath(
 			res.Checkpoint = buildCheckpoint(true, false)
 			return *res, fErr
 		}
+		if commitOpenedBrowser != nil {
+			commitOpenedBrowser(act, act.App)
+		}
 		*nextSeq = seq + 1
 		res.Status = RunCompleted
 		res.Summary = doneSummary
@@ -1812,6 +1895,9 @@ func (e *Engine) runMicroCommandFastPath(
 				return *res, nil
 			}
 			verified = true
+			if commitOpenedBrowser != nil {
+				commitOpenedBrowser(act, act.App)
+			}
 		} else {
 			if fErr := finalize(domain.OutcomeSubmitted, false); fErr != nil {
 				res.Status = RunPausedUnknown

@@ -32,6 +32,9 @@ func ValidateOpenURLTarget(raw string) (string, error) {
 		if unicode.IsControl(r) || unicode.IsSpace(r) {
 			return "", fmt.Errorf("%w: URL must not contain whitespace or control characters", ErrInvalidOpenURL)
 		}
+		if r == '"' || r == '\\' {
+			return "", fmt.Errorf("%w: URL must not contain raw quotes or backslashes", ErrInvalidOpenURL)
+		}
 	}
 	u, err := url.Parse(s)
 	if err != nil {

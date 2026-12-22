@@ -314,6 +314,24 @@ func ClassifyActionFloor(act domain.Action, win domain.WindowIdentity, tier Appr
 	// 0. Full-auto unattended VM tier: skip all approval popups except malformed/disallowed
 	// open_app / open_url targets (fail-closed against javascript:/file:/path traversal).
 	if tier == ApprovalTierFullAuto {
+		if act.Kind != domain.ActionOpenURL && strings.TrimSpace(act.App) != "" {
+			v.HardFloor = true
+			v.NeedsHand = true
+			v.FloorCategory = "invalid_open_url"
+			v.EffectiveRisk = domain.RiskL3HighRisk
+			v.RequireApproval = true
+			v.Reason = "invalid_open_url_browser_target"
+			return v
+		}
+		if act.DisableBrowserInheritance && (act.Kind != domain.ActionOpenURL || strings.TrimSpace(act.App) != "") {
+			v.HardFloor = true
+			v.NeedsHand = true
+			v.FloorCategory = "invalid_open_url"
+			v.EffectiveRisk = domain.RiskL3HighRisk
+			v.RequireApproval = true
+			v.Reason = "invalid_open_url_browser_target"
+			return v
+		}
 		if act.Kind == domain.ActionOpenApp {
 			if _, _, err := domain.ValidateOpenAppTarget(act.Text); err != nil {
 				v.HardFloor = true
@@ -334,6 +352,17 @@ func ClassifyActionFloor(act domain.Action, win domain.WindowIdentity, tier Appr
 				v.RequireApproval = true
 				v.Reason = "invalid_open_url_target"
 				return v
+			}
+			if strings.TrimSpace(act.App) != "" {
+				if _, err := domain.ValidateOpenURLBrowserTarget(act.App, runtime.GOOS); err != nil {
+					v.HardFloor = true
+					v.NeedsHand = true
+					v.FloorCategory = "invalid_open_url"
+					v.EffectiveRisk = domain.RiskL3HighRisk
+					v.RequireApproval = true
+					v.Reason = "invalid_open_url_browser_target"
+					return v
+				}
 			}
 		}
 		return ActionFloorVerdict{
@@ -359,6 +388,24 @@ func ClassifyActionFloor(act domain.Action, win domain.WindowIdentity, tier Appr
 	}
 
 	// 2. OpenURL / OpenApp deterministic validation & shell/admin/sensitive-URL hard floors.
+	if act.Kind != domain.ActionOpenURL && strings.TrimSpace(act.App) != "" {
+		v.HardFloor = true
+		v.NeedsHand = true
+		v.FloorCategory = "invalid_open_url"
+		v.EffectiveRisk = domain.RiskL3HighRisk
+		v.RequireApproval = true
+		v.Reason = "invalid_open_url_browser_target"
+		return v
+	}
+	if act.DisableBrowserInheritance && (act.Kind != domain.ActionOpenURL || strings.TrimSpace(act.App) != "") {
+		v.HardFloor = true
+		v.NeedsHand = true
+		v.FloorCategory = "invalid_open_url"
+		v.EffectiveRisk = domain.RiskL3HighRisk
+		v.RequireApproval = true
+		v.Reason = "invalid_open_url_browser_target"
+		return v
+	}
 	if act.Kind == domain.ActionOpenApp {
 		_, highRiskShell, err := domain.ValidateOpenAppTarget(act.Text)
 		if err != nil {
@@ -390,6 +437,17 @@ func ClassifyActionFloor(act domain.Action, win domain.WindowIdentity, tier Appr
 			v.RequireApproval = true
 			v.Reason = "invalid_open_url_target"
 			return v
+		}
+		if strings.TrimSpace(act.App) != "" {
+			if _, err := domain.ValidateOpenURLBrowserTarget(act.App, runtime.GOOS); err != nil {
+				v.HardFloor = true
+				v.NeedsHand = true
+				v.FloorCategory = "invalid_open_url"
+				v.EffectiveRisk = domain.RiskL3HighRisk
+				v.RequireApproval = true
+				v.Reason = "invalid_open_url_browser_target"
+				return v
+			}
 		}
 		if cat, flagged := sensitiveURLTokenEscalation(cleanURL, act.Summary); flagged {
 			v.HardFloor = true
@@ -513,7 +571,14 @@ func ClassifyActionFloor(act domain.Action, win domain.WindowIdentity, tier Appr
 			return v
 		}
 		if tier != ApprovalTierRelaxedSafe {
-			isCrossBoundaryAction := act.Kind == domain.ActionOpenApp || act.Kind == domain.ActionFocusWindow
+			isCrossBrowserOpenURL := false
+			if act.Kind == domain.ActionOpenURL && strings.TrimSpace(act.App) != "" {
+				activeBrowser, ok := domain.CanonicalBrowserForWindow(win, runtime.GOOS)
+				if !ok || !domain.SameBrowserFamily(activeBrowser, act.App) {
+					isCrossBrowserOpenURL = true
+				}
+			}
+			isCrossBoundaryAction := act.Kind == domain.ActionOpenApp || act.Kind == domain.ActionFocusWindow || isCrossBrowserOpenURL
 			isInteractiveAction := act.Kind == domain.ActionClick || act.Kind == domain.ActionDoubleClick ||
 				act.Kind == domain.ActionRightClick || act.Kind == domain.ActionDrag ||
 				act.Kind == domain.ActionFocusWindow || act.Kind == domain.ActionScroll ||

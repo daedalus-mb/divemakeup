@@ -142,8 +142,6 @@ func TestMatchDesktopMicroCommandOpenURLAndAppBoundaries(t *testing.T) {
 		"打开 github.com 并搜索 divemakeup",
 		"open github.com and search divemakeup",
 		"打开google.com并搜索",
-		"打开 Safari 然后访问 google.com",
-		"open Safari and go to google.com",
 		"打开设置",
 		"打开技能",
 		"打开沙盒",

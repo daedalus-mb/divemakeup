@@ -30,7 +30,7 @@ import (
 )
 
 // Version is stamped at release build time via -ldflags "-X github.com/web-casa/divemakeup/internal/launcher.Version=...".
-var Version = "0.7.11"
+var Version = "0.7.12"
 
 const (
 	defaultControlHeartbeat = 5 * time.Second

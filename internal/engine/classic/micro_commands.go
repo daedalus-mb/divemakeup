@@ -16,7 +16,42 @@ const fastClickPrefix = "[DIVE_FAST_CLICK "
 var (
 	bareDomainRe = regexp.MustCompile(`^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:/[\x21-\x7e]*)?$`)
 	asciiAppRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+\- ]{0,47}$`)
+
+	microURLStripRe      = regexp.MustCompile(`(?i)\bhttps?://[^\s"'<>“”‘’` + "`" + `]+`)
+	browserOpenZHUsingRe = regexp.MustCompile(`^(?:用|使用|通过)\s*(.+?)\s*(?:打开|访问|前往)(?:网址|网页|网站)?\s*(.+)$`)
+	browserOpenZHInRe    = regexp.MustCompile(`^在\s*(.+?)\s*(?:里|中|内|里面)?\s*(?:打开|访问|前往)(?:网址|网页|网站)?\s*(.+)$`)
+	browserOpenZHThenRe  = regexp.MustCompile(`^(?:打开|启动)\s*(.+?)[，,\s]*(?:然后|再|并|并且)?\s*(?:请帮我|麻烦帮我|帮我|麻烦|请)?(?:打开|访问|前往)(?:网址|网页|网站)?\s*(.+)$`)
+	browserOpenENInRe    = regexp.MustCompile(`(?i)^(?:open|visit|go\s+to)\s+(.+?)\s+(?:in|with|using)\s+(.+)$`)
+	browserOpenENThenRe  = regexp.MustCompile(`(?i)^(?:open|launch)\s+(.+?)(?:\s*,\s*(?:and\s+)?(?:then\s+)?|\s+(?:and\s+then|and|then)\s+)(?:open|visit|go\s+to)\s+(.+)$`)
 )
+
+var microTopSiteStems = map[string]string{
+	"google":   "https://www.google.com",
+	"谷歌":       "https://www.google.com",
+	"github":   "https://github.com",
+	"bing":     "https://www.bing.com",
+	"必应":       "https://www.bing.com",
+	"baidu":    "https://www.baidu.com",
+	"百度":       "https://www.baidu.com",
+	"youtube":  "https://www.youtube.com",
+	"bilibili": "https://www.bilibili.com",
+	"b站":       "https://www.bilibili.com",
+	"apple":    "https://www.apple.com",
+	"苹果":       "https://www.apple.com",
+}
+
+var microWebsiteSuffixes = []string{
+	"的网站", "的官网", "的网页", "网站", "官网", "网页", " website", " site",
+}
+
+var microNegationTokens = []string{
+	"不要", "别", "不用", "不是", "not ", "don't ", "without ",
+}
+
+var microTrailingActionClauses = []string{
+	"并搜索", "然后搜索", "搜索", "查找", "点击", "输入", "登录", "查看", "下载",
+	"and search", "then search", "and click", "and type", "to search",
+}
 
 // nonDomainSuffixes prevents executable/file names (e.g. cmd.exe, Safari.app) from being
 // normalized into https:// URLs instead of OpenApp or full LLM planning.
@@ -41,7 +76,8 @@ var multiStepConnectors = []string{
 
 var disallowedAppWords = map[string]struct{}{
 	"search": {}, "find": {}, "check": {}, "read": {}, "write": {}, "send": {},
-	"to": {}, "in": {}, "on": {}, "with": {}, "for": {}, "my": {}, "the": {},
+	"to": {}, "in": {}, "on": {}, "with": {}, "without": {}, "for": {}, "my": {}, "the": {},
+	"not": {}, "never": {}, "avoid": {}, "except": {}, "instead": {}, "unless": {},
 	"settings": {}, "preferences": {}, "skills": {}, "sandbox": {}, "history": {}, "account": {}, "home": {}, "help": {},
 	"page": {}, "site": {}, "website": {}, "url": {}, "link": {}, "tab": {}, "file": {}, "folder": {},
 	"app": {}, "application": {}, "window": {}, "dialog": {}, "menu": {}, "button": {},
@@ -62,8 +98,13 @@ func MatchDesktopMicroCommand(goal string, goos string) (domain.Action, string, 
 		return act, summary, true
 	}
 
+	core := stripPolitePrefix(trimmed)
+	if core == "" {
+		return domain.Action{}, "", false
+	}
+
 	// Normalize light sentence punctuation without corrupting URL query strings.
-	normCmd := normalizeMicroCommandText(trimmed)
+	normCmd := normalizeMicroCommandText(core)
 	lowerCmd := strings.ToLower(normCmd)
 
 	// 2. Instant Scroll (coordinate-less, broker centers inside active window).
@@ -76,11 +117,16 @@ func MatchDesktopMicroCommand(goal string, goos string) (domain.Action, string, 
 		return act, summary, true
 	}
 
+	// 3.5. Strictly full-string-anchored browser-targeted open_url (e.g. "帮我打开safari，然后打开google的网站").
+	if act, summary, ok := matchBrowserTargetedOpenURL(core, goos); ok {
+		return act, summary, true
+	}
+
 	// 4. Single-step Open URL / Open App.
-	if target, ok := stripSingleOpenVerb(trimmed); ok {
+	if target, ok := stripSingleOpenVerb(core); ok {
 		// Reject empty or trailing multi-step clauses cleanly.
 		targetNoEndPunct := strings.TrimRight(strings.TrimSpace(target), "。！，；")
-		if act, summary, ok := matchSingleOpenURL(targetNoEndPunct); ok {
+		if act, summary, ok := resolveMicroURLTarget(targetNoEndPunct); ok {
 			return act, summary, true
 		}
 		if act, summary, ok := matchSingleOpenApp(targetNoEndPunct, goos); ok {
@@ -88,6 +134,174 @@ func MatchDesktopMicroCommand(goal string, goos string) (domain.Action, string, 
 		}
 	}
 
+	return domain.Action{}, "", false
+}
+
+func hasASCIIPrefixFold(s, prefix string) bool {
+	if len(s) < len(prefix) {
+		return false
+	}
+	head := s[:len(prefix)]
+	for i := 0; i < len(prefix); i++ {
+		c := head[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != prefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func hasASCIISuffixFold(s, suffix string) bool {
+	if len(s) < len(suffix) {
+		return false
+	}
+	tail := s[len(s)-len(suffix):]
+	for i := 0; i < len(suffix); i++ {
+		c := tail[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != suffix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func isPureASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+func stripPolitePrefix(s string) string {
+	cur := strings.TrimSpace(s)
+	for _, p := range []string{"请帮我", "麻烦帮我", "帮我", "麻烦", "请"} {
+		if strings.HasPrefix(cur, p) {
+			return strings.TrimSpace(cur[len(p):])
+		}
+	}
+	for _, p := range []string{"could you ", "can you ", "please "} {
+		if hasASCIIPrefixFold(cur, p) {
+			return strings.TrimSpace(cur[len(p):])
+		}
+	}
+	return cur
+}
+
+func hasMicroNegationOrTrailingClause(s string) bool {
+	noURL := strings.ToLower(microURLStripRe.ReplaceAllString(s, " "))
+	for _, tok := range microNegationTokens {
+		if strings.Contains(noURL, tok) {
+			return true
+		}
+	}
+	for _, tok := range microTrailingActionClauses {
+		if strings.Contains(noURL, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchBrowserTargetedOpenURL(goal, goos string) (domain.Action, string, bool) {
+	cleaned := strings.TrimRight(strings.TrimSpace(goal), " 。！，；？!")
+	if cleaned == "" {
+		return domain.Action{}, "", false
+	}
+	if hasMicroNegationOrTrailingClause(cleaned) {
+		return domain.Action{}, "", false
+	}
+
+	tryMatch := func(browserRaw, targetRaw string) (domain.Action, string, bool) {
+		bRaw := strings.TrimRight(strings.TrimSpace(browserRaw), ".!?")
+		tRaw := strings.TrimSpace(targetRaw)
+		if bRaw == "" || tRaw == "" {
+			return domain.Action{}, "", false
+		}
+		canonBrowser, err := domain.ValidateOpenURLBrowserTarget(bRaw, goos)
+		if err != nil {
+			return domain.Action{}, "", false
+		}
+		urlAct, _, ok := resolveMicroURLTarget(tRaw)
+		if !ok {
+			return domain.Action{}, "", false
+		}
+		summary := "Open URL " + urlAct.Text + " in " + canonBrowser
+		return domain.Action{
+			Kind:     domain.ActionOpenURL,
+			Text:     urlAct.Text,
+			App:      canonBrowser,
+			Summary:  summary,
+			BaseRisk: domain.RiskL1LowImpact,
+		}, summary, true
+	}
+
+	for _, re := range []*regexp.Regexp{browserOpenZHUsingRe, browserOpenZHInRe, browserOpenZHThenRe} {
+		if m := re.FindStringSubmatch(cleaned); len(m) == 3 {
+			if act, sum, ok := tryMatch(m[1], m[2]); ok {
+				return act, sum, true
+			}
+		}
+	}
+	if m := browserOpenENInRe.FindStringSubmatch(cleaned); len(m) == 3 {
+		if act, sum, ok := tryMatch(m[2], m[1]); ok {
+			return act, sum, true
+		}
+	}
+	if m := browserOpenENThenRe.FindStringSubmatch(cleaned); len(m) == 3 {
+		if act, sum, ok := tryMatch(m[1], m[2]); ok {
+			return act, sum, true
+		}
+	}
+	return domain.Action{}, "", false
+}
+
+func resolveMicroURLTarget(targetRaw string) (domain.Action, string, bool) {
+	t := strings.TrimSpace(targetRaw)
+	if t == "" {
+		return domain.Action{}, "", false
+	}
+	if act, sum, ok := matchSingleOpenURL(t); ok {
+		return act, sum, true
+	}
+	for _, suf := range microWebsiteSuffixes {
+		matched := false
+		if isPureASCII(suf) {
+			matched = hasASCIISuffixFold(t, suf)
+		} else {
+			matched = strings.HasSuffix(t, suf)
+		}
+		if matched {
+			stem := strings.TrimSpace(t[:len(t)-len(suf)])
+			if stem == "" {
+				return domain.Action{}, "", false
+			}
+			if act, sum, ok := matchSingleOpenURL(stem); ok {
+				return act, sum, true
+			}
+			if mapped, ok := microTopSiteStems[strings.ToLower(stem)]; ok {
+				cleanURL, err := domain.ValidateOpenURLTarget(mapped)
+				if err != nil {
+					return domain.Action{}, "", false
+				}
+				summary := "Open URL " + cleanURL
+				return domain.Action{
+					Kind:     domain.ActionOpenURL,
+					Text:     cleanURL,
+					Summary:  summary,
+					BaseRisk: domain.RiskL1LowImpact,
+				}, summary, true
+			}
+			return domain.Action{}, "", false
+		}
+	}
 	return domain.Action{}, "", false
 }
 
@@ -314,9 +528,8 @@ func stripSingleOpenVerb(s string) (string, bool) {
 			return "", false
 		}
 	}
-	lower := strings.ToLower(s)
 	for _, p := range []string{"go to ", "open ", "visit ", "launch "} {
-		if strings.HasPrefix(lower, p) {
+		if hasASCIIPrefixFold(s, p) {
 			rest := strings.TrimSpace(s[len(p):])
 			if rest != "" {
 				return rest, true
@@ -383,6 +596,11 @@ func matchSingleOpenApp(raw, goos string) (domain.Action, string, bool) {
 	}
 	for _, conn := range multiStepConnectors {
 		if strings.Contains(lower, conn) {
+			return domain.Action{}, "", false
+		}
+	}
+	for _, neg := range microNegationTokens {
+		if strings.Contains(lower, neg) {
 			return domain.Action{}, "", false
 		}
 	}

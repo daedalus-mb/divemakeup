@@ -5,6 +5,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/web-casa/divemakeup/internal/domain"
 )
 
 const (
@@ -140,6 +142,24 @@ func matchKeycodeFromTranslatedTable(token string, layoutChars [128]rune) (uint1
 		}
 	}
 	return darwinKeycode(norm)
+}
+
+// darwinOpenURLArgs builds safe /usr/bin/open argument vectors for ActionOpenURL.
+// When targetApp is non-empty, it strictly validates against the known-browser allowlist
+// and pins known browsers to `-b <AuthoritativeBundleID>` without falling back to `-a`.
+func darwinOpenURLArgs(cleanURL, targetApp string) ([]string, error) {
+	if strings.TrimSpace(targetApp) == "" {
+		return []string{cleanURL}, nil
+	}
+	cleanBrowser, err := domain.ValidateOpenURLBrowserTarget(targetApp, "darwin")
+	if err != nil {
+		return nil, err
+	}
+	bundleID, hasBundle := domain.DarwinBrowserBundleID(cleanBrowser)
+	if !hasBundle || bundleID == "" {
+		return nil, fmt.Errorf("%w: missing authoritative bundle identifier for %q", domain.ErrInvalidOpenURLBrowser, cleanBrowser)
+	}
+	return []string{"-b", bundleID, cleanURL}, nil
 }
 
 // darwinOpenAppArgs builds safe /usr/bin/open argument vectors without invoking any shell.

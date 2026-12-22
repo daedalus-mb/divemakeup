@@ -1153,12 +1153,16 @@ func (e *darwinExecutor) ExecuteWithProgress(ctx context.Context, act domain.Act
 			return domain.OutcomeRejected, broker.ExecProgress{}, err
 		}
 		lower := strings.ToLower(cleanURL)
-		if strings.HasPrefix(cleanURL, "-") || (!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) {
+		if strings.HasPrefix(cleanURL, "-") || (!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) || strings.ContainsAny(cleanURL, "\"\\") {
 			return domain.OutcomeRejected, broker.ExecProgress{}, fmt.Errorf("%w: only http/https URLs permitted", domain.ErrInvalidOpenURL)
+		}
+		args, err := darwinOpenURLArgs(cleanURL, act.App)
+		if err != nil {
+			return domain.OutcomeRejected, broker.ExecProgress{}, err
 		}
 		e.setAutomation(true)
 		defer e.setAutomation(false)
-		if err := exec.CommandContext(ctx, "/usr/bin/open", cleanURL).Run(); err != nil {
+		if err := exec.CommandContext(ctx, "/usr/bin/open", args...).Run(); err != nil {
 			return domain.OutcomeFailed, broker.ExecProgress{}, fmt.Errorf("darwin open_url failed: %w", err)
 		}
 		return domain.OutcomeSubmitted, broker.ExecProgress{}, nil

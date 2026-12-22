@@ -19,15 +19,20 @@
 
 ---
 
-## Current Release — `v0.7.11` (Voice Input & Realtime Reconnect Overhaul + Issue `#18` Browser & macOS Reliability)
+## Current Release — `v0.7.12` (3-Layer Browser-Targeted `open_url`, Localization-Immune Window Detection, HTTP `413` Retry & Native Node 24 CI)
+
+- **`v0.7.12`**:
+  - **3-Layer Browser-Targeted & Foreground-Inherited `open_url` Routing**: Explicit `domain.Action.App` (legal only on `ActionOpenURL`) across Planner (HTTP + CLI Bridge), MCP `divemakeup_propose_action`, and 0-Token micro-commands; negation-aware unique positive browser extraction; `SafetyBroker` lock-verified live foreground browser inheritance (`1 A`, zero Engine→Broker focus TOCTOU) with post-verified `LastOpenedBrowser` task memory (`CheckpointState` allowlisted on `ValidateForResume`); and full-string anchored `^...$` compound 0-Token micro-commands (*"open Safari, then open google.com"*, *"open github.com in Safari"*) rejecting trailing multi-step clauses.
+  - **`One window only` Scope Enforcement & Trusted Browser Launching**: Blocks `ActionOpenURL` under `windowLock` (`ErrWindowLockActionOutsideScope`); `ValidateOpenURLTarget` rejects raw `"` and `\` (preserving `%22`); macOS `/usr/bin/open -b <BundleID>`, Windows `HKLM`/system-path direct launch (blocking `HKCU`/`LookPath`/reparse points), Linux async trusted-prefix launch (`EvalSymlinks`); consistent `Action.App` checks in `risk_policy.go` across `FullAuto` and standard modes.
+  - **Localization-Immune Window Detection, HTTP `413` Adaptive Retry & Native Node 24 CI**: macOS `proc_pidpath` + `Info.plist` `CFBundleIdentifier` resolution (cached per `(pid, startNano)`, `NSRunLoop`-free, zero private SPIs) + Linux X11 `/proc/<pid>/exe` caching; single bounded pure-Go JPEG quality/downscale retry on HTTP `413` with coordinate back-projection across all 3 HTTP planners; and native `node24` GitHub Actions (`checkout@v7`, `setup-go@v7`, `upload-artifact@v7`, `download-artifact@v8`) enforced by Gate 0 in `scripts/check_gates.sh`.
+
+---
+
+## Previous Releases — `v0.7.0` – `v0.7.11`
 
 - **`v0.7.11`** ([Issue `#18`](https://github.com/web-casa/divemakeup/issues/18)):
   - **Voice Input & Realtime Reconnect Overhaul**: Hybrid **Tap-to-Talk (`<300ms` latched continuous listening surviving focus switches) + Hold-to-Talk (`>=300ms` release-to-send)** on the floating `LiveBar` with persistent blue `[🎤]` availability in Controlled Execution idle state; explicit 3-stage voice feedback (**Preparing Voice → Live Waveform Listening → Transcribing**) eliminating leading-word clipping and post-speech gaps; silent idle WebSocket retirement + transparent on-demand auto-reconnect across Qwen Omni Realtime, OpenAI Realtime, Gemini Live, and Doubao; automatic Control Center unsaved draft sync on Retry; safe same-vendor Bailian/Qwen key fallback; and strict `IssueCaptureTransientBusy` separation from `IssueNetworkDisconnected`.
   - **Browser & Multi-Model Planner Reliability (`#18`)**: Shared HTTP + CLI Bridge required-field alias normalization (`url`/`href`/`app`/`app_name`/`target`/`value` → `text` with raw `ValidateOpenURLTarget`/`ValidateOpenAppTarget` enforcement) + atomic micro-batch pre-validation and up to 2 zero-screenshot inline schema-repair retries; bounded non-locking `ErrObservationChanged` retry (`60ms -> 110ms -> 160ms`) and `coldRetryUsed` ordering fix; macOS **Stage Manager** shell-layer (`WindowManager` / `Dock`) filtering with minimal-privilege `"desktop"` launch routing and 2-sample geometry `Bounds` settle verification; macOS **Lockdown Mode** `AXFrontmost` focus-handoff fallback + read-only `LDMGlobalEnabled` diagnostic in the 5-row **Check my computer** self-check; and `220ms` async pointer-click post-verification re-sampling with single soft-unchanged recovery and anti-repeat coordinate circuit-breaker.
-
----
-
-## Previous Releases — `v0.7.0` – `v0.7.10`
 
 - **`v0.7.10`** (Full-Duplex Voice 4-Piece Guard, 9-Line Scroll Verify, Window Lock, Self-Check, MCP Observe & `SenseVoice-Small int8`):
   - **Full-Duplex Voice 4-Piece Guard**: Speculative audio/transcript gating until action verification, `0.15` backchannel ducking vs `<15ms` standalone `"Stop"`, echo-discard watchdog preservation, and non-destructive CJK mid-task revision.

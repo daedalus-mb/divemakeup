@@ -227,13 +227,14 @@ func sanitizeActionReason(reason string) string {
 }
 
 type approvalTarget struct {
-	Window               domain.WindowIdentity
-	DisplayRevision      uint64
-	TargetRevision       uint64
-	RegionDigest         string
-	BeforeFrame          *image.RGBA
-	Layout               domain.CompositionLayout
-	DesktopActionAllowed *bool
+	Window                     domain.WindowIdentity
+	DisplayRevision            uint64
+	TargetRevision             uint64
+	RegionDigest               string
+	BeforeFrame                *image.RGBA
+	Layout                     domain.CompositionLayout
+	DesktopActionAllowed       *bool
+	InheritedForegroundBrowser bool
 }
 
 type pendingChallenge struct {
@@ -645,6 +646,9 @@ func isWindowLockAllowedAction(locked LockedWindowScope, act domain.Action) erro
 	}
 	if act.Kind == domain.ActionOpenApp {
 		return fmt.Errorf("%w: open_app is blocked while single-window lock is active", ErrWindowLockActionOutsideScope)
+	}
+	if act.Kind == domain.ActionOpenURL {
+		return fmt.Errorf("%w: open_url is blocked while single-window lock is active", ErrWindowLockActionOutsideScope)
 	}
 	if tid := strings.TrimSpace(act.TargetWindowID); tid != "" && tid != locked.WindowID {
 		return fmt.Errorf("%w: target window %q does not match locked window %q", ErrWindowLockActionOutsideScope, tid, locked.WindowID)
@@ -1437,6 +1441,15 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 		proposal.Action.Keys = canonKeys
 	}
 
+	if proposal.Action.Kind != domain.ActionOpenURL && strings.TrimSpace(proposal.Action.App) != "" {
+		err := fmt.Errorf("%w: app field is only valid for open_url", ErrUnsupportedAction)
+		return b.rejected(proposal, err.Error()), err
+	}
+	if proposal.Action.DisableBrowserInheritance &&
+		(proposal.Action.Kind != domain.ActionOpenURL || strings.TrimSpace(proposal.Action.App) != "") {
+		err := fmt.Errorf("%w: disable_browser_inheritance is only valid for open_url with empty app", ErrUnsupportedAction)
+		return b.rejected(proposal, err.Error()), err
+	}
 	if proposal.Action.Kind == domain.ActionOpenURL {
 		cleanURL, err := domain.ValidateOpenURLTarget(proposal.Action.Text)
 		if err != nil {
@@ -1444,6 +1457,14 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 			return b.rejected(proposal, wrap.Error()), wrap
 		}
 		proposal.Action.Text = cleanURL
+		if strings.TrimSpace(proposal.Action.App) != "" {
+			cleanBrowser, err := domain.ValidateOpenURLBrowserTarget(proposal.Action.App, runtime.GOOS)
+			if err != nil {
+				wrap := fmt.Errorf("%w: %v", ErrUnsupportedAction, err)
+				return b.rejected(proposal, wrap.Error()), wrap
+			}
+			proposal.Action.App = cleanBrowser
+		}
 	} else if proposal.Action.Kind == domain.ActionOpenApp {
 		cleanApp, _, err := domain.ValidateOpenAppTarget(proposal.Action.Text)
 		if err != nil {
@@ -1566,6 +1587,22 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 	targetWin := resolvedTargetWindow(proposal, obs)
 	proposal.Action.TargetPID = targetWin.PID
 
+	// Zero-TOCTOU foreground browser inheritance (1 A): when open_url omits App, inheritance is
+	// not explicitly disabled, and single-window lock is inactive, inherit the broker-verified
+	// foreground browser BEFORE floor classification and approval digest minting so both the
+	// approval UI and executor bind the exact same browser.
+	inheritedForegroundBrowser := false
+	if proposal.Action.Kind == domain.ActionOpenURL &&
+		strings.TrimSpace(proposal.Action.App) == "" &&
+		!proposal.Action.DisableBrowserInheritance {
+		if !b.WindowLock().Enabled {
+			if fgBrowser, ok := domain.CanonicalBrowserForWindow(targetWin, runtime.GOOS); ok {
+				proposal.Action.App = fgBrowser
+				inheritedForegroundBrowser = true
+			}
+		}
+	}
+
 	// Semantic anti-replay: reject blind full-string retries after an interrupted ActionText until a
 	// newer TargetRevision or fresh post-interruption observation arrives.
 	if proposal.Action.Kind == domain.ActionText && b.retryGuard != nil {
@@ -1652,13 +1689,14 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 		}
 
 		target := approvalTarget{
-			Window:               targetWin,
-			DisplayRevision:      obs.DisplayRevision,
-			TargetRevision:       obs.TargetRevision,
-			RegionDigest:         obs.TargetRegionDigest,
-			BeforeFrame:          beforeFrame,
-			Layout:               cloneLayout(obs.Layout),
-			DesktopActionAllowed: &rawDesktopAllowed,
+			Window:                     targetWin,
+			DisplayRevision:            obs.DisplayRevision,
+			TargetRevision:             obs.TargetRevision,
+			RegionDigest:               obs.TargetRegionDigest,
+			BeforeFrame:                beforeFrame,
+			Layout:                     cloneLayout(obs.Layout),
+			DesktopActionAllowed:       &rawDesktopAllowed,
+			InheritedForegroundBrowser: inheritedForegroundBrowser,
 		}
 		prompt, err := b.mintChallenge(proposal, target, obs.Layout, policyRev, leaseGen, riskEval.EffectiveRisk, floorVerdict.NeedsHand, irreversible)
 		if err != nil {
@@ -1679,13 +1717,14 @@ func (b *SafetyBroker) proposeInternal(ctx context.Context, rawProposal domain.A
 	}
 
 	directTarget := approvalTarget{
-		Window:               targetWin,
-		DisplayRevision:      obs.DisplayRevision,
-		TargetRevision:       obs.TargetRevision,
-		RegionDigest:         obs.TargetRegionDigest,
-		BeforeFrame:          beforeFrame,
-		Layout:               cloneLayout(obs.Layout),
-		DesktopActionAllowed: &rawDesktopAllowed,
+		Window:                     targetWin,
+		DisplayRevision:            obs.DisplayRevision,
+		TargetRevision:             obs.TargetRevision,
+		RegionDigest:               obs.TargetRegionDigest,
+		BeforeFrame:                beforeFrame,
+		Layout:                     cloneLayout(obs.Layout),
+		DesktopActionAllowed:       &rawDesktopAllowed,
+		InheritedForegroundBrowser: inheritedForegroundBrowser,
 	}
 	res, err := b.dispatch(ctx, proposal, &directTarget, policyRev, leaseGen, irreversible, false, false, time.Time{})
 	var esc *repeatClickEscalationError
@@ -2300,6 +2339,14 @@ func (b *SafetyBroker) dispatch(ctx context.Context, proposal domain.ActionPropo
 			}
 			if fromApproval && !approvedAt.IsZero() && obs.CapturedAt.Before(approvedAt) {
 				return domain.ObservationSnapshot{}, fmt.Errorf("%w: post-approval observation predates approval acceptance", ErrTargetVerification)
+			}
+			// Guard inherited foreground browser against focus drift into a different browser
+			// between proposal/approval and OS dispatch so URLs never leak to the wrong browser.
+			if proposal.Action.Kind == domain.ActionOpenURL && expected != nil && expected.InheritedForegroundBrowser && strings.TrimSpace(proposal.Action.App) != "" {
+				freshTarget := resolvedTargetWindow(proposal, obs)
+				if freshBrowser, ok := domain.CanonicalBrowserForWindow(freshTarget, runtime.GOOS); ok && !domain.SameBrowserFamily(freshBrowser, proposal.Action.App) {
+					return domain.ObservationSnapshot{}, fmt.Errorf("%w: target browser focus drifted before dispatch", ErrTargetVerification)
+				}
 			}
 			// Authoritative repeatClickGuard inside dispatchMu right after obs validation.
 			// Never wait for approval while holding dispatchMu; return escalation error to unlock first.
@@ -3050,6 +3097,9 @@ func formatApprovalActionTarget(act domain.Action) string {
 		} else {
 			out = "invalid-url"
 		}
+		if app := strings.TrimSpace(act.App); app != "" {
+			out = fmt.Sprintf("%s (%s)", out, app)
+		}
 	case domain.ActionHotkey, domain.ActionPress:
 		out = strings.Join(act.Keys, "+")
 	case domain.ActionFocusWindow:
@@ -3099,7 +3149,11 @@ func canonicalApprovalSummary(act domain.Action, target domain.WindowIdentity) s
 				redactedURL = u.Scheme + "://" + u.Host + "/*"
 			}
 		}
-		base = fmt.Sprintf("open_url %s", redactedURL)
+		if app := strings.TrimSpace(act.App); app != "" {
+			base = fmt.Sprintf("open_url %s in %q", redactedURL, app)
+		} else {
+			base = fmt.Sprintf("open_url %s", redactedURL)
+		}
 	case domain.ActionOpenApp:
 		base = fmt.Sprintf("open_app %q", act.Text)
 	default:
@@ -3669,6 +3723,19 @@ func validateActionSyntax(a domain.Action) error {
 	}
 	if a.Kind == domain.ActionFocusWindow && strings.TrimSpace(a.TargetWindowID) == "" {
 		return fmt.Errorf("%w: focus_window requires target_window_id", ErrUnsupportedAction)
+	}
+	if strings.TrimSpace(a.App) != "" {
+		if a.Kind != domain.ActionOpenURL {
+			return fmt.Errorf("%w: app field is only valid for open_url", ErrUnsupportedAction)
+		}
+		if _, err := domain.ValidateOpenURLBrowserTarget(a.App, runtime.GOOS); err != nil {
+			return fmt.Errorf("%w: %v", ErrUnsupportedAction, err)
+		}
+	}
+	if a.DisableBrowserInheritance {
+		if a.Kind != domain.ActionOpenURL || strings.TrimSpace(a.App) != "" {
+			return fmt.Errorf("%w: disable_browser_inheritance is only valid for open_url with empty app", ErrUnsupportedAction)
+		}
 	}
 	if a.Kind == domain.ActionOpenURL {
 		if _, err := domain.ValidateOpenURLTarget(a.Text); err != nil {

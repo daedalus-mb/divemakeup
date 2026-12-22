@@ -83,6 +83,7 @@ func (s *ipcStepPersistence) FinalizeStep(ctx context.Context, taskID, actionID 
 // and fails closed if OS capture-side exclusion degrades or self-pollution occurs (Codex P1-7, ZCode P1-2).
 type exclusionAwareObserver struct {
 	inner           *observe.Observer
+	captureFn       func(context.Context, ports.CaptureRequest) (observe.CaptureOutcome, error)
 	onBeforeCapture func()
 	mu              sync.Mutex
 	excl            *privacy.ExclusionHealthMachine
@@ -92,10 +93,16 @@ type exclusionAwareObserver struct {
 var _ ports.Observer = (*exclusionAwareObserver)(nil)
 
 func (o *exclusionAwareObserver) Displays(ctx context.Context) ([]domain.DisplayInfo, error) {
+	if o.inner == nil {
+		return nil, nil
+	}
 	return o.inner.Displays(ctx)
 }
 
 func (o *exclusionAwareObserver) ActiveWindow(ctx context.Context, excludePID int) (domain.WindowIdentity, error) {
+	if o.inner == nil {
+		return domain.WindowIdentity{}, nil
+	}
 	return o.inner.ActiveWindow(ctx, excludePID)
 }
 
@@ -104,19 +111,48 @@ func (o *exclusionAwareObserver) Capture(ctx context.Context, req ports.CaptureR
 		o.onBeforeCapture()
 	}
 	o.mu.Lock()
+	if o.excl.Snapshot().State == privacy.HealthBlocked {
+		o.mu.Unlock()
+		return domain.ObservationSnapshot{}, errors.New("classic observer: capture self-exclusion blocked (fail-closed)")
+	}
+	wasHealthy := o.excl.CanUpload()
+	prevRev := o.excl.Snapshot().DisplayRevision
 	var gen uint64
 	if o.excl.NeedsVerification() {
 		gen, _ = o.excl.BeginVerifying()
 	} else {
 		gen = o.excl.Generation()
 	}
+	capFn := o.captureFn
+	inner := o.inner
 	o.mu.Unlock()
 
-	out, err := o.inner.CaptureDetailed(ctx, req)
+	var (
+		out observe.CaptureOutcome
+		err error
+	)
+	if capFn != nil {
+		out, err = capFn(ctx, req)
+	} else {
+		out, err = inner.CaptureDetailed(ctx, req)
+	}
 
 	o.mu.Lock()
 	o.seen = true
-	o.excl.RecordObservation(gen, out.DisplayRevision, out.Exclusion, out.SelfPollution, err)
+	// Transient poll cancellations, deadlines, or mid-capture topology-backoff errors without
+	// self-pollution or exclusion failure must not downgrade an already-verified exclusion state
+	// when DisplayRevision has not advanced. Even when state IS HealthUnknown (e.g. after
+	// OnTopologyOrOverlayChanged or a non-transient capture error), Healthy() allows the next
+	// Capture() call to run BeginVerifying() while Capture() strictly gates returned snapshots
+	// on o.excl.CanUpload() fail-closed.
+	isTransientNonLeakErr := err != nil &&
+		!out.SelfPollution.Polluted &&
+		out.Exclusion != privacy.ExclusionFailed &&
+		(out.DisplayRevision == 0 || out.DisplayRevision == prevRev) &&
+		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, observe.ErrObservationChanged))
+	if !(wasHealthy && isTransientNonLeakErr) {
+		o.excl.RecordObservation(gen, out.DisplayRevision, out.Exclusion, out.SelfPollution, err)
+	}
 	healthy := o.excl.CanUpload()
 	o.mu.Unlock()
 	if err != nil {
@@ -131,10 +167,11 @@ func (o *exclusionAwareObserver) Capture(ctx context.Context, req ports.CaptureR
 func (o *exclusionAwareObserver) Healthy() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if !o.seen {
-		return true // Pre-first-capture bootstrap; Capture() immediately evaluates and updates live OS exclusion.
-	}
-	return o.excl.CanUpload()
+	// Sticky HealthBlocked (self_pollution_detected / exclusion_failed) immediately fails
+	// pre-capture and post-capture checks. HealthUnknown / HealthConfiguring must permit
+	// Capture() to run BeginVerifying(), where Capture() enforces o.excl.CanUpload() before
+	// returning any snapshot.
+	return o.excl.Snapshot().State != privacy.HealthBlocked
 }
 
 func parseShareMode(raw string) (domain.ShareMode, error) {

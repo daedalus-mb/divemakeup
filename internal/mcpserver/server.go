@@ -14,7 +14,7 @@ import (
 
 const (
 	ServerName    = "divemakeup-mcp"
-	ServerVersion = "0.7.11"
+	ServerVersion = "0.7.12"
 )
 
 // Backend abstracts the authenticated local IPC channel to the single login-session SafetyBroker.
@@ -52,14 +52,15 @@ type ProposeActionInput struct {
 	SessionID      string   `json:"session_id" jsonschema:"Active SafetyBroker session ID from divemakeup_status or divemakeup_acquire_lease"`
 	Epoch          uint64   `json:"epoch" jsonschema:"Current SafetyBroker monotonic epoch"`
 	ObservationID  string   `json:"observation_id" jsonschema:"Fresh observation snapshot ID grounding this action"`
-	Kind           string   `json:"kind" jsonschema:"Action kind: move, click, double_click, right_click, drag, scroll, text, press, hotkey, release, focus_window"`
+	Kind           string   `json:"kind" jsonschema:"Action kind: open_url, open_app, move, click, double_click, right_click, drag, scroll, text, press, hotkey, release, focus_window"`
 	X              float64  `json:"x,omitempty" jsonschema:"Target point X in desktop logical coordinates"`
 	Y              float64  `json:"y,omitempty" jsonschema:"Target point Y in desktop logical coordinates"`
 	EndX           float64  `json:"end_x,omitempty" jsonschema:"Drag end point X"`
 	EndY           float64  `json:"end_y,omitempty" jsonschema:"Drag end point Y"`
 	DeltaX         float64  `json:"delta_x,omitempty" jsonschema:"Horizontal scroll delta"`
 	DeltaY         float64  `json:"delta_y,omitempty" jsonschema:"Vertical scroll delta"`
-	Text           string   `json:"text,omitempty" jsonschema:"UTF-8 text to type for kind=text"`
+	Text           string   `json:"text,omitempty" jsonschema:"Payload text: full http/https URL for kind=open_url, application name for kind=open_app, or UTF-8 text to type for kind=text"`
+	App            string   `json:"app,omitempty" jsonschema:"Optional target browser name strictly for kind=open_url (e.g. Safari, Google Chrome, Brave Browser, Firefox, Microsoft Edge)"`
 	Keys           []string `json:"keys,omitempty" jsonschema:"Key tokens for kind=press or kind=hotkey"`
 	MouseButton    string   `json:"mouse_button,omitempty" jsonschema:"Optional mouse button token: left, right, middle"`
 	TargetWindowID string   `json:"target_window_id,omitempty" jsonschema:"Expected active window ID for TOCTOU verification"`
@@ -184,6 +185,7 @@ func NewServer(backend Backend) (*mcp.Server, error) {
 				DeltaX:         in.DeltaX,
 				DeltaY:         in.DeltaY,
 				Text:           in.Text,
+				App:            strings.TrimSpace(in.App),
 				Keys:           in.Keys,
 				MouseButton:    strings.TrimSpace(in.MouseButton),
 				TargetWindowID: strings.TrimSpace(in.TargetWindowID),

@@ -306,8 +306,8 @@ func TestBrokerDesktopBlocksSecurityAndWindowLockStatesEvenInFullAuto(t *testing
 			if tc.name == "window_lock_active_hotkey" && !errors.Is(err, ErrWindowLockActionOutsideScope) {
 				t.Fatalf("expected ErrWindowLockActionOutsideScope for hotkey under window lock, got %v", err)
 			}
-			if tc.name == "window_lock_active_open_url" && !errors.Is(err, ErrWindowLockFocusDrifted) {
-				t.Fatalf("expected ErrWindowLockFocusDrifted for open_url under window lock, got %v", err)
+			if tc.name == "window_lock_active_open_url" && !errors.Is(err, ErrWindowLockActionOutsideScope) {
+				t.Fatalf("expected ErrWindowLockActionOutsideScope for open_url under window lock, got %v", err)
 			}
 			if len(exec.executed) != 0 {
 				t.Fatalf("executor must not run when %s", tc.name)

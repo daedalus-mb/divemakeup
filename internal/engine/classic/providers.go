@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"strings"
@@ -83,10 +85,11 @@ const (
 	defaultAnthropicVersion   = "2023-06-01"
 	classicSystemPrompt       = `You are Dive Makeup's bounded desktop planning model. Given the user's goal, active window metadata, interactive AX controls, and recent step transcript, choose the next desktop action (or a short deterministic micro-batch of 1 to 4 actions), request a read-only 2x zoom inspection of a dense UI region, ask a brief clarification question when blocked by ambiguity, or finish the task.
 Return ONLY valid JSON matching:
-{"done":false,"summary":"short step summary","thought":"brief reasoning","clarify_question":"","inspect_roi":null,"action":{"kind":"open_url|open_app|move|click|double_click|right_click|drag|scroll|text|press|hotkey|release|focus_window","element_id":0,"x":0,"y":0,"end_x":0,"end_y":0,"delta_x":0,"delta_y":0,"text":"","keys":[],"mouse_button":"","target_window_id":"","summary":""}}
+{"done":false,"summary":"short step summary","thought":"brief reasoning","clarify_question":"","inspect_roi":null,"action":{"kind":"open_url|open_app|move|click|double_click|right_click|drag|scroll|text|press|hotkey|release|focus_window","element_id":0,"x":0,"y":0,"end_x":0,"end_y":0,"delta_x":0,"delta_y":0,"text":"","app":"","keys":[],"mouse_button":"","target_window_id":"","summary":""}}
 Or return a bounded single-turn sequence of 1..4 actions inside the current view via "actions":[ ... ] (preferred for deterministic chains like [click search input, text "query", press "return"] or [hotkey ["command","l"], text "https://google.com", press "return"]).
-Required fields: kind="open_url" MUST put the full http:// or https:// URL in "text"; kind="open_app" MUST put the application name in "text"; kind="text" requires non-empty "text"; kind="press" or "hotkey" requires non-empty "keys"; kind="focus_window" requires "target_window_id".
+Required fields: kind="open_url" MUST put the full http:// or https:// URL in "text" (and optional target browser name ONLY for kind="open_url" in "app", e.g. "Safari", "Google Chrome", "Brave Browser", "Firefox", "Microsoft Edge"; omit "app" when no specific browser is requested); kind="open_app" MUST put the application name in "text"; kind="text" requires non-empty "text"; kind="press" or "hotkey" requires non-empty "keys"; kind="focus_window" requires "target_window_id".
 Prefer {"kind":"open_url","text":"https://..."} to open any HTTP/HTTPS URL directly in 1 step instead of multiple Spotlight/hotkey steps.
+When the user asks to open a website in a specific browser (including "open Safari and open Google" / "打开 Safari 然后打开 Google"), do it in 1 step with {"kind":"open_url","text":"https://www.google.com","app":"Safari"} instead of emitting open_app before open_url.
 Prefer {"kind":"open_app","text":"App Name"} to launch or switch to an application directly in 1 step. When falling back to OS launchers: on macOS prefer "hotkey" with ["command","space"] (Spotlight), then "text" with the app name, then "hotkey" with ["return"]; on Windows prefer "hotkey" with ["win"] (Start search), then "text" with the app name, then "hotkey" with ["return"].
 When "Interactive Controls" are listed, prefer setting 1-based "element_id" on pointer actions (click, double_click, right_click, move) to hit the exact control center.
 To zoom into a small/dense area without performing any OS action, set "inspect_roi":{"x":0,"y":0,"width":200,"height":150} (in full-frame pixels) and omit "action"/"actions". When the prompt states "Inspect Zoom Active", return action coordinates ("x","y","end_x","end_y") in the zoomed image's pixel space (0..upscaled_w, 0..upscaled_h) and Dive Makeup will map them deterministically back to full-frame coordinates.
@@ -256,6 +259,151 @@ func selectPlannerImageJPEG(req PlanRequest) []byte {
 		return req.InspectJPEG
 	}
 	return req.Observation.EncodedJPEG
+}
+
+func blockAverage4x4(src image.Image) *image.RGBA {
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, sw, sh))
+	if sw <= 0 || sh <= 0 {
+		return dst
+	}
+	rgbaSrc, isRGBA := src.(*image.RGBA)
+	nrgbaSrc, isNRGBA := src.(*image.NRGBA)
+	ycbcrSrc, isYCbCr := src.(*image.YCbCr)
+
+	for by := 0; by < sh; by += 4 {
+		yEnd := min(by+4, sh)
+		for bx := 0; bx < sw; bx += 4 {
+			xEnd := min(bx+4, sw)
+			var rSum, gSum, bSum, aSum, count uint32
+			switch {
+			case isRGBA:
+				for y := by; y < yEnd; y++ {
+					off := rgbaSrc.PixOffset(sb.Min.X+bx, sb.Min.Y+y)
+					for x := bx; x < xEnd; x++ {
+						rSum += uint32(rgbaSrc.Pix[off])
+						gSum += uint32(rgbaSrc.Pix[off+1])
+						bSum += uint32(rgbaSrc.Pix[off+2])
+						aSum += uint32(rgbaSrc.Pix[off+3])
+						off += 4
+						count++
+					}
+				}
+			case isNRGBA:
+				for y := by; y < yEnd; y++ {
+					off := nrgbaSrc.PixOffset(sb.Min.X+bx, sb.Min.Y+y)
+					for x := bx; x < xEnd; x++ {
+						rSum += uint32(nrgbaSrc.Pix[off])
+						gSum += uint32(nrgbaSrc.Pix[off+1])
+						bSum += uint32(nrgbaSrc.Pix[off+2])
+						aSum += uint32(nrgbaSrc.Pix[off+3])
+						off += 4
+						count++
+					}
+				}
+			case isYCbCr:
+				for y := by; y < yEnd; y++ {
+					sy := sb.Min.Y + y
+					yRow := (sy - ycbcrSrc.Rect.Min.Y) * ycbcrSrc.YStride
+					for x := bx; x < xEnd; x++ {
+						sx := sb.Min.X + x
+						yi := yRow + (sx - ycbcrSrc.Rect.Min.X)
+						ci := ycbcrSrc.COffset(sx, sy)
+						yy := int32(ycbcrSrc.Y[yi]) * 0x10101
+						cb := int32(ycbcrSrc.Cb[ci]) - 128
+						cr := int32(ycbcrSrc.Cr[ci]) - 128
+						r := yy + 91881*cr
+						if uint32(r)&0xff000000 != 0 {
+							if r < 0 {
+								r = 0
+							} else {
+								r = 0xffffff
+							}
+						}
+						g := yy - 22554*cb - 46802*cr
+						if uint32(g)&0xff000000 != 0 {
+							if g < 0 {
+								g = 0
+							} else {
+								g = 0xffffff
+							}
+						}
+						b := yy + 116130*cb
+						if uint32(b)&0xff000000 != 0 {
+							if b < 0 {
+								b = 0
+							} else {
+								b = 0xffffff
+							}
+						}
+						rSum += uint32(r >> 16)
+						gSum += uint32(g >> 16)
+						bSum += uint32(b >> 16)
+						aSum += 255
+						count++
+					}
+				}
+			default:
+				for y := by; y < yEnd; y++ {
+					sy := sb.Min.Y + y
+					for x := bx; x < xEnd; x++ {
+						r, g, b, a := src.At(sb.Min.X+x, sy).RGBA()
+						rSum += r >> 8
+						gSum += g >> 8
+						bSum += b >> 8
+						aSum += a >> 8
+						count++
+					}
+				}
+			}
+			rAvg := uint8(rSum / count)
+			gAvg := uint8(gSum / count)
+			bAvg := uint8(bSum / count)
+			aAvg := uint8(aSum / count)
+			for y := by; y < yEnd; y++ {
+				off := dst.PixOffset(bx, y)
+				for x := bx; x < xEnd; x++ {
+					dst.Pix[off] = rAvg
+					dst.Pix[off+1] = gAvg
+					dst.Pix[off+2] = bAvg
+					dst.Pix[off+3] = aAvg
+					off += 4
+				}
+			}
+		}
+	}
+	return dst
+}
+
+// shrinkJPEGFor413SameDim performs a single bounded pure-Go JPEG re-compression after HTTP 413
+// while keeping the exact original width & height (origW x origH) so visual coordinates, Active
+// Window bounds, and AX element centers ALWAYS share a 1:1 coordinate space:
+//  1. First re-encodes at exact origW x origH with Quality 32; returns if <= 65% of origJPEG.
+//  2. Otherwise applies a fast single-pass 4x4 block-average at exact origW x origH and encodes
+//     with Quality 20; returns if strictly smaller than origJPEG.
+func shrinkJPEGFor413SameDim(origJPEG []byte) ([]byte, bool) {
+	if len(origJPEG) == 0 {
+		return nil, false
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(origJPEG))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 8192 || cfg.Height > 8192 || int64(cfg.Width)*int64(cfg.Height) > 32*1024*1024 {
+		return nil, false
+	}
+	img, err := jpeg.Decode(bytes.NewReader(origJPEG))
+	if err != nil {
+		return nil, false
+	}
+	var q32 bytes.Buffer
+	if err := jpeg.Encode(&q32, img, &jpeg.Options{Quality: 32}); err == nil && q32.Len() > 0 && q32.Len() <= len(origJPEG)*65/100 {
+		return q32.Bytes(), true
+	}
+	smoothed := blockAverage4x4(img)
+	var q20 bytes.Buffer
+	if err := jpeg.Encode(&q20, smoothed, &jpeg.Options{Quality: 20}); err == nil && q20.Len() > 0 && q20.Len() < len(origJPEG) {
+		return q20.Bytes(), true
+	}
+	return nil, false
 }
 
 func stripMarkdownFence(s string) string {
@@ -480,7 +628,8 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 	userText := buildUserPromptText(req)
 	var userContent any = userText
 	sentImage := false
-	if imgBytes := selectPlannerImageJPEG(req); p.sendImage && len(imgBytes) > 0 && !config.IsKnownTextOnlyModel(p.model) {
+	imgBytes := selectPlannerImageJPEG(req)
+	if p.sendImage && len(imgBytes) > 0 && !config.IsKnownTextOnlyModel(p.model) {
 		sentImage = true
 		userContent = []map[string]any{
 			{"type": "text", "text": userText},
@@ -549,7 +698,10 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 			return resp.StatusCode, nil, fmt.Errorf("classic openai: read body: %w", err)
 		}
 		if len(rawResp) > maxClassicResponseBytes {
-			return resp.StatusCode, nil, errors.New("classic openai: response exceeds 256 KiB cap")
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return resp.StatusCode, nil, errors.New("classic openai: response exceeds 256 KiB cap")
+			}
+			rawResp = rawResp[:min(len(rawResp), maxClassicResponseBytes)]
 		}
 		return resp.StatusCode, rawResp, nil
 	}
@@ -557,6 +709,27 @@ func (p *OpenAICompatPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDe
 	statusCode, rawResp, err := sendOnce(bodyObj)
 	if err != nil {
 		return PlanDecision{}, err
+	}
+	if statusCode == http.StatusRequestEntityTooLarge && sentImage && ctx.Err() == nil {
+		if shrunkJPEG, ok := shrinkJPEGFor413SameDim(imgBytes); ok {
+			shrunkObj := clonePlannerBody(bodyObj)
+			if msgs, okMsgs := shrunkObj["messages"].([]map[string]any); okMsgs && len(msgs) > 1 {
+				msgs[1]["content"] = []map[string]any{
+					{"type": "text", "text": userText},
+					{
+						"type": "image_url",
+						"image_url": map[string]string{
+							"url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(shrunkJPEG),
+						},
+					},
+				}
+				bodyObj = shrunkObj
+				statusCode, rawResp, err = sendOnce(shrunkObj)
+				if err != nil {
+					return PlanDecision{}, err
+				}
+			}
+		}
 	}
 	// Bounded single HTTP 400/422 compatibility retry for strict reasoning gateways or text-only models.
 	if (statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity) && ctx.Err() == nil {
@@ -779,10 +952,14 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 	p.mu.Unlock()
 	defer clear(keyCopy)
 
+	userText := buildUserPromptText(req)
 	blocks := []map[string]any{
-		{"type": "text", "text": buildUserPromptText(req)},
+		{"type": "text", "text": userText},
 	}
-	if imgBytes := selectPlannerImageJPEG(req); p.sendImage && len(imgBytes) > 0 {
+	imgBytes := selectPlannerImageJPEG(req)
+	sentImage := false
+	if p.sendImage && len(imgBytes) > 0 {
+		sentImage = true
 		blocks = append(blocks, map[string]any{
 			"type": "image",
 			"source": map[string]string{
@@ -825,6 +1002,7 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 						"delta_x":          map[string]string{"type": "number", "description": "Horizontal scroll delta (non-zero for horizontal scroll)."},
 						"delta_y":          map[string]string{"type": "number", "description": "Vertical scroll delta (non-zero for vertical scroll)."},
 						"text":             map[string]string{"type": "string", "description": "Required payload: for kind=\"open_url\" put the full https://... (or http://...) URL here; for kind=\"open_app\" put the application name here; for kind=\"text\" put the exact text to type here."},
+						"app":              map[string]string{"type": "string", "description": "Optional target browser name ONLY for kind=\"open_url\" (e.g. \"Safari\", \"Google Chrome\", \"Brave Browser\", \"Firefox\", \"Microsoft Edge\"); omit when no specific browser is requested."},
 						"keys":             map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "description": "Required non-empty key list for kind=\"press\" or kind=\"hotkey\"."},
 						"mouse_button":     map[string]string{"type": "string"},
 						"target_window_id": map[string]string{"type": "string", "description": "Required window ID for kind=\"focus_window\"."},
@@ -865,38 +1043,73 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 		},
 	}
 
-	rawReq, err := json.Marshal(bodyObj)
+	sendOnce := func(payload map[string]any) (int, []byte, error) {
+		rawReq, err := json.Marshal(payload)
+		if err != nil {
+			return 0, nil, err
+		}
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(rawReq))
+		if err != nil {
+			return 0, nil, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		if len(keyCopy) > 0 {
+			httpReq.Header.Set("x-api-key", string(keyCopy))
+		}
+		httpReq.Header.Set("anthropic-version", p.anthropicVersion)
+		if hk, hv, ok := config.OpenCodeSessionHeader(p.endpoint, "plan", req.TaskID); ok && httpReq.Header.Get(hk) == "" {
+			httpReq.Header.Set(hk, hv)
+		}
+		resp, err := p.client.Do(httpReq)
+		if err != nil {
+			return 0, nil, fmt.Errorf("classic anthropic: request failed: %w", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxClassicResponseBytes+1))
+		if err != nil {
+			return resp.StatusCode, nil, fmt.Errorf("classic anthropic: read body: %w", err)
+		}
+		if len(rawResp) > maxClassicResponseBytes {
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return resp.StatusCode, nil, errors.New("classic anthropic: response exceeds 256 KiB cap")
+			}
+			rawResp = rawResp[:min(len(rawResp), maxClassicResponseBytes)]
+		}
+		return resp.StatusCode, rawResp, nil
+	}
+
+	statusCode, rawResp, err := sendOnce(bodyObj)
 	if err != nil {
 		return PlanDecision{}, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(rawReq))
-	if err != nil {
-		return PlanDecision{}, err
+	if statusCode == http.StatusRequestEntityTooLarge && sentImage && ctx.Err() == nil {
+		if shrunkJPEG, ok := shrinkJPEGFor413SameDim(imgBytes); ok {
+			shrunkObj := clonePlannerBody(bodyObj)
+			shrunkObj["messages"] = []map[string]any{
+				{
+					"role": "user",
+					"content": []map[string]any{
+						{"type": "text", "text": userText},
+						{
+							"type": "image",
+							"source": map[string]string{
+								"type":       "base64",
+								"media_type": "image/jpeg",
+								"data":       base64.StdEncoding.EncodeToString(shrunkJPEG),
+							},
+						},
+					},
+				},
+			}
+			bodyObj = shrunkObj
+			statusCode, rawResp, err = sendOnce(shrunkObj)
+			if err != nil {
+				return PlanDecision{}, err
+			}
+		}
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if len(keyCopy) > 0 {
-		httpReq.Header.Set("x-api-key", string(keyCopy))
-	}
-	httpReq.Header.Set("anthropic-version", p.anthropicVersion)
-	if hk, hv, ok := config.OpenCodeSessionHeader(p.endpoint, "plan", req.TaskID); ok && httpReq.Header.Get(hk) == "" {
-		httpReq.Header.Set(hk, hv)
-	}
-
-	resp, err := p.client.Do(httpReq)
-	if err != nil {
-		return PlanDecision{}, fmt.Errorf("classic anthropic: request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxClassicResponseBytes+1))
-	if err != nil {
-		return PlanDecision{}, fmt.Errorf("classic anthropic: read body: %w", err)
-	}
-	if len(rawResp) > maxClassicResponseBytes {
-		return PlanDecision{}, errors.New("classic anthropic: response exceeds 256 KiB cap")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return PlanDecision{}, &PlannerHTTPError{Provider: "anthropic", StatusCode: resp.StatusCode}
+	if statusCode < 200 || statusCode >= 300 {
+		return PlanDecision{}, &PlannerHTTPError{Provider: "anthropic", StatusCode: statusCode}
 	}
 
 	var parsed struct {
@@ -950,7 +1163,7 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 				if err := json.Unmarshal(blk.Input, &insp); err != nil {
 					return PlanDecision{}, fmt.Errorf("classic anthropic: %w", &SchemaValidationError{Reason: fmt.Sprintf("decode inspect_region: %v", err)})
 				}
-				return jsonPlanWire{
+				dec, err := (jsonPlanWire{
 					Summary: insp.Summary,
 					Thought: thought,
 					InspectROI: &jsonInspectROIWire{
@@ -959,7 +1172,11 @@ func (p *AnthropicCompatPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 						Width:  insp.Width,
 						Height: insp.Height,
 					},
-				}.toDecision()
+				}).toDecision()
+				if err != nil {
+					return PlanDecision{}, fmt.Errorf("classic anthropic: %w", err)
+				}
+				return dec, nil
 			case "finish_task":
 				var fin struct {
 					Summary string `json:"summary"`
@@ -1074,10 +1291,14 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 	p.mu.Unlock()
 	defer clear(keyCopy)
 
+	userText := buildUserPromptText(req)
 	userParts := []map[string]any{
-		{"type": "input_text", "text": buildUserPromptText(req)},
+		{"type": "input_text", "text": userText},
 	}
-	if imgBytes := selectPlannerImageJPEG(req); p.sendImage && len(imgBytes) > 0 {
+	imgBytes := selectPlannerImageJPEG(req)
+	sentImage := false
+	if p.sendImage && len(imgBytes) > 0 {
+		sentImage = true
 		userParts = append(userParts, map[string]any{
 			"type":      "input_image",
 			"image_url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(imgBytes),
@@ -1137,7 +1358,10 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 			return resp.StatusCode, nil, fmt.Errorf("classic openai_responses: read body: %w", err)
 		}
 		if len(rawResp) > maxClassicResponseBytes {
-			return resp.StatusCode, nil, errors.New("classic openai_responses: response exceeds 256 KiB cap")
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return resp.StatusCode, nil, errors.New("classic openai_responses: response exceeds 256 KiB cap")
+			}
+			rawResp = rawResp[:min(len(rawResp), maxClassicResponseBytes)]
 		}
 		return resp.StatusCode, rawResp, nil
 	}
@@ -1145,6 +1369,29 @@ func (p *OpenAIResponsesPlanner) Plan(ctx context.Context, req PlanRequest) (Pla
 	statusCode, rawResp, err := sendOnce(bodyObj)
 	if err != nil {
 		return PlanDecision{}, err
+	}
+	if statusCode == http.StatusRequestEntityTooLarge && sentImage && ctx.Err() == nil {
+		if shrunkJPEG, ok := shrinkJPEGFor413SameDim(imgBytes); ok {
+			shrunkObj := clonePlannerBody(bodyObj)
+			shrunkObj["input"] = []map[string]any{
+				{
+					"type": "message",
+					"role": "user",
+					"content": []map[string]any{
+						{"type": "input_text", "text": userText},
+						{
+							"type":      "input_image",
+							"image_url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(shrunkJPEG),
+						},
+					},
+				},
+			}
+			bodyObj = shrunkObj
+			statusCode, rawResp, err = sendOnce(shrunkObj)
+			if err != nil {
+				return PlanDecision{}, err
+			}
+		}
 	}
 	if serviceTierSent && (statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity) && ctx.Err() == nil &&
 		strings.Contains(strings.ToLower(string(rawResp)), "service_tier") {

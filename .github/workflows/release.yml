@@ -9,7 +9,7 @@ on:
       version:
         description: "Release version (strict semver X.Y.Z or X.Y.Z-rc.1)"
         required: true
-        default: "0.7.10"
+        default: "0.7.12"
       require_macos_signing:
         description: "Fail closed if Apple Developer ID signing or notarization is unavailable"
         required: false
@@ -39,10 +39,10 @@ jobs:
       bundle_mode: ${{ steps.ver.outputs.bundle_mode }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go 1.27.5
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.27.5"
           cache: true
@@ -61,6 +61,10 @@ jobs:
           else
             RAW="${REF_NAME#v}"
             MODE="thin"
+          fi
+          if [[ "$RAW" == *".."* ]]; then
+            echo "FAIL: invalid release version '$RAW'" >&2
+            exit 1
           fi
           if [[ ! "$RAW" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
             echo "FAIL: invalid release version '$RAW'" >&2
@@ -95,10 +99,10 @@ jobs:
         arch: [arm64, amd64]
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go 1.27.5
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.27.5"
           cache: true
@@ -210,7 +214,7 @@ jobs:
           rm -f "$RUNNER_TEMP/divemakeup-cert.p12" "$RUNNER_TEMP/AuthKey.p8"
 
       - name: Upload macOS release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: divemakeup-darwin-${{ matrix.arch }}
           path: dist-release/*
@@ -227,10 +231,10 @@ jobs:
         arch: [amd64, arm64]
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go 1.27.5
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.27.5"
           cache: true
@@ -301,7 +305,7 @@ jobs:
           throw "SignPath Foundation secrets are configured, but SignPath submission + Authenticode verification is not wired yet; refusing to publish unsigned packages as signed."
 
       - name: Upload Windows release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: divemakeup-windows-${{ matrix.arch }}
           path: dist-release/*
@@ -319,10 +323,10 @@ jobs:
         arch: [amd64, arm64]
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go 1.27.5
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.27.5"
           cache: true
@@ -382,7 +386,7 @@ jobs:
           "$LAUNCHER" --print-mcp-config
 
       - name: Upload Linux release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: divemakeup-linux-${{ matrix.arch }}
           path: dist-release/*
@@ -396,8 +400,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
@@ -411,46 +420,26 @@ jobs:
           cat SHA256SUMS-*.txt | sort -u > SHA256SUMS.txt
           rm -f SHA256SUMS-*.txt
           cat SHA256SUMS.txt
-          printf '# Dive Makeup %s\n\n' "$TAG" > ../release-notes.md
-          cat >> ../release-notes.md <<'EOF'
-          Open-source, clean-room, 100% Go + MyGo Native GPU real-time AI Computer Use Companion & Agent Harness (MITNC-1.0 / LicenseRef-MITNC-1.0).
-
-          ## Highlights in v0.7.10
-
-          - **Full-Duplex Voice 4-Piece Guard**: Speculative audio/transcript gating while actions are in-flight (`MaxSpeculativeAudioFrames=125` / `MaxSpeculativeTranscriptChunks=512`), backchannel ducking (`AudioDuckGain=0.15`), honest action-failure notices, and onset-guard protection for natural hands-free barge-in.
-          - **9-Line Directional Scroll Verification & 120ms Settle**: Parallel 9-scanline pixel correlation (`verified` / `reversed` / `no_directional_shift` / `inconclusive_low_contrast`) paired with post-scroll 120ms settle verification to catch silent no-op or inverted scrolls immediately.
-          - **`One window only` Scope Lock & 5-Row `Check my computer` Self-Diagnostics**: `RoleLauncher`-only `ipc.MsgSetWindowLock` pins execution strictly to the active target window (blocking `open_app`, cross-window focus, and `Alt+Tab`/`Cmd+Tab` even in `full_auto`, exposing sanitized `locked_app_label` only), plus 5-row self-diagnostics for rapid troubleshooting.
-          - **Chunked Typing Physical-Key Yield & `GetWindowBand` UAC Yield**: Chunked text dispatch with live physical-key interruption tracking (`DispatchedRunes` + `ProgressUnconfirmed` + semantic anti-replay) and Windows `GetWindowBand` elevated/UAC prompt detection & safe yield.
-          - **MCP Observe-First (`divemakeup_observe`), `--mcp-host antigravity`, Cooldown Fallback & Cost HUD**: New 9th MCP tool `divemakeup_observe` minting single-use 30s `obs-...` tokens (privacy-redacted even in `full_auto`) + inline `observe: true` post-action snapshots, `--print-mcp-config --mcp-host antigravity|agy|claude|cursor|codex|opencode|all`, transient-error planner cooldown fallback (HTTP 429/502/503/504/529 & timeouts), nanodollar session Cost HUD, and OpenAI `Priority` tier support.
-          - **`SenseVoice-Small int8` Offline Speech (~166 MB)**: Pinned SHA-256 `sherpa-onnx` (`v2.0.4`, `Apache-2.0`) + `SenseVoiceSmall` (`FunASR Model License`) zero-port local multilingual STT model with 256-bit Bearer-authenticated loopback `/v1/audio/transcriptions` for fast offline voice recognition (Direct builds only; disabled in MAS/MSStore builds).
-          - **Linux X11 / Wayland / Deepin (DDE) Surface Integrity & D-Bus Screen-Lock Hardening (`#19`)**: `/proc/<pid>/status` effective/saved-UID window integrity classification (`IntegrityMedium` for unprivileged user windows and unlocked desktop roots, `IntegrityHigh` fail-closed for `root`/setuid GUI targets), X11 `WM_CLIENT_LEADER` & reparented ancestor property inheritance (`dde-kwin` / KWin / XFWM4 / Mutter), D-Bus `ScreenSaver` / `systemd --user` `login1.User.Display` false-lock prevention, and sanitized surface triage diagnostics in `Check my computer`.
-
-          ### Included Foundation (from v0.7.9)
-
-          - **4-Mode Operation Safety (`Full Auto` for VMs + Friction-Free `AI Auto` + Inline Floating & Approval Switchers)**:
-            - New **`Full Auto` (`full_auto`)** tier for VMs & sandboxes with 100% zero approval popups across terminals, installs, deletes, cross-app actions, and unmasked VM password/admin prompts — guarded by an anti-keystroke physical-pointer confirmation while preserving `<15ms` `Esc` / `[■ Stop]` / voice `"Stop"` emergency stop and OS lockscreen fail-closed protection.
-            - Friction-free **`AI Auto` (`relaxed_safe`)**: opening everyday desktop apps & browsers (`open_app "Safari"`, `Notes`, `VS Code`), switching windows (`Cmd+Tab` / `FocusWindow`), closing tabs (`Cmd+W`), and multi-app clicks flow with zero approval popups even in web-tainted sessions, prompting only for real shells/terminals, payments, destructive deletes, password managers, or full app quit.
-            - Instant 1-click 4-mode Operation Safety selector (`Full Auto | AI Auto | Ask First | Read-Only`) exposed directly on the **first screen of Floating Bar Settings** AND embedded inside the **isolated `dive-approval` dialog** with reactive 8-locale localization.
-          - **Opensky / Freefall 60fps Mouse-Following AI Cursor Companion**: Out-of-the-box 60fps mouse-following AI cursor companion across macOS, Windows, and Linux while AI is thinking or executing: Dive's glowing arrow + 2D FluidCursor comet ribbon + live phase pill (`Thinking...` / `Click` / `Typing` / `✓`) tracks the live cursor, glides smoothly to target controls (including zero-cursor macOS `AXPress` direct clicks) with `28ms` fast-step visual polling, and hides completely (`0%` idle load) when idle.
-          - **Windows 11 MSIX & Multi-Instance `--mcp-stdio` Pool Hardening (`#16`)**: Handle-free Win32 `FindFirstFile` reparse-tag verification for `AF_UNIX` sockets inside MSIX `Wcifs`-virtualized `%LOCALAPPDATA%\Temp`, automatic per-session isolated SQLite/`InputLedger` state directories (plus `--data-dir` / `DIVE_DATA_DIR`) so concurrent MCP host connection pools and the Dive Makeup GUI run simultaneously with zero lock collisions, and 1000Hz Windows mouse hook queue resilience.
-          - **First-Class OpenCode Go Preset & Reasoning-Model Compatibility (`#17`)**: Native **OpenCode Go** (`opencode.ai/inference/go/v1`) multi-model AI platform preset (`deepseek-v4.1-flash`, `glm-5.4`, `kimi-k3.1-pro`, `minimax-m4`, `qwen3.8-flash`, plus custom model input), automatic anonymous per-session `x-opencode-session` routing headers across Classic Planner, Realtime/Custom Tutor, L1 Decision, L2 Visual Grounding, TurnJudge, and connection probes, model-aware reasoning suppression (`thinking: {"type": "disabled"}` with automatic fallback to `reasoning_effort: "low"` for always-reasoning models, `<think>` block stripping, 2048-token budget & 45s planner timeout), and automatic text + Top-40 AX control fallback for text-only models.
-          - **macOS Post-Approval Focus Recovery, Patch Tolerance & Trackpad Click Hardening (`#18`)**: Immediate pre-RPC `dive-approval` dismissal before focus recovery, post-approval `TargetRevision` focus-bounce resilience preserving strict window-instance & bounds checks, `240x108` RGB pixel-patch verification without 1-LSB SHA-256 titlebar tint preemption (with 90ms post-approval repaint settle), and trackpad micro-drag exclusion strictly inside the approval dialog.
-
-          ### Included Foundation (from v0.7.8)
-
-          - **10x Out-of-the-Box Skydive Execution Engine**: Broker-audited `open_url` / `open_app` (<100ms direct navigation), single-turn micro-batches (`actions[1..4]`), live Top-40 Accessibility (AX) control index with exact `element_id` targeting, multi-signal `PostVerifier`, per-action no-change loop circuit breaker, post-scroll settle, and single-key vision defaults (`Planner.SendImage = true` for Bailian, Gemini, OpenAI, OpenRouter, SiliconFlow, GLM) with generic OpenRouter upstream consent disclosure.
-          - **FluidCursor 2D Comet Motion & 0ms Post-Speech Visual Feedback**: Instant `0ms` rotating 270° ice-blue thinking scan ring upon speech/Enter, speed-driven 2D comet trail fusion (`240–1050 px/s`), 5 semantic cursor shapes (`Thinking`, `Arrow`, `PressPulse`, `IBeam`, `ScrollChevron`), calm top-center takeover toast (zero idle mouse-move spam), and experimental Windows Direct System FluidCursor.
-          - **Realtime Voice-to-Action, Stop-by-Voice & Clarification Resume**: 0ms voice execution for Qwen Omni & OpenAI Realtime (`input_audio_transcription` + `item_id` isolation), `<30ms` local 8-locale voice stop (`"停" / "stop"`), one-turn ambiguity clarification ask-back & resume, 1-click local Whisper voice fallback, and live menu-bar task timer.
-          - **Opensky-Smooth Unified Bar, Coexistence & `<250ms` Micro-Commands**: Unified floating one-bar summon (`Summon = Listen + Type`, typing auto-stops mic) with adaptive local Speak-and-Go VAD (`~340ms` short commands / `~920ms` sentences), instant focus yield back to target window with fixed `Stop` slot, and auto-reopen with retained prompt on failure; default `coexist` mouse takeover mode (ignoring accidental desk nudges while `Esc`, keyboard, clicks, drags, wheel, and voice `"Stop"` preempt in `<15ms`, plus optional `strict` mode in Control Center); macOS zero-cursor `AXPress` direct click & non-clobbering clipboard fast-paste (`NSPasteboard` / Win32 Clipboard preserving rich formats and restoring prior plain text); plus `<250ms` 0-token desktop micro-commands (scroll, 15s contextual `"a little more / scroll back"`, single-step URL/app open, safe browser hotkeys), `"show numbers"` (`1..24` async badges over live desktop & Safari `AXWebArea` controls for `"click 2"`), and smooth in-browser `AI Auto` retaining hard L3 approval floors for payments, deletes, passwords, and cross-app/terminal escalation.
-          - **Cross-Platform Deep Hardening & MITNC-1.0**: macOS ScreenCaptureKit app-level self-exclusion (`excludingApplications`, eliminating false self-pollution blocks), macOS non-US keyboard layout (`UCKeyTranslate` for AZERTY/QWERTZ/Dvorak) & granular permission cause propagation, Windows dual-monitor focus wait, Linux native pure-Go Wayland (`zwlr_virtual_pointer_v1` + `zwp_virtual_keyboard_v1` + `RemoteDesktop` Portal + X11 `XTEST`) & `evdev` physical takeover guard, and migration to **`MIT + NO CLAUDE License (MITNC-1.0)`**.
-
+          if [[ "$TAG" == *".."* || "$TAG" == *"/"* ]]; then
+            echo "FAIL: invalid release tag '$TAG'" >&2
+            exit 1
+          fi
+          NOTES_SRC="../docs/releases/${TAG}.md"
+          if [[ -f "$NOTES_SRC" ]]; then
+            cp -- "$NOTES_SRC" ../release-notes.md
+          elif [[ ! "$VER" == *-* ]]; then
+            echo "FAIL: missing required release notes file docs/releases/${TAG}.md for stable release ${TAG}" >&2
+            exit 1
+          else
+            printf '# Dive Makeup %s\n\nOpen-source, clean-room, 100%% Go + MyGo Native GPU real-time AI Computer Use Companion & Agent Harness (MITNC-1.0 / `LicenseRef-MITNC-1.0`).\n\nPrerelease build `%s`. See the repository history and attached artifacts for details.\n\n' "$TAG" "$TAG" > ../release-notes.md
+            cat >> ../release-notes.md <<'EOF'
           ## Downloads
 
-          | Platform | Architecture | Packages | Notes |
-          | :--- | :--- | :--- | :--- |
-          | **macOS 14+** | Apple Silicon (`arm64`) / Intel (`amd64`) | `.dmg`, `.app.tar.gz` | Native ScreenCaptureKit (`excludingApplications` app-level self-exclusion), CoreGraphics, AudioCapture, CGEventTap, `UCKeyTranslate` non-US layouts (AZERTY/QWERTZ/Dvorak). Signed with Apple Developer ID Application (Hardened Runtime), Apple notarized, and stapled for Gatekeeper. |
-          | **Windows 10/11** | `amd64` / `arm64` | `.msix`, `-portable.zip` | Native DXGI Duplication, HDR LUT tone-mapping, `WDA_EXCLUDEFROMCAPTURE=0x11`, dual-monitor focus wait, experimental Direct System FluidCursor, SendInput, Win32 UIA grounding, WH_KEYBOARD_LL/WH_MOUSE_LL. (Unsigned until SignPath Foundation approval — see `docs/CODE_SIGNING_POLICY.md`.) |
-          | **Linux (Wayland & X11)** | `amd64` / `arm64` | `-preview.tar.gz`, `-preview.deb`, `-preview.rpm`, `-preview.pkg.tar.zst`, AUR `divemakeup-bin` / `divemakeup` | **M1 Read-Only Live Tutor + Native Wayland/X11 M1.5 Execution Preview** (`CGO_ENABLED=0` via `purego`): Wayland (`org.freedesktop.portal.ScreenCast` + PipeWire + `zwlr_virtual_pointer_v1` + `zwp_virtual_keyboard_v1` + `RemoteDesktop` Portal), X11 (`libX11` + `libXrandr` + `XTEST`), `evdev` physical takeover guard, 8-transform wlroots geometry, `SO_PEERCRED` IPC, 3 offline sandboxes, Replay, SQLite/VFS, and MCP 2.0. |
+          | Platform | Architecture | Packages |
+          | :--- | :--- | :--- |
+          | **macOS 14+** | `arm64` / `amd64` | `.dmg`, `.app.tar.gz` |
+          | **Windows 10/11** | `amd64` / `arm64` | `.msix`, `-portable.zip` |
+          | **Linux (Wayland & X11)** | `amd64` / `arm64` | `-preview.tar.gz`, `-preview.deb`, `-preview.rpm`, `-preview.pkg.tar.zst` |
 
           ## Checksum Verification
 
@@ -458,6 +447,7 @@ jobs:
           sha256sum -c SHA256SUMS.txt --ignore-missing
           ```
           EOF
+          fi
 
       - name: Create GitHub Release
         env:
@@ -498,7 +488,7 @@ jobs:
 
       - name: Checkout
         if: ${{ steps.aur_check.outputs.configured == 'true' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Render AUR metadata and push divemakeup-bin
         if: ${{ steps.aur_check.outputs.configured == 'true' }}

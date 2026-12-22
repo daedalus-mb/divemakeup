@@ -24,7 +24,7 @@
 <p>
   <a href="#为什么选择-dive-makeup-作为-skydive-替代方案">Skydive 替代对比</a> ·
   <a href="#产品真实截图">产品截图</a> ·
-  <a href="#v0711-核心升级">v0.7.11 升级亮点</a> ·
+  <a href="#v0712-核心升级">v0.7.12 升级亮点</a> ·
   <a href="https://dive.makeup/zh/skills">技能商店</a> ·
   <a href="#下载与平台支持">下载安装</a> ·
   <a href="#快速上手">快速上手</a> ·
@@ -49,7 +49,7 @@
 
 如果您喜欢 **OpenAI Skydive** 的实时屏幕画圈指引与语音桌面协作体验，但希望在 **Windows 10/11**、**macOS 14+** 与 **Linux** 上开箱使用，或者需要 **源代码可用且可审计**、**自带 API Key（BYOK）自由选模型** 与 **$0 本地教学引导**，**Dive Makeup** 正是为此洁净室从零打造的 **Skydive 替代方案**：
 
-| 对比维度 | OpenAI Skydive（闭源商业版） | Dive Makeup v0.7.11（源代码可用跨平台替代方案） |
+| 对比维度 | OpenAI Skydive（闭源商业版） | Dive Makeup v0.7.12（源代码可用跨平台替代方案） |
 | :--- | :--- | :--- |
 | **系统支持** | 首发仅限 macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **协议与架构** | ChatGPT 内嵌闭源客户端 | **100% 洁净室 MITNC-1.0**（`LicenseRef-MITNC-1.0`，源代码可用）纯 Go + MyGo `v1.0.0-beta.14` 原生 GPU（约 30 MB 内存，零 Electron / WebView） |
@@ -62,7 +62,7 @@
 
 ## 产品真实截图
 
-以下截图全部采集自 Dive Makeup `v0.7.11` 在真实 macOS（2× Retina CoreText 苹方 / SF Pro 原生字体）与 Windows 11 24H2（Direct3D 11）上的实际运行画面：
+以下截图全部采集自 Dive Makeup `v0.7.12` 在真实 macOS（2× Retina CoreText 苹方 / SF Pro 原生字体）与 Windows 11 24H2（Direct3D 11）上的实际运行画面：
 
 <table>
   <tr>
@@ -157,7 +157,20 @@
 
 ---
 
-## v0.7.11 核心升级
+## v0.7.12 核心升级
+
+`v0.7.12` 带来 **三层精准浏览器 `open_url` 路由**、**`One window only` 单窗口锁 URL 边界加固**、**macOS `proc_pidpath` 本地化免疫识别**、**HTTP `413` 自适应缩图重试** 以及 **原生 `node24` GitHub Actions 工作流与 Gate 0 门禁**，延续 `v0.7.11`：
+
+| 能力支柱 | v0.7.12 已落地能力 |
+| :--- | :--- |
+| **三层精准浏览器 `open_url` 路由** | `domain.Action.App`（仅限 `ActionOpenURL`）打通 Planner（HTTP + CLI Bridge）、MCP `divemakeup_propose_action` 与 0-Token 微指令；支持 `SafetyBroker` 持锁实时前台浏览器继承（`1 A`）与 `CheckpointState` 同任务 `LastOpenedBrowser` 记忆；全串锚定 `^...$` 复合微指令（如“帮我打开 Safari，然后打开 google.com”）拒绝尾部多步子句避免截断用户意图。 |
+| **单窗口锁防逃逸与可信浏览器启动** | 开启 `One window only`（`windowLock`）时同步拦截 `ActionOpenURL`（`ErrWindowLockActionOutsideScope`）；`ValidateOpenURLTarget` 拒绝原始 `"` 与 `\`（保留 `%22`）；macOS 强制走 `/usr/bin/open -b &lt;BundleID&gt;`、Windows 仅解析 `HKLM`/系统固定路径（拒绝 `HKCU`/`LookPath`/重解析点）、Linux 校验 `EvalSymlinks` 后异步启动，并在 `FullAuto` 与常规模式下统一校验 `Action.App`。 |
+| **本地化免疫窗口识别** | macOS 通过只读 `proc_pidpath` + `Info.plist` 解析 `CFBundleIdentifier`（按 `(pid, startNano)` 缓存、免 `NSRunLoop`、零私有 SPI），在中文/德文/日文系统下稳定识别浏览器；Linux X11 缓存 `/proc/&lt;pid&gt;/exe` 基名防 `WM_CLASS` 伪造。 |
+| **HTTP `413` 自适应缩图单次重试** | `OpenAICompatPlanner`、`AnthropicCompatPlanner`、`OpenAIResponsesPlanner` 收到 HTTP `413` 时执行最多 1 次纯 Go JPEG 降质/降采样重试，优先保 1:1 坐标并在降采样后自动按 `(origW/downW, origH/downH)` 反投影坐标。 |
+| **原生 `node24` CI/Release 与 Gate 0 门禁** | 全部 4 个工作流升级至原生 `node24`（`checkout@v7`、`setup-go@v7`、`upload-artifact@v7`、`download-artifact@v8`），`release.yml` 安全检出 Tag 并原样读取 `docs/releases/${TAG}.md`（禁 `..` 穿越、零 shell 变量插值），`scripts/check_gates.sh` Gate 0 内置自测强制校验。 |
+
+<details>
+<summary><strong>v0.7.11 核心升级回顾（语音输入与实时重连重构、Issue #18 浏览器与 macOS 可靠性）</strong></summary>
 
 `v0.7.11` 带来 **语音输入与实时重连系统性重构** 以及 **GitHub Issue `#18` 浏览器与 macOS 桌面自动化可靠性专项**，延续 `v0.7.10` 的全双工语音四件套守卫、9 线滚动校验、单窗口锁定、MCP 先观察、`SenseVoice-Small int8` 与 **`MITNC-1.0`**：
 
@@ -169,6 +182,8 @@
 | **非持锁 `ErrObservationChanged` 有界重试（`#18`）** | `Observer` 释放 `capMu` 锁后按 `60ms → 110ms → 160ms` 退避重试抓帧瞬态变化，遇到隐私阻断（`ErrCaptureBlockedSensitive`）立即 fail-closed 短路，并修复 `coldRetryUsed` 消耗顺序。 |
 | **macOS 台前调度与锁定模式加固（`#18`）** | 过滤 `WindowManager`/`Dock` 系统壳层并支持最小权限 `"desktop"` 唤醒路由（仅放行非指针的 `ActionOpenApp`/`ActionOpenURL`/启动热键，指针动作保持 fail-closed）与连续两次 `WindowID` + `Bounds` 几何沉降校验；锁定模式新增 `AXFrontmost` 置顶回退与 5 行「检查我的电脑」第 3 行只读 `LDMGlobalEnabled` 诊断。 |
 | **`220ms` 轻点击异步复采样熔断（`#18`）** | 非 L3 普通点击在首次无变化时等待 `220ms` 复采一帧，支持软无变化继续（`OutcomeSubmittedUnverifiedContinued`）并注入防重复点击坐标提示；连续第二步仍无变化即触发 `RunPausedUnchangedScreen` 熔断暂停。 |
+
+</details>
 
 <details>
 <summary><strong>v0.7.10 回顾（全双工语音四件套守卫、9 线滚动校验、单窗口锁定、MCP 先观察与 SenseVoice-Small）</strong></summary>
@@ -414,9 +429,9 @@ go build -o bin/ ./cmd/...
 ./scripts/check_third_party_licenses.sh
 
 # 本地构建可复现桌面安装包
-VERSION=0.7.11 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.11 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.11 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.12 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.12 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.12 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -477,7 +492,8 @@ make visual-offline
 | **`v0.7.8`** | 已发布 | **10x 开箱即用 Skydive 执行引擎**（Broker 审计 `open_url`/`open_app` `<100ms`、`actions[1..4]` 微批次、Top-40 AX `element_id` 索引、多信号 `PostVerifier`、无变化熔断器、单 Key 默认视觉）、**FluidCursor 2D 彗尾动效**（`0ms` 270° 冰蓝扫描环、`240–1050 px/s` 拖影融合、5 种语义形态、克制接管提示、实验性 Windows 直绘系统级 FluidCursor）、**实时语音直达操作**（Qwen Omni/OpenAI Realtime `0ms` 执行、`<30ms` 8 语种语音急停、澄清反问续跑、一键本地 Whisper 回退、菜单栏计时器）、**跨平台深度加固**（macOS `excludingApplications`、`UCKeyTranslate` AZERTY/QWERTZ/Dvorak、Windows 双屏焦点等待、Linux 纯 Go Wayland/X11 `zwlr_virtual_pointer_v1`/`zwp_virtual_keyboard_v1`/`RemoteDesktop`/`XTEST` + `evdev` 守卫）与 **`MITNC-1.0`** *（合并 `v0.7.7`）* |
 | **`v0.7.9`** | 已发布 | **4 档操作安全模式**（虚拟机专用 `全开放` + 物理指针确认门禁、零打扰 `AI 自动`、悬浮条设置首屏与 `dive-approval` 内联一键 4 档切换器、8 语种实时响应）、**60fps 鼠标跟随 AI 光标伴侣**（发光箭头 + 2D 彗尾飘带 + 状态胶囊、`28ms` 轮询、`0%` 空闲负载）、**Windows 11 MSIX 与多实例 `--mcp-stdio` 池加固（`#16`）**（无句柄 `FindFirstFile` 重解析标签校验、每会话隔离 SQLite/`InputLedger` 目录 + `--data-dir`/`DIVE_DATA_DIR`、1000Hz 钩子队列）、**OpenCode Go 预设与推理模型兼容（`#17`）**（`opencode.ai/inference/go/v1`、5 大预设 + 自定义模型、匿名 `x-opencode-session`、推理抑制与 `<think>` 剥离、2048 token / 45s、文本 + Top-40 AX 回退）与 **macOS 审批后焦点恢复、像素容差与触控板加固（`#18`）**（RPC 前关闭审批窗、`TargetRevision` 回弹容错、`240x108` RGB 校验与 90ms 沉降、弹窗内微拖拽排除） |
 | **`v0.7.10`** | 已发布 | **全双工语音四件套守卫**（投机音频/转写门控、`0.15` 附和音压低、诚实失败提示与起音保护）、**9 线方向滚动校验与 120ms 沉降**（像素相关性捕获反向/无变化滚动）、**「仅限单个窗口」作用域锁定与 5 行「检查我的电脑」自诊断**（`ipc.MsgSetWindowLock`、脱敏 `locked_app_label`）、**分块输入物理按键让位与 `GetWindowBand` UAC 让位**（`DispatchedRunes`、语义防重放、高权限弹窗让位）、**MCP 先观察（`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`）、冷却回退、会话成本 HUD 与 OpenAI `Priority` 档位** 与 **`SenseVoice-Small int8`（~166 MB）离线语音识别**（`sherpa-onnx` `v2.0.4`，Direct 构建） |
-| **`v0.7.11`** | **已发布（目前版本）** | **语音输入与实时重连重构**（轻点 `&lt;300ms`/长按 `&gt;=300ms` 双模语音、受控执行空闲态蓝色 `[🎤]` 常驻、三段式准备/聆听/识别反馈、空闲 WebSocket 静默回收与自动重连、重试自动同步未保存草稿、百炼/千问密钥兜底与 `IssueCaptureTransientBusy` 解耦）与 **浏览器/macOS 规划器稳定性（`#18`）**（HTTP+CLI Bridge 共享字段别名归一化与原子微批预校验/最多 2 次零截图重试、非持锁 `ErrObservationChanged` 退避 `60→110→160ms`、macOS 台前调度壳层过滤 + 最小权限 `"desktop"` 唤醒 + 双采样 `Bounds` 沉降、锁定模式 `AXFrontmost` 回退与只读 `LDMGlobalEnabled` 诊断、`220ms` 轻点击异步复采样与防重复熔断） |
+| **`v0.7.11`** | 已发布 | **语音输入与实时重连重构**（轻点 `&lt;300ms`/长按 `&gt;=300ms` 双模语音、受控执行空闲态蓝色 `[🎤]` 常驻、三段式准备/聆听/识别反馈、空闲 WebSocket 静默回收与自动重连、重试自动同步未保存草稿、百炼/千问密钥兜底与 `IssueCaptureTransientBusy` 解耦）与 **浏览器/macOS 规划器稳定性（`#18`）**（HTTP+CLI Bridge 共享字段别名归一化与原子微批预校验/最多 2 次零截图重试、非持锁 `ErrObservationChanged` 退避 `60→110→160ms`、macOS 台前调度壳层过滤 + 最小权限 `"desktop"` 唤醒 + 双采样 `Bounds` 沉降、锁定模式 `AXFrontmost` 回退与只读 `LDMGlobalEnabled` 诊断、`220ms` 轻点击异步复采样与防重复熔断） |
+| **`v0.7.12`** | **已发布（目前版本）** | **三层精准浏览器 `open_url` 路由**（显式 `Action.App`、`SafetyBroker` 持锁前台浏览器继承 `1 A` 与 `LastOpenedBrowser` 记忆、全串锚定复合 0-Token 微指令）、**单窗口锁 `open_url` 拦截与可信浏览器启动**（禁引号/反斜杠 URL、macOS `-b &lt;BundleID&gt;`、Windows `HKLM`/系统路径、Linux 异步可信前缀）、**macOS `proc_pidpath` 本地化免疫识别**、**HTTP `413` 自适应缩图重试** 与 **原生 `node24` 工作流 + Gate 0 门禁** |
 | **`v0.8` – `v0.9`** | 规划中 | 任务级加密上下文记忆、**`Dive Runtime`** 无头 Go SDK（面向各类 AI Harness）与 **`Dive Benchmark`** 可复现公开评测基准 |
 | **`v1.0`** | 规划中 | 全平台稳定性认证、第三方安全审计与全渠道商店/包管理器分发 |
 
@@ -491,7 +507,7 @@ Dive Makeup 为 **100% 洁净室（Clean-Room）** 实现，当前采用 **MIT +
 - [隐私政策（`dive.makeup/privacy`）](https://dive.makeup/privacy)
 - [支持中心（`dive.makeup/support`）](https://dive.makeup/support)
 - [Glacier 陶瓷与液态玻璃界面设计规范](docs/DESIGN.md)
-- [产品演进路线图 Roadmap（`v0.7.11` – `v1.0`）](docs/ROADMAP.md)
+- [产品演进路线图 Roadmap（`v0.7.12` – `v1.0`）](docs/ROADMAP.md)
 - [ADR-0001：架构基线](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002：M1 只读隔离边界](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003：M1.5 受控执行与 SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

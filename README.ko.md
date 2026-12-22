@@ -24,7 +24,7 @@
 <p>
   <a href="#소스-공개-skydive-대안을-찾고-계신가요">Skydive 비교</a> ·
   <a href="#제품-스크린샷">스크린샷</a> ·
-  <a href="#v0711-주요-업데이트">v0.7.11 새 기능</a> ·
+  <a href="#v0712-주요-업데이트">v0.7.12 새 기능</a> ·
   <a href="https://dive.makeup/ko/skills">스킬 카탈로그</a> ·
   <a href="#다운로드-및-지원-플랫폼">다운로드</a> ·
   <a href="#빠른-시작">빠른 시작</a> ·
@@ -49,7 +49,7 @@
 
 **OpenAI Skydive**가 선보인 실시간 화면 주석과 음성 데스크톱 가이드 워크플로를 좋아하지만 **Windows 10/11 및 Linux 지원**, **macOS 14+ 호환성**, **소스 코드 감사 가능성**, 또는 **BYOK(개인 API 키 사용) 및 내장 로컬 모델 기반 $0 튜터링**이 필요하다면 **Dive Makeup**이 바로 그 목적을 위해 클린룸 방식으로 처음부터 설계된 대안입니다.
 
-| 비교 항목 | OpenAI Skydive (독점 소프트웨어) | Dive Makeup v0.7.11 (소스 공개 대안) |
+| 비교 항목 | OpenAI Skydive (독점 소프트웨어) | Dive Makeup v0.7.12 (소스 공개 대안) |
 | :--- | :--- | :--- |
 | **지원 OS** | 출시 기준 macOS 26+ 전용 | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **라이선스 및 런타임** | ChatGPT 내장 클로즈드 클라이언트 | **100% 클린룸 MITNC-1.0** (`LicenseRef-MITNC-1.0`, 소스 공개) 순수 Go + MyGo `v1.0.0-beta.14` 네이티브 GPU (~30 MB RSS, Electron/WebView 없음) |
@@ -62,7 +62,7 @@
 
 ## 제품 스크린샷
 
-아래 스크린샷은 모두 실제 macOS(2× Retina CoreText) 및 Windows 11 24H2(Direct3D 11) 환경에서 실행된 Dive Makeup `v0.7.11` 화면을 직접 캡처한 것입니다.
+아래 스크린샷은 모두 실제 macOS(2× Retina CoreText) 및 Windows 11 24H2(Direct3D 11) 환경에서 실행된 Dive Makeup `v0.7.12` 화면을 직접 캡처한 것입니다.
 
 <table>
   <tr>
@@ -157,7 +157,20 @@
 
 ---
 
-## v0.7.11 주요 업데이트
+## v0.7.12 주요 업데이트
+
+`v0.7.12`는 **3계층 브라우저 지정 `open_url` 라우팅**, **`One window only` URL 범위 잠금 강화**, **macOS `proc_pidpath` 로캘 비의존 창 감지**, **HTTP `413` 적응형 스크린샷 재시도** 및 **네이티브 `node24` CI/Release 파이프라인**을 제공하며 `v0.7.11`을 이어갑니다.
+
+| 핵심 축 | v0.7.12 개선 사항 |
+| :--- | :--- |
+| **3계층 브라우저 지정 `open_url` 라우팅** | Planner(HTTP + CLI Bridge), MCP `divemakeup_propose_action`, 0-Token 마이크로 명령에서 명시적 `domain.Action.App`(`ActionOpenURL` 전용)을 지원합니다. `SafetyBroker` 잠금 검증 전면 브라우저 상속(`1 A`)과 `CheckpointState` 기반 `LastOpenedBrowser` 기억, 다단계 후속 절을 거부하는 전체 앵커 `^...$` 복합 마이크로 명령을 포함합니다. |
+| **단일 창 잠금 및 신뢰 브라우저 실행** | `windowLock` 활성화 시 `ActionOpenURL`도 `ErrWindowLockActionOutsideScope`로 차단합니다. `ValidateOpenURLTarget`이 원본 `"`와 `\`를 거부(`%22` 유지)하며, macOS `/usr/bin/open -b &lt;BundleID&gt;`, Windows `HKLM`/고정 경로(`HKCU`/`LookPath`/재분석 지점 차단), Linux `EvalSymlinks` 비동기 신뢰 경로 실행을 적용합니다. |
+| **로캘 비의존 창 감지** | macOS 읽기 전용 `proc_pidpath` + `Info.plist` `CFBundleIdentifier` 해석(`(pid, startNano)` 캐시, `NSRunLoop` 불필요, 비공개 SPI 없음)으로 한국어/중국어/독일어/일본어 환경에서도 브라우저 감지가 안정적입니다. Linux X11은 `/proc/&lt;pid&gt;/exe`를 캐시합니다. |
+| **HTTP `413` 적응형 스크린샷 재시도** | OpenAI 호환 / Anthropic 호환 / OpenAI Responses 3개 Planner에서 HTTP `413` 수신 시 최대 1회 순수 Go JPEG 품질 저하·축소 재시도를 수행하고 축소 시 좌표를 자동 역투영합니다. |
+| **네이티브 `node24` 워크플로 &amp; Gate 0** | 4개 GitHub Actions 워크플로를 모두 네이티브 `node24`(`checkout@v7`, `setup-go@v7`, `upload-artifact@v7`, `download-artifact@v8`)로 업그레이드하고 `release.yml`이 태그를 체크아웃해 `docs/releases/${TAG}.md`를 그대로 사용(`..` 차단, 셸 보간 없음)하며 Gate 0 자체 테스트를 추가했습니다. |
+
+<details>
+<summary><strong>v0.7.11 주요 업데이트 (음성 입력 &amp; 실시간 재연결 개편, Issue #18 브라우저 &amp; macOS 안정성)</strong></summary>
 
 `v0.7.11`은 **음성 입력 및 실시간 재연결 전면 개편**과 **GitHub Issue `#18` 브라우저 및 macOS 데스크톱 자동화 안정성 강화**를 제공하며, `v0.7.10`의 전이중 음성 4종 가드, 9라인 스크롤 검증, 창 범위 잠금, MCP Observe-First, `SenseVoice-Small int8` 및 **`MITNC-1.0`**을 이어갑니다.
 
@@ -169,6 +182,8 @@
 | **비잠금 `ErrObservationChanged` 재시도(`#18`)** | `Observer`가 `capMu` 잠금을 해제하고 `60ms → 110ms → 160ms` 백오프로 재시도하며, 개인정보 차단(`ErrCaptureBlockedSensitive`)은 즉시 fail-closed로 중단하고 `coldRetryUsed` 소비 순서를 수정했습니다. |
 | **macOS 스테이지 매니저 &amp; 차단 모드 대응(`#18`)** | `WindowManager`/`Dock` 셸 레이어를 제외하고 최소 권한 `"desktop"` 실행 라우팅(비포인터 `ActionOpenApp`/`ActionOpenURL`/실행 단축키만 허용, 포인터 동작은 fail-closed) 및 2연속 `WindowID` + `Bounds` 안정 검증을 지원합니다. 차단 모드용 `AXFrontmost` 폴백과 5행 자가 진단의 읽기 전용 `LDMGlobalEnabled` 점검을 추가했습니다. |
 | **`220ms` 비동기 클릭 재샘플링 &amp; 회로 차단(`#18`)** | 비-L3 일반 클릭은 화면 변화가 없을 때 `220ms` 후 1회 재샘플링하며, 소프트 무변화 계속(`OutcomeSubmittedUnverifiedContinued`)과 반복 좌표 방지 안내 후 연속 미변화 시 `RunPausedUnchangedScreen`으로 안전 정지합니다. |
+
+</details>
 
 <details>
 <summary><strong>v0.7.10 주요 업데이트 (전이중 음성 가드, 9라인 스크롤 검증, 창 잠금, MCP Observe-First &amp; SenseVoice-Small)</strong></summary>
@@ -379,9 +394,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.11 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.11 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.11 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.12 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.12 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.12 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -435,7 +450,8 @@ make visual-offline
 | **`v0.7.8`** | 출시됨 | **10x Skydive 실행 엔진** (`open_url`/`open_app` `<100ms`, `actions[1..4]` 배치, Top-40 AX `element_id`, 다중 신호 `PostVerifier`, 루프 차단기, 단일 키 비전 기본값), **FluidCursor 2D 혜성 모션** (`0ms` 270° 사고 링, `240–1050 px/s` 꼬리 융합, 5종 커서, 차분한 토스트, 실험적 Windows Direct System FluidCursor), **실시간 음성 실행** (Qwen Omni/OpenAI Realtime `0ms`, `<30ms` 8개 언어 음성 정지, 명확화 재개, Whisper 폴백, 라이브 타이머), **크로스플랫폼 하드닝** (macOS `excludingApplications`, `UCKeyTranslate` AZERTY/QWERTZ/Dvorak, Windows 듀얼 모니터 대기, Linux 순수 Go Wayland/X11 + `evdev` 가드) 및 **`MITNC-1.0`** *(`v0.7.7` 통합)* |
 | **`v0.7.9`** | 출시됨 | **4모드 작업 안전** (VM 전용 `Full Auto` + 물리 포인터 가드, 마찰 없는 `AI Auto`, 플로팅 바 설정 첫 화면·`dive-approval` 내장 4모드 전환기, 8개 언어), **60fps 마우스 추적 AI 커서 동반자** (발광 화살표 + 2D 혜성 + 단계 필, `28ms` 폴링, 유휴 `0%`), **Windows 11 MSIX &amp; `--mcp-stdio` 풀 하드닝(`#16`)** (`FindFirstFile` 리파스 태그 검증, 세션별 SQLite/`InputLedger` 격리 + `--data-dir`/`DIVE_DATA_DIR`, 1000Hz 훅 큐), **OpenCode Go 프리셋 &amp; 추론 모델 호환성(`#17`)** (`opencode.ai/inference/go/v1`, 5개 프리셋 + 사용자 지정 모델, 익명 `x-opencode-session`, 추론 억제 &amp; `&lt;think&gt;` 제거, 2048 토큰 / 45s, 텍스트 + Top-40 AX 폴백) 및 **macOS 승인 후 포커스 복구·패치 허용 오차 &amp; 트랙패드 하드닝(`#18`)** (RPC 전 즉시 닫기, `TargetRevision` 바운스 복원력, `240x108` RGB 패치 검증 및 90ms 대기, 대화상자 내 미세 드래그 제외) |
 | **`v0.7.10`** | 출시됨 | **전이중 음성 4종 가드** (추측성 오디오/전사 게이팅, `0.15` 맞장구 더킹, 정직한 실패 안내 및 발화 시작 가드), **9라인 방향 스크롤 검증 &amp; 120ms 안정화** (역방향·무반응 스크롤 즉시 탐지), **`One window only` 범위 잠금 &amp; 5행 자가 진단** (`ipc.MsgSetWindowLock`, 정제된 `locked_app_label`), **청크 입력 물리 키 양보 &amp; `GetWindowBand` UAC 양보** (`DispatchedRunes`, 의미적 재전송 방지), **MCP Observe-First(`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`)·쿨다운·비용 HUD·OpenAI `Priority`** 및 **`SenseVoice-Small int8` (~166 MB) 오프라인 음성** (`sherpa-onnx` `v2.0.4`, Direct 빌드) |
-| **`v0.7.11`** | **출시됨 (최신)** | **음성 입력 &amp; 실시간 재연결 개편** (탭 `&lt;300ms`/홀드 `&gt;=300ms` 하이브리드, 제어 실행 대기 중 파란색 `[🎤]` 유지, 3단계 피드백, 유휴 WebSocket 회수·자동 재연결, 초안 동기화, Bailian/Qwen 폴백 &amp; `IssueCaptureTransientBusy` 분리) 및 **브라우저/macOS 안정성(`#18`)** (HTTP+CLI Bridge 별칭 정규화 &amp; 원자적 배치 검증, 비잠금 `ErrObservationChanged` 재시도, 스테이지 매니저 필터 + `"desktop"` 실행 + `Bounds` 안정화, 차단 모드 `AXFrontmost` &amp; `LDMGlobalEnabled`, `220ms` 클릭 재샘플링 차단) |
+| **`v0.7.11`** | 출시됨 | **음성 입력 &amp; 실시간 재연결 개편** (탭 `&lt;300ms`/홀드 `&gt;=300ms` 하이브리드, 제어 실행 대기 중 파란색 `[🎤]` 유지, 3단계 피드백, 유휴 WebSocket 회수·자동 재연결, 초안 동기화, Bailian/Qwen 폴백 &amp; `IssueCaptureTransientBusy` 분리) 및 **브라우저/macOS 안정성(`#18`)** (HTTP+CLI Bridge 별칭 정규화 &amp; 원자적 배치 검증, 비잠금 `ErrObservationChanged` 재시도, 스테이지 매니저 필터 + `"desktop"` 실행 + `Bounds` 안정화, 차단 모드 `AXFrontmost` &amp; `LDMGlobalEnabled`, `220ms` 클릭 재샘플링 차단) |
+| **`v0.7.12`** | **출시됨 (최신)** | **3계층 브라우저 지정 `open_url` 라우팅** (명시적 `Action.App`, `SafetyBroker` 전면 브라우저 상속 `1 A` + `LastOpenedBrowser` 기억, 전체 앵커 복합 마이크로 명령), **`windowLock` `open_url` 차단 &amp; 신뢰 브라우저 실행** (따옴표 거부, macOS `-b &lt;BundleID&gt;`, Windows `HKLM`/고정 경로, Linux 비동기 실행), **macOS `proc_pidpath` 로캘 비의존 감지**, **HTTP `413` 적응형 재시도** &amp; **네이티브 `node24` CI + Gate 0** |
 | **`v0.8` – `v0.9`** | 계획됨 | 작업 범위 암호화 컨텍스트 메모리, **`Dive Runtime`** 헤드리스 Go SDK 및 **`Dive Benchmark`** 재현 가능한 공개 평가 스위트 |
 | **`v1.0`** | 계획됨 | 크로스플랫폼 안정성 인증, 외부 보안 감사 및 스토어·패키지 매니저 전체 배포 |
 
@@ -449,7 +465,7 @@ Dive Makeup은 AGPL, GPL, 미허가 또는 독점 코드와 자산을 전혀 포
 - [개인정보 처리방침 (`dive.makeup/privacy`)](https://dive.makeup/privacy)
 - [지원 센터 (`dive.makeup/support`)](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass 디자인 사양](docs/DESIGN.md)
-- [제품 로드맵 (`v0.7.11` – `v1.0`)](docs/ROADMAP.md)
+- [제품 로드맵 (`v0.7.12` – `v1.0`)](docs/ROADMAP.md)
 - [ADR-0001: 아키텍처 베이스라인](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 읽기 전용 경계](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 제어 실행 및 SafetyBroker](docs/adr/0003-m15-controlled-execution.md)

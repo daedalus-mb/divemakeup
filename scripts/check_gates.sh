@@ -58,6 +58,279 @@ if [[ -n "$unformatted" ]]; then
   echo "$unformatted" >&2
   exit 1
 fi
+
+# Structured YAML AST native node24 gate for all GitHub Actions workflows.
+check_github_workflows_node24() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "FAIL [Gate0-Node24]: python3 is required for structured YAML workflow validation" >&2
+    return 1
+  fi
+  shopt -s nullglob
+  local wf_files=(.github/workflows/*.yml .github/workflows/*.yaml)
+  shopt -u nullglob
+  if [[ "${#wf_files[@]}" -eq 0 ]]; then
+    echo "FAIL [Gate0-Node24]: no workflow files found under .github/workflows/" >&2
+    return 1
+  fi
+  python3 - "$ROOT_DIR" "${wf_files[@]}" <<'PY'
+import os
+import re
+import sys
+import tempfile
+
+try:
+    import yaml
+except ImportError as exc:
+    print(f"FAIL [Gate0-Node24]: PyYAML (python3-yaml) is required: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+MIN_NODE24_MAJORS = {
+    "actions/checkout": 7,
+    "actions/setup-go": 7,
+    "actions/setup-node": 7,
+    "actions/setup-python": 7,
+    "actions/cache": 6,
+    "actions/upload-artifact": 7,
+    "actions/download-artifact": 8,
+    "actions/github-script": 9,
+    "softprops/action-gh-release": 3,
+}
+
+# Explicit allowlist for SHA-pinned external actions verified to run native node24.
+APPROVED_SHAS = {}
+
+VERSION_TAG_RE = re.compile(r"^v([0-9]+)(?:\.[0-9]+)*$")
+
+
+def validate_local_action(raw: str, repo_root: str, label: str, loc: str) -> list[str]:
+    parts = raw.split("/")
+    if any(p == ".." for p in parts):
+        return [f"FAIL [Gate0-Node24:{label}]: {loc} local path traversal rejected: '{raw}'"]
+    if raw.startswith("./.github/workflows/"):
+        return []
+    repo_root_real = os.path.realpath(repo_root)
+    action_dir = os.path.normpath(os.path.join(repo_root_real, raw))
+    try:
+        if os.path.commonpath([repo_root_real, action_dir]) != repo_root_real:
+            return [f"FAIL [Gate0-Node24:{label}]: {loc} local action escapes repo root: '{raw}'"]
+    except ValueError:
+        return [f"FAIL [Gate0-Node24:{label}]: {loc} invalid local action path: '{raw}'"]
+    if not os.path.isdir(action_dir):
+        return [f"FAIL [Gate0-Node24:{label}]: {loc} local action directory not found: '{raw}'"]
+    action_dir_real = os.path.realpath(action_dir)
+    if os.path.commonpath([repo_root_real, action_dir_real]) != repo_root_real:
+        return [f"FAIL [Gate0-Node24:{label}]: {loc} local action symlink escapes repo root: '{raw}'"]
+
+    manifest_path = None
+    for candidate in ("action.yml", "action.yaml"):
+        p = os.path.join(action_dir_real, candidate)
+        if os.path.isfile(p):
+            manifest_path = p
+            break
+    if manifest_path is None:
+        return [f"FAIL [Gate0-Node24:{label}]: {loc} local action missing action.yml/action.yaml: '{raw}'"]
+
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as fh:
+            meta = yaml.safe_load(fh)
+    except (OSError, yaml.YAMLError) as exc:
+        return [f"FAIL [Gate0-Node24:{label}]: {loc} failed to parse {manifest_path}: {exc}"]
+
+    if not isinstance(meta, dict):
+        return [f"FAIL [Gate0-Node24:{label}]: {loc} local action manifest is not a YAML mapping: '{raw}'"]
+    runs = meta.get("runs")
+    if not isinstance(runs, dict):
+        return [f"FAIL [Gate0-Node24:{label}]: {loc} local action missing 'runs' mapping: '{raw}'"]
+    using = runs.get("using")
+    if using not in ("composite", "node24"):
+        return [
+            f"FAIL [Gate0-Node24:{label}]: {loc} local action '{raw}' has runs.using={using!r}; "
+            "must be 'composite' or 'node24'"
+        ]
+    return []
+
+
+def validate_external_action(raw: str, label: str, loc: str) -> list[str]:
+    if raw.startswith("docker://"):
+        return [f"FAIL [Gate0-Node24:{label}]: {loc} docker:// action not in native node24 allowlist: '{raw}'"]
+    if "@" not in raw:
+        return [f"FAIL [Gate0-Node24:{label}]: {loc} unversioned action reference '{raw}'"]
+    action_part, ref = raw.rsplit("@", 1)
+    if "@" in action_part or not action_part or not ref:
+        return [f"FAIL [Gate0-Node24:{label}]: {loc} malformed action reference '{raw}'"]
+    segments = action_part.split("/")
+    if len(segments) < 2 or any(not seg or seg in (".", "..") for seg in segments):
+        return [f"FAIL [Gate0-Node24:{label}]: {loc} malformed action slug '{action_part}'"]
+    repo_key = f"{segments[0]}/{segments[1]}"
+    if repo_key not in MIN_NODE24_MAJORS:
+        return [
+            f"FAIL [Gate0-Node24:{label}]: {loc} unregistered action '{repo_key}' in '{raw}' "
+            "(add native node24 minimum version to Gate 0 allowlist)"
+        ]
+    approved = APPROVED_SHAS.get(action_part, set()) | APPROVED_SHAS.get(repo_key, set())
+    if ref in approved:
+        return []
+    m = VERSION_TAG_RE.fullmatch(ref)
+    if m is None:
+        return [f"FAIL [Gate0-Node24:{label}]: {loc} non-numeric or unapproved ref '{ref}' for '{repo_key}'"]
+    major = int(m.group(1), 10)
+    min_major = MIN_NODE24_MAJORS[repo_key]
+    if major < min_major:
+        return [
+            f"FAIL [Gate0-Node24:{label}]: {loc} '{action_part}@{ref}' is below native node24 minimum v{min_major}"
+        ]
+    return []
+
+
+def validate_workflow_yaml(text: str, label: str, repo_root: str) -> list[str]:
+    errors: list[str] = []
+    try:
+        docs = list(yaml.safe_load_all(text))
+    except yaml.YAMLError as exc:
+        return [f"FAIL [Gate0-Node24:{label}]: invalid YAML: {exc}"]
+
+    if not docs or all(d is None for d in docs):
+        return [f"FAIL [Gate0-Node24:{label}]: empty YAML document (fail-closed)"]
+
+    uses_count = 0
+    for doc_idx, doc in enumerate(docs):
+        if doc is None:
+            continue
+        if not isinstance(doc, dict):
+            errors.append(f"FAIL [Gate0-Node24:{label}]: document[{doc_idx}] is not a YAML mapping")
+            continue
+        jobs = doc.get("jobs")
+        if jobs is None:
+            continue
+        if not isinstance(jobs, dict):
+            errors.append(f"FAIL [Gate0-Node24:{label}]: document[{doc_idx}].jobs is not a YAML mapping")
+            continue
+        for job_id, job in jobs.items():
+            if not isinstance(job, dict):
+                errors.append(f"FAIL [Gate0-Node24:{label}]: jobs.{job_id} is not a YAML mapping")
+                continue
+            if "uses" in job:
+                uses_count += 1
+                loc = f"jobs.{job_id}.uses"
+                val = job["uses"]
+                if not isinstance(val, str) or not val.strip():
+                    errors.append(f"FAIL [Gate0-Node24:{label}]: {loc} must be a non-empty string")
+                else:
+                    raw = val.strip()
+                    if raw.startswith("./"):
+                        errors.extend(validate_local_action(raw, repo_root, label, loc))
+                    else:
+                        errors.extend(validate_external_action(raw, label, loc))
+            steps = job.get("steps")
+            if steps is None:
+                continue
+            if not isinstance(steps, list):
+                errors.append(f"FAIL [Gate0-Node24:{label}]: jobs.{job_id}.steps is not a YAML list")
+                continue
+            for step_idx, step in enumerate(steps):
+                if not isinstance(step, dict):
+                    errors.append(f"FAIL [Gate0-Node24:{label}]: jobs.{job_id}.steps[{step_idx}] is not a YAML mapping")
+                    continue
+                if "uses" in step:
+                    uses_count += 1
+                    loc = f"jobs.{job_id}.steps[{step_idx}].uses"
+                    val = step["uses"]
+                    if not isinstance(val, str) or not val.strip():
+                        errors.append(f"FAIL [Gate0-Node24:{label}]: {loc} must be a non-empty string")
+                    else:
+                        raw = val.strip()
+                        if raw.startswith("./"):
+                            errors.extend(validate_local_action(raw, repo_root, label, loc))
+                        else:
+                            errors.extend(validate_external_action(raw, label, loc))
+
+    if uses_count == 0 and not errors:
+        errors.append(f"FAIL [Gate0-Node24:{label}]: no uses: references found (fail-closed)")
+    return errors
+
+
+def run_selftests() -> list[str]:
+    failures: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, using in (("good-node24", "node24"), ("good-composite", "composite"), ("bad-node20", "node20"), ("bad-node16", "node16")):
+            d = os.path.join(tmp, name)
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "action.yml"), "w", encoding="utf-8") as fh:
+                fh.write(f"name: {name}\nruns:\n  using: {using}\n")
+
+        good_sample = """\
+name: self-test
+on: push
+jobs:
+  reusable:
+    uses: ./.github/workflows/shared.yml
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - uses: "actions/setup-go@v7" # inline comment
+      - uses: actions/upload-artifact@v7.0.1
+      - uses: actions/upload-artifact/merge@v7
+      - uses: actions/download-artifact@v08
+      - uses: ./good-node24
+      - uses: ./good-composite
+      - name: Shell script containing misleading uses line
+        run: |
+          echo "uses: actions/checkout@v4"
+          uses: foo/bar@v1
+# uses: actions/checkout@v4
+"""
+        good_errs = validate_workflow_yaml(good_sample, "selftest-good", tmp)
+        if good_errs:
+            failures.append(f"FAIL [Gate0-Node24-SelfTest]: valid sample failed: {good_errs}")
+
+        bad_cases = [
+            ("flow-mapping", "jobs:\n  b:\n    steps:\n      - {uses: actions/checkout@v4}\n"),
+            ("old-download-v4", "jobs:\n  b:\n    steps:\n      - uses: actions/download-artifact@v4\n"),
+            ("leading-zero-v07", "jobs:\n  b:\n    steps:\n      - uses: actions/download-artifact@v07\n"),
+            ("unknown-action", "jobs:\n  b:\n    steps:\n      - uses: foo/bar@v1\n"),
+            ("unversioned", "jobs:\n  b:\n    steps:\n      - uses: actions/checkout\n"),
+            ("branch-ref", "jobs:\n  b:\n    steps:\n      - uses: actions/checkout@main\n"),
+            ("unapproved-sha", "jobs:\n  b:\n    steps:\n      - uses: actions/checkout@deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n"),
+            ("reusable-old-major", "jobs:\n  b:\n    uses: actions/checkout@v4\n"),
+            ("local-node20", "jobs:\n  b:\n    steps:\n      - uses: ./bad-node20\n"),
+            ("local-node16", "jobs:\n  b:\n    steps:\n      - uses: ./bad-node16\n"),
+            ("local-missing", "jobs:\n  b:\n    steps:\n      - uses: ./does-not-exist\n"),
+            ("local-traversal", "jobs:\n  b:\n    steps:\n      - uses: ./../outside\n"),
+            ("empty-uses", "jobs:\n  b:\n    steps:\n      - run: echo hi\n"),
+        ]
+        for case_name, snippet in bad_cases:
+            errs = validate_workflow_yaml(snippet, f"selftest-{case_name}", tmp)
+            if not errs:
+                failures.append(f"FAIL [Gate0-Node24-SelfTest]: invalid sample '{case_name}' unexpectedly passed")
+    return failures
+
+
+def main() -> int:
+    repo_root = sys.argv[1]
+    wf_files = sys.argv[2:]
+    all_errors = run_selftests()
+    for wf in wf_files:
+        try:
+            with open(wf, "r", encoding="utf-8") as fh:
+                content = fh.read()
+        except OSError as exc:
+            all_errors.append(f"FAIL [Gate0-Node24:{wf}]: unreadable file: {exc}")
+            continue
+        all_errors.extend(validate_workflow_yaml(content, wf, repo_root))
+    if all_errors:
+        for err in all_errors:
+            print(err, file=sys.stderr)
+        return 1
+    print(f"PASS: Gate 0 native node24 structured YAML check passed ({len(wf_files)} workflow files + self-test).")
+    return 0
+
+
+sys.exit(main())
+PY
+}
+check_github_workflows_node24
 echo "PASS: Go=$actual_go, MyGo=$mygo_version, no replace directives, gofmt clean."
 
 # Fail-fast helper: never silently pass when go list fails or returns an empty graph.

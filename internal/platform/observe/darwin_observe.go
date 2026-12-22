@@ -115,6 +115,9 @@ type darwinSyms struct {
 	// Carbon HIToolbox (read-only secure keyboard input check)
 	isSecureEventInputEnabled func() bool
 
+	// libSystem (read-only executable path lookup for localized-immune BundleID resolution)
+	procPidPath func(pid int32, buf *byte, bufSize uint32) int32
+
 	// Cached CFString dictionary keys (loaded via dlsym from CoreGraphics)
 	keyWindowNumber    uintptr
 	keyWindowOwnerPID  uintptr
@@ -194,6 +197,11 @@ func (d *darwinSyms) init() error {
 			d.initErr = fmt.Errorf("darwin: dlopen ScreenCaptureKit (requires macOS 14+): %w", err)
 			return
 		}
+		libSys, err := purego.Dlopen("/usr/lib/libSystem.B.dylib", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+		if err != nil {
+			d.initErr = fmt.Errorf("darwin: dlopen libSystem.B.dylib: %w", err)
+			return
+		}
 
 		// Register every required symbol with explicit compile-time constants so AST Gate 2b
 		// verifies every symbol unconditionally without any init() exemption.
@@ -232,6 +240,7 @@ func (d *darwinSyms) init() error {
 			registerLibFuncSafe(&d.cfBooleanGetTypeID, cf, "CFBooleanGetTypeID"),
 			registerLibFuncSafe(&d.cfBooleanGetValue, cf, "CFBooleanGetValue"),
 			registerLibFuncSafe(&d.isSecureEventInputEnabled, carbon, "IsSecureEventInputEnabled"),
+			registerLibFuncSafe(&d.procPidPath, libSys, "proc_pidpath"),
 		} {
 			if err != nil {
 				d.initErr = err
@@ -316,6 +325,18 @@ func (d *darwinSyms) readCFString(cfStr uintptr) string {
 		n++
 	}
 	return string(buf[:n])
+}
+
+func (d *darwinSyms) lookupProcBundleID(pid int) string {
+	if pid <= 0 || d.procPidPath == nil {
+		return ""
+	}
+	var buf [4096]byte
+	n := d.procPidPath(int32(pid), &buf[0], uint32(len(buf)))
+	if n <= 0 || int(n) > len(buf) {
+		return ""
+	}
+	return resolveDarwinBundleIDFromExecPath(string(buf[:n]))
 }
 
 func (d *darwinSyms) readCFInt64(cfNum uintptr) (int64, bool) {
@@ -497,6 +518,7 @@ func (b *darwinBackend) listOnScreenWindows(secureInput bool) ([]darwinWindowEnt
 	type procMeta struct {
 		startNano int64
 		uid       uint32
+		bundleID  string
 		ok        bool
 	}
 	// Deduplicate unix.SysctlKinfoProc within this single window-list snapshot (eliminating
@@ -531,10 +553,13 @@ func (b *darwinBackend) listOnScreenWindows(secureInput bool) ([]darwinWindowEnt
 		pm, cached := metaCache[pid]
 		if !cached {
 			startNano, uid, metaOK := darwinProcessMeta(pid)
-			pm = procMeta{startNano: startNano, uid: uid, ok: metaOK}
+			bundleID := globalDarwinBundleCache.getOrLoad(pid, startNano, func() string {
+				return b.syms.lookupProcBundleID(pid)
+			})
+			pm = procMeta{startNano: startNano, uid: uid, bundleID: bundleID, ok: metaOK}
 			metaCache[pid] = pm
 		}
-		startNano, uid, metaOK := pm.startNano, pm.uid, pm.ok
+		startNano, uid, bundleID, metaOK := pm.startNano, pm.uid, pm.bundleID, pm.ok
 		integrity := domain.IntegrityUnknown
 		if metaOK {
 			if uid == 0 {
@@ -551,6 +576,7 @@ func (b *darwinBackend) listOnScreenWindows(secureInput bool) ([]darwinWindowEnt
 				PID:                  pid,
 				ProcessStartUnixNano: startNano,
 				AppID:                ownerName,
+				BundleID:             bundleID,
 				Title:                title,
 				Bounds: domain.Rect{
 					X:      bounds.Origin.X,

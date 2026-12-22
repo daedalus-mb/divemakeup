@@ -8,8 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"os"
+	"path"
 	"runtime"
 	"slices"
+	"strings"
 	"structs"
 	"sync"
 	"unsafe"
@@ -760,11 +763,14 @@ func (b *linuxX11Backend) inspectWindowLocked(xid uintptr) (domain.WindowIdentit
 			}
 		}
 	}
+	startNano := readLinuxProcessStartUnixNano(pid)
+	bundleID := resolveLinuxProcExeBase(pid, startNano)
 	return domain.WindowIdentity{
 		WindowID:             fmt.Sprintf("0x%x", xid),
 		PID:                  pid,
-		ProcessStartUnixNano: readLinuxProcessStartUnixNano(pid),
+		ProcessStartUnixNano: startNano,
 		AppID:                appID,
+		BundleID:             bundleID,
 		Title:                title,
 		Bounds: domain.Rect{
 			X:      float64(rx),
@@ -867,4 +873,45 @@ func (b *linuxX11Backend) readWMClassLocked(w uintptr) string {
 
 func isExcludedPID(excludePIDs []int, pid int) bool {
 	return pid > 0 && slices.Contains(excludePIDs, pid)
+}
+
+var defaultLinuxTrustedExePrefixes = []string{
+	"/usr/",
+	"/lib/",
+	"/lib64/",
+	"/opt/",
+	"/snap/",
+	"/var/lib/flatpak/",
+	"/app/",
+}
+
+func classifyLinuxProcExePath(exe string) string {
+	s := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(exe), " (deleted)"))
+	if s == "" {
+		return ""
+	}
+	clean := path.Clean(s)
+	base := path.Base(clean)
+	if base == "" || base == "." || base == "/" {
+		return ""
+	}
+	for _, prefix := range defaultLinuxTrustedExePrefixes {
+		if strings.HasPrefix(clean, prefix) {
+			return base
+		}
+	}
+	return "untrusted:" + base
+}
+
+func resolveLinuxProcExeBase(pid int, startNano int64) string {
+	if pid <= 0 {
+		return ""
+	}
+	return globalLinuxProcExeCache.getOrLoad(pid, startNano, func() string {
+		exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+		if err != nil || exe == "" {
+			return ""
+		}
+		return classifyLinuxProcExePath(exe)
+	})
 }

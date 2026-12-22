@@ -3,7 +3,19 @@
 All notable changes to **Dive Makeup** are documented in this file.
 Historical releases `v0.2.0`–`v0.7.6` remain under Apache-2.0; releases from `v0.7.8` onward are licensed under **MITNC-1.0** (`LicenseRef-MITNC-1.0`, Source-Available).
 
-## [v0.7.11] — Unreleased
+## [v0.7.12] — 2026-12-22
+
+### 3-Layer Browser-Targeted `open_url` Routing & Safety Boundaries
+- **Explicit `Action.App` + Lock-Verified Foreground Inheritance (`1 A`) + Compound 0-Token Micro-Commands**: Resolves cross-browser redirects (e.g., *"open Safari, then open google.com"* launching default Chrome) across Planner (HTTP + CLI Bridge), MCP `divemakeup_propose_action`, and full-string anchored `^...$` micro-commands (rejecting trailing multi-step clauses and localizing completion summaries across all 8 UI languages). Priority: explicit `Action.App` / negation-aware unique positive browser clause (propagating `Action.DisableBrowserInheritance` across `SafetyBroker` on negated or ambiguous multi-browser prompts) → `SafetyBroker` lock-verified foreground browser → post-verified `LastOpenedBrowser` task memory (`CheckpointState`, allowlisted on `ValidateForResume`) → OS default browser.
+- **`One window only` (`windowLock`) `open_url` Scope Enforcement**: Blocks `ActionOpenURL` with `ErrWindowLockActionOutsideScope` alongside `open_app` when single-window lock is enabled, because OS-level `open_url` cannot guarantee opening inside the pinned `WindowID`.
+- **Known-Browser Allowlist, Trusted Executable Resolution & Zero-Quote URL Hardening**: `ValidateOpenURLTarget` rejects raw `"` and `\` (preserving `%22`). macOS enforces `/usr/bin/open -b <AuthoritativeBundleID>`; Windows resolves only `HKLM\...\App Paths` and fixed system paths (blocking `HKCU`, `LookPath`, and reparse points); Linux launches asynchronously from trusted system prefixes with `EvalSymlinks` validation. `risk_policy.go` validates non-empty `Action.App` in both `FullAuto` and standard paths, escalating cross-app `open_url` under `Standard`/`Strict` + `webTainted`.
+
+### Cross-Platform Perception, Planner Resilience & Native Node 24 CI
+- **macOS `proc_pidpath` + `CFBundleIdentifier` Localization-Immune Window Detection**: Read-only `proc_pidpath` (cached per `(pid, startNano)`, `NSRunLoop`-free, zero private SPIs) resolves bundle IDs from trusted system application roots reliably on Chinese/German/Japanese/etc. macOS locales; Linux X11 and Windows verify trusted executable roots against `WM_CLASS` and `/tmp` binary spoofing.
+- **HTTP `413 Payload Too Large` Adaptive Screenshot Retry & Post-`open_app` Self-Exclusion Recovery**: Single bounded pure-Go same-dimension JPEG quality/smoothing compression retry across `OpenAICompatPlanner`, `AnthropicCompatPlanner`, and `OpenAIResponsesPlanner` (preserving exact 1:1 desktop & AX coordinates and carrying shrunk payloads across `400/422` compatibility retries), plus `ExclusionHealthMachine` re-verification unblocking after transient navigation-settle poll deadlines.
+- **Native `node24` GitHub Actions & Gate 0 Structured YAML AST Check**: All 4 workflows upgraded to native `node24` majors (`actions/checkout@v7`, `actions/setup-go@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`), `release.yml` `publish-release` checks out the tag and reads `docs/releases/${TAG}.md` verbatim (strict `..` rejection, fail-closed missing-file guard for stable tags), and `scripts/check_gates.sh` Gate 0 enforces native `node24` minimums via a self-tested Python YAML AST validator.
+
+## [v0.7.11]
 
 ### Voice Input & Realtime Reconnect Overhaul
 - **Hybrid Tap-to-Talk + Hold-to-Talk on `LiveBar`**: A quick click (`<300ms`) latches continuous listening that survives window focus switches for point-and-speak workflows (guarded by the `MaxTogglePTTDurationSec` 45s safety watchdog and silence VAD), while holding (`>=300ms`) preserves classic release-to-send push-to-talk.

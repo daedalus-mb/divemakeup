@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -138,12 +139,25 @@ func (e *linuxExecutor) ExecuteWithProgress(ctx context.Context, act domain.Acti
 		if strings.HasPrefix(cleanURL, "-") || (!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) {
 			return domain.OutcomeRejected, broker.ExecProgress{}, fmt.Errorf("%w: only http/https URLs permitted", domain.ErrInvalidOpenURL)
 		}
+		var cmd *exec.Cmd
+		if strings.TrimSpace(act.App) == "" {
+			cmd = exec.Command("xdg-open", cleanURL)
+		} else {
+			cleanBrowser, err := domain.ValidateOpenURLBrowserTarget(act.App, "linux")
+			if err != nil {
+				return domain.OutcomeRejected, broker.ExecProgress{}, err
+			}
+			binPath, err := resolveTrustedLinuxBrowserPath(cleanBrowser, trustedLinuxBrowserDirs, trustedLinuxBrowserTargetPrefixes)
+			if err != nil {
+				return domain.OutcomeFailed, broker.ExecProgress{}, err
+			}
+			cmd = exec.Command(binPath, cleanURL)
+		}
 		e.setAutomation(true)
 		defer e.setAutomation(false)
 		if err := ctx.Err(); err != nil {
 			return domain.OutcomeNotStarted, broker.ExecProgress{}, err
 		}
-		cmd := exec.Command("xdg-open", cleanURL)
 		if err := cmd.Start(); err != nil {
 			return domain.OutcomeFailed, broker.ExecProgress{}, fmt.Errorf("linux open_url failed: %w", err)
 		}
@@ -399,4 +413,69 @@ func (e *linuxExecutor) ReleaseButton(button string) error {
 		return err
 	}
 	return be.roundtrip(ctx)
+}
+
+var (
+	trustedLinuxBrowserDirs           = []string{"/usr/bin", "/usr/local/bin", "/snap/bin", "/var/lib/flatpak/exports/bin"}
+	trustedLinuxBrowserTargetPrefixes = []string{"/usr/", "/lib/", "/opt/", "/snap/", "/var/lib/flatpak/"}
+)
+
+var linuxBrowserBinaryCandidates = map[string][]string{
+	"google-chrome":   {"google-chrome", "google-chrome-stable"},
+	"chromium":        {"chromium", "chromium-browser"},
+	"brave-browser":   {"brave-browser", "brave"},
+	"microsoft-edge":  {"microsoft-edge", "microsoft-edge-stable"},
+	"firefox":         {"firefox", "firefox-esr"},
+	"zen":             {"zen", "zen-browser"},
+	"vivaldi":         {"vivaldi", "vivaldi-stable"},
+	"opera":           {"opera"},
+	"epiphany":        {"epiphany", "epiphany-browser"},
+	"librewolf":       {"librewolf"},
+	"waterfox":        {"waterfox"},
+	"floorp":          {"floorp"},
+	"mullvad-browser": {"mullvad-browser"},
+	"ladybird":        {"ladybird"},
+}
+
+// resolveTrustedLinuxBrowserPath locates a validated browser executable strictly inside fixed
+// system directories (never user PATH), verifies filepath.EvalSymlinks resolves to a regular
+// executable file inside a trusted system prefix where neither the target nor its parent directory
+// is world-writable, and returns the canonical resolved path.
+func resolveTrustedLinuxBrowserPath(cleanBrowser string, searchDirs, trustedPrefixes []string) (string, error) {
+	cands, ok := linuxBrowserBinaryCandidates[strings.ToLower(cleanBrowser)]
+	if !ok {
+		cands = []string{cleanBrowser}
+	}
+	for _, dir := range searchDirs {
+		for _, cand := range cands {
+			if strings.ContainsRune(cand, '/') || cand == "" || cand == "." || cand == ".." {
+				continue
+			}
+			candPath := filepath.Join(dir, cand)
+			resolved, err := filepath.EvalSymlinks(candPath)
+			if err != nil {
+				continue
+			}
+			trusted := false
+			for _, prefix := range trustedPrefixes {
+				if strings.HasPrefix(resolved, prefix) {
+					trusted = true
+					break
+				}
+			}
+			if !trusted {
+				continue
+			}
+			info, err := os.Stat(resolved)
+			if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 || info.Mode().Perm()&0o002 != 0 {
+				continue
+			}
+			parentInfo, err := os.Stat(filepath.Dir(resolved))
+			if err != nil || !parentInfo.IsDir() || parentInfo.Mode().Perm()&0o002 != 0 {
+				continue
+			}
+			return resolved, nil
+		}
+	}
+	return "", fmt.Errorf("linux open_url: trusted executable for browser %q not found", cleanBrowser)
 }

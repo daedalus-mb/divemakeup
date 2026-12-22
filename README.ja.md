@@ -24,7 +24,7 @@
 <p>
   <a href="#ソースアベイラブルの-skydive-代替をお探しですか">Skydive 比較</a> ·
   <a href="#スクリーンショット">スクリーンショット</a> ·
-  <a href="#v0711-の主な新機能">v0.7.11 新機能</a> ·
+  <a href="#v0712-の主な新機能">v0.7.12 新機能</a> ·
   <a href="https://dive.makeup/ja/skills">スキルカタログ</a> ·
   <a href="#ダウンロードと対応プラットフォーム">ダウンロード</a> ·
   <a href="#クイックスタート">クイックスタート</a> ·
@@ -49,7 +49,7 @@
 
 **OpenAI Skydive** が切り開いたリアルタイム画面注釈と音声デスクトップ案内ワークフローが気に入っているものの、**Windows 10/11 や Linux 対応**、**macOS 14+ 互換性**、**ソースコードの監査可能性**、あるいは **BYOK（自分の API キー持ち込み）や内蔵ローカルモデルによる $0 指導** を求める方のために、**Dive Makeup** はゼロからクリーンルーム設計で開発されました。
 
-| 比較項目 | OpenAI Skydive（プロプライエタリ） | Dive Makeup v0.7.11（ソースアベイラブル代替） |
+| 比較項目 | OpenAI Skydive（プロプライエタリ） | Dive Makeup v0.7.12（ソースアベイラブル代替） |
 | :--- | :--- | :--- |
 | **対応 OS** | ローンチ時は macOS 26+ 限定 | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **ライセンス・基盤** | ChatGPT 付属のクローズドクライアント | **100% クリーンルーム MITNC-1.0**（`LicenseRef-MITNC-1.0`、ソースアベイラブル）純 Go + MyGo `v1.0.0-beta.14` ネイティブ GPU（約 30 MB RSS、Electron/WebView 不使用） |
@@ -62,7 +62,7 @@
 
 ## スクリーンショット
 
-以下のスクリーンショットはすべて、実機の macOS（2× Retina CoreText）および Windows 11 24H2（Direct3D 11）上で動作する Dive Makeup `v0.7.11` から直接取得したものです。
+以下のスクリーンショットはすべて、実機の macOS（2× Retina CoreText）および Windows 11 24H2（Direct3D 11）上で動作する Dive Makeup `v0.7.12` から直接取得したものです。
 
 <table>
   <tr>
@@ -157,7 +157,20 @@
 
 ---
 
-## v0.7.11 の主な新機能
+## v0.7.12 の主な新機能
+
+`v0.7.12` では **3 層ブラウザ指定 `open_url` ルーティング**、**`One window only` の URL スコープ強制**、**macOS `proc_pidpath` によるロケール非依存のウィンドウ判定**、**HTTP `413` 適応的スクショ再試行**、および **ネイティブ `node24` CI/Release パイプライン** を導入し、`v0.7.11` を継承します。
+
+| 柱 | v0.7.12 の主な改善 |
+| :--- | :--- |
+| **3 層ブラウザ指定 `open_url` ルーティング** | Planner（HTTP + CLI Bridge）・MCP `divemakeup_propose_action`・0-Token マイクロコマンドで明示的な `domain.Action.App`（`ActionOpenURL` 限定）に対応。`SafetyBroker` ロック検証済みの前面ブラウザ継承（`1 A`）＋ `CheckpointState` の `LastOpenedBrowser` 記憶、さらに後続の複数ステップ句を拒否する全体アンカー `^...$` 複合マイクロコマンドを搭載。 |
+| **単一ウィンドウロック＆信頼済み起動** | `windowLock` 有効時に `ActionOpenURL` も `ErrWindowLockActionOutsideScope` で遮断。`ValidateOpenURLTarget` が生の `"` と `\` を拒否（`%22` は維持）。macOS は `/usr/bin/open -b &lt;BundleID&gt;`、Windows は `HKLM`/システム固定パスのみ（`HKCU`/`LookPath`/リパースポイント拒否）、Linux は `EvalSymlinks` 検証付き非同期起動を徹底。 |
+| **ロケール非依存ウィンドウ検出** | macOS 読み取り専用 `proc_pidpath` + `Info.plist` `CFBundleIdentifier` 解決（`(pid, startNano)` キャッシュ、`NSRunLoop` 不要・プライベート SPI ゼロ）により日本語/中国語/ドイツ語環境でもブラウザ判定を安定化。Linux X11 は `/proc/&lt;pid&gt;/exe` をキャッシュ。 |
+| **HTTP `413` 適応的スクショ再試行** | OpenAI 互換 / Anthropic 互換 / OpenAI Responses の 3 Planner で HTTP `413` 時に最大 1 回の純粋 Go JPEG 圧縮・縮小再試行を行い、縮小時も返却座標を自動逆投影します。 |
+| **ネイティブ `node24` ワークフロー＆Gate 0** | 全 4 ワークフローをネイティブ `node24`（`checkout@v7`、`setup-go@v7`、`upload-artifact@v7`、`download-artifact@v8`）へ移行し、`release.yml` はタグをチェックアウトして `docs/releases/${TAG}.md` をそのまま使用（`..` 拒否・シェル補間ゼロ）。`scripts/check_gates.sh` Gate 0 で自動検証。 |
+
+<details>
+<summary><strong>v0.7.11 の主な新機能（音声入力＆リアルタイム再接続刷新・Issue #18 ブラウザ＆macOS 信頼性強化）</strong></summary>
 
 `v0.7.11` では **音声入力とリアルタイム再接続の刷新** および **GitHub Issue `#18` ブラウザ＆macOS 自動化の信頼性強化** を行い、`v0.7.10` の全二重音声 4 点ガード・9 ラインスクロール検証・ウィンドウロック・MCP Observe-First・`SenseVoice-Small int8`・**`MITNC-1.0`** を継承します。
 
@@ -169,6 +182,8 @@
 | **非ロック `ErrObservationChanged` リトライ（`#18`）** | `Observer` が `capMu` を解放して `60ms → 110ms → 160ms` で再試行し、プライバシー遮断（`ErrCaptureBlockedSensitive`）は即座に fail-closed。`coldRetryUsed` の消費順序も修正。 |
 | **macOS ステージマネージャ＆ロックダウンモード対応（`#18`）** | `WindowManager`/`Dock` シェル層を除外し最小権限 `"desktop"` 起動ルーティング（非ポインタ `ActionOpenApp`/`ActionOpenURL`/起動ホットキーのみ許可、ポインタ操作は fail-closed）と 2 回連続 `WindowID` + `Bounds` 安定判定を追加。ロックダウンモード向けに `AXFrontmost` フォールバックと 5 行自己診断の読み取り専用 `LDMGlobalEnabled` 判定を実装。 |
 | **`220ms` 非同期クリック再サンプリング遮断（`#18`）** | 非 L3 の通常クリックは変化なし時に `220ms` 後へ再サンプリングし、ソフト続行（`OutcomeSubmittedUnverifiedContinued`）＋同一座標再クリック抑止プロンプトと連続未変化時の `RunPausedUnchangedScreen` 停止を実装。 |
+
+</details>
 
 <details>
 <summary><strong>v0.7.10 の主な新機能（全二重音声ガード・9 ラインスクロール検証・ウィンドウロック・MCP Observe-First・SenseVoice-Small）</strong></summary>
@@ -384,9 +399,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.7.11 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.7.11 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.7.11 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.7.12 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.7.12 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.7.12 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
@@ -440,7 +455,8 @@ make visual-offline
 | **`v0.7.8`** | 提供済み | **10x Skydive 実行エンジン**（Broker 監査 `open_url`/`open_app` `<100ms`、`actions[1..4]` バッチ、Top-40 AX `element_id`、マルチシグナル `PostVerifier`、無変化遮断器、単一キービジョン既定）、**FluidCursor 2D コメット**（`0ms` 270° 思考リング、`240–1050 px/s` 残像融合、5 形状、控えめな引き継ぎトースト、実験的 Windows Direct System FluidCursor）、**リアルタイム音声実行**（Qwen Omni/OpenAI Realtime `0ms`、`<30ms` 8 言語音声停止、確認再開、Whisper フォールバック、ライブタイマー）、**クロスプラットフォーム強化**（macOS `excludingApplications`、`UCKeyTranslate` AZERTY/QWERTZ/Dvorak、Windows デュアルモニター待機、Linux 純 Go Wayland/X11 + `evdev` ガード）＆ **`MITNC-1.0`** *（`v0.7.7` を統合）* |
 | **`v0.7.9`** | 提供済み | **4 モード操作安全**（VM 向け `Full Auto`＋物理ポインタ確認ガード、ストレスフリー `AI Auto`、フローティングバー設定初回画面＆`dive-approval` 内 4 モード切替、8 言語対応）、**60fps マウス追従 AI カーソルコンパニオン**（発光アロー＋2D コメット＋フェーズピル、`28ms` ポーリング、アイドル `0%`）、**Windows 11 MSIX &amp; `--mcp-stdio` プール強化（`#16`）**（`FindFirstFile` リパースタグ検証、セッション別 SQLite/`InputLedger` 分離＋`--data-dir`/`DIVE_DATA_DIR`、1000Hz フックキュー）、**OpenCode Go プリセット＆推論モデル互換（`#17`）**（`opencode.ai/inference/go/v1`、5 プリセット＋カスタム、匿名 `x-opencode-session`、推論抑制＆`<think>` 除去、2048 トークン / 45s、テキスト＋Top-40 AX）＆ **macOS 承認後フォーカス復帰・パッチ許容度＆トラックパッド強化（`#18`）**（RPC 前即時終了、`TargetRevision` 耐性、`240x108` RGB 検証＆90ms 待機、ダイアログ内微小ドラッグ除外） |
 | **`v0.7.10`** | 提供済み | **全二重音声 4 点ガード**（投機音声/書き起こしゲーティング、`0.15` 相槌ダッキング、率直な失敗通知＆オンセット保護）、**9 ライン方向スクロール検証＆120ms 安定待機**（画素相関で逆方向・無反応を検出）、**`One window only` スコープロック＆5 行自己診断**（`ipc.MsgSetWindowLock`・サニタイズ済み `locked_app_label`）、**チャンク入力物理キー譲渡＆`GetWindowBand` UAC 譲渡**（`DispatchedRunes`・意味的リプレイ防止）、**MCP Observe-First（`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`）・クールダウン・コスト HUD・OpenAI `Priority`** ＆ **`SenseVoice-Small int8`（~166 MB）オフライン音声**（`sherpa-onnx` `v2.0.4`、Direct ビルド） |
-| **`v0.7.11`** | **提供済み（最新）** | **音声入力＆リアルタイム再接続刷新**（タップ `&lt;300ms`/ホールド `&gt;=300ms` 両対応、制御実行待機中の青い `[🎤]` 常時表示、準備/聴取/書き起こし 3 段階表示、アイドル WebSocket 回収＆自動再接続、未保存下書き自動同期、Bailian/Qwen キー相互フォールバック＆`IssueCaptureTransientBusy` 分離）＆ **ブラウザ/macOS 安定性（`#18`）**（HTTP+CLI Bridge 別名正規化＆原子マイクロバッチ検証・2 回ゼロスクショ再試行、非ロック `ErrObservationChanged` 再試行 `60→110→160ms`、macOS ステージマネージャシェル除外＋`"desktop"` 起動＋2 回 `Bounds` 安定判定、ロックダウンモード `AXFrontmost`＆`LDMGlobalEnabled` 診断、`220ms` クリック再サンプリング遮断） |
+| **`v0.7.11`** | 提供済み | **音声入力＆リアルタイム再接続刷新**（タップ `&lt;300ms`/ホールド `&gt;=300ms` 両対応、制御実行待機中の青い `[🎤]` 常時表示、準備/聴取/書き起こし 3 段階表示、アイドル WebSocket 回収＆自動再接続、未保存下書き自動同期、Bailian/Qwen キー相互フォールバック＆`IssueCaptureTransientBusy` 分離）＆ **ブラウザ/macOS 安定性（`#18`）**（HTTP+CLI Bridge 別名正規化＆原子マイクロバッチ検証・2 回ゼロスクショ再試行、非ロック `ErrObservationChanged` 再試行 `60→110→160ms`、macOS ステージマネージャシェル除外＋`"desktop"` 起動＋2 回 `Bounds` 安定判定、ロックダウンモード `AXFrontmost`＆`LDMGlobalEnabled` 診断、`220ms` クリック再サンプリング遮断） |
+| **`v0.7.12`** | **提供済み（最新）** | **3 層ブラウザ指定 `open_url` ルーティング**（明示 `Action.App`、`SafetyBroker` 前面ブラウザ継承 `1 A`＋`LastOpenedBrowser` 記憶、全体アンカー複合マイクロコマンド）、**`windowLock` の `open_url` 遮断＆信頼済みブラウザ起動**（引用符拒否、macOS `-b &lt;BundleID&gt;`、Windows `HKLM`/固定パス、Linux 非同期起動）、**macOS `proc_pidpath` ロケール非依存検出**、**HTTP `413` 適応的再試行**＆**ネイティブ `node24` CI＋Gate 0** |
 | **`v0.8` – `v0.9`** | 計画中 | タスク単位暗号化コンテキストメモリ、**`Dive Runtime`** ヘッドレス Go SDK ＆ **`Dive Benchmark`** 再現可能な公開評価ベンチマーク |
 | **`v1.0`** | 計画中 | クロスプラットフォーム安定版認定、第三者セキュリティ監査＆各ストア・パッケージマネージャー配信 |
 
@@ -454,7 +470,7 @@ Dive Makeup は AGPL・GPL・未許諾・プロプライエタリコードを一
 - [プライバシーポリシー（`dive.makeup/privacy`）](https://dive.makeup/privacy)
 - [サポートセンター（`dive.makeup/support`）](https://dive.makeup/support)
 - [Glacier Ceramic &amp; Liquid Glass デザイン仕様](docs/DESIGN.md)
-- [プロダクトロードマップ（`v0.7.11` – `v1.0`）](docs/ROADMAP.md)
+- [プロダクトロードマップ（`v0.7.12` – `v1.0`）](docs/ROADMAP.md)
 - [ADR-0001: アーキテクチャベースライン](docs/adr/0001-architecture-baseline.md)
 - [ADR-0002: M1 読み取り専用境界](docs/adr/0002-m1-readonly-boundaries.md)
 - [ADR-0003: M1.5 制御実行と SafetyBroker](docs/adr/0003-m15-controlled-execution.md)
