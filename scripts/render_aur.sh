@@ -48,7 +48,7 @@ pkgbase = divemakeup-bin
 	install = divemakeup.install
 	arch = x86_64
 	arch = aarch64
-	license = LicenseRef-MITNC-1.0
+	license = Apache-2.0
 	depends = gtk4
 	optdepends = vulkan-loader: Vulkan GPU rendering backend for native UI
 	optdepends = libsecret: Freedesktop Secret Service keyring storage for API keys
@@ -81,7 +81,7 @@ pkgbase = divemakeup
 	install = divemakeup.install
 	arch = x86_64
 	arch = aarch64
-	license = LicenseRef-MITNC-1.0
+	license = Apache-2.0
 	makedepends = go>=1.27
 	depends = gtk4
 	optdepends = vulkan-loader: Vulkan GPU rendering backend for native UI

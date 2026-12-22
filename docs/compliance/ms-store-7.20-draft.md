@@ -1,6 +1,6 @@
 # Dive Makeup v1.0 — Platform Privacy, AI Data Disclosure & Store Compliance Reference
 
-- **Product**: Dive Makeup (`MITNC-1.0` / `LicenseRef-MITNC-1.0` Source-Available, Clean-Room Go + MyGo Native GPU)
+- **Product**: Dive Makeup (`Apache-2.0`, Clean-Room Open-Source Go + MyGo Native GPU)
 - **Public Website**: `https://dive.makeup`
 - **Public Privacy Policy**: `https://dive.makeup/privacy`
 - **Public Support Page**: `https://dive.makeup/support`

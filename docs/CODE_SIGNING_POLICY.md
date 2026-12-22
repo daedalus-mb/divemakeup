@@ -2,15 +2,15 @@
 
 > **Current Status (v0.4.1)**:
 > - **macOS**: Release builds (`v0.2.2+`) are signed with an **Apple Developer ID Application** certificate (Hardened Runtime), notarized via Apple Notary Service, and stapled in GitHub Actions.
-> - **Windows**: Dive Makeup is licensed under **`MIT + NO CLAUDE License (MITNC-1.0)`** (`LicenseRef-MITNC-1.0`, **Source-Available** — **not** OSI-approved open source). Because SignPath Foundation free open-source signing requires an OSI-approved license, future Windows binary signing will use a **commercial/organization Authenticode certificate** or **Microsoft Store signing**. **Current Windows `.msix` and `-portable.zip` releases remain unsigned; always verify release checksums against `SHA256SUMS.txt`.**
+> - **Windows**: Dive Makeup is licensed under **`Apache-2.0`** (OSI-approved **Open Source**), so it is eligible for **SignPath Foundation** free open-source signing alongside **commercial/organization Authenticode** or **Microsoft Store signing**. **Current Windows `.msix` and `-portable.zip` releases remain unsigned; always verify release checksums against `SHA256SUMS.txt`.**
 
 ---
 
 ## 1. Purpose & Scope
 
-This policy governs code signing for official release binaries of **Dive Makeup** (`github.com/web-casa/divemakeup`), a 100% clean-room **`MITNC-1.0` (`LicenseRef-MITNC-1.0`, Source-Available)** cross-platform real-time AI visual desktop tutor and controllable Computer Use companion written in pure Go (`CGO_ENABLED=0`). (Historical releases `v0.2.0`–`v0.7.6` remain under their original Apache-2.0 license.)
+This policy governs code signing for official release binaries of **Dive Makeup** (`github.com/web-casa/divemakeup`), a 100% clean-room **`Apache-2.0`** cross-platform real-time AI visual desktop tutor and controllable Computer Use companion written in pure Go (`CGO_ENABLED=0`).
 
-Because `MITNC-1.0` is source-available rather than OSI-approved open source, Dive Makeup does **not** claim eligibility for free open-source signing programs such as SignPath Foundation. Future Windows Authenticode signing will use either a commercial/organization Authenticode certificate or Microsoft Store signing after certification.
+Because `Apache-2.0` is an OSI-approved open-source license, Dive Makeup is eligible for free open-source signing programs such as **SignPath Foundation**, as well as commercial/organization Authenticode certificates or Microsoft Store signing after certification.
 
 ---
 
@@ -38,7 +38,7 @@ Because `MITNC-1.0` is source-available rather than OSI-approved open source, Di
 
 ## 4. Privacy Policy
 
-Dive Makeup is a **local-first, zero-telemetry** source-available (`MITNC-1.0`) desktop application:
+Dive Makeup is a **local-first, zero-telemetry** open-source (`Apache-2.0`) desktop application:
 
 - **No Background Telemetry**: Dive Makeup does **not** send analytics, crash reports, usage telemetry, screenshots, audio, or API keys to Dive Makeup maintainers or any third-party analytics service.
 - **User-Controlled Model Connections (BYOK)**: Screen frames, accessibility metadata, and audio are transmitted **only** to the model provider endpoint explicitly configured and authorized by the user (or stay 100% offline in Offline Practice / Local Ollama modes).

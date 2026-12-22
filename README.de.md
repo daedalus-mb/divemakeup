@@ -5,11 +5,11 @@
 </p>
 
 <p>
-  <img src="./docs/assets/readme/en/hero.svg" width="100%" alt="Dive Makeup — Source-Available plattformübergreifende Skydive-Alternative, Echtzeit-Desktop-Tutor & kontrollierbarer AI-Computer-Use-Begleiter in 100 % Go + MyGo Native GPU" />
+  <img src="./docs/assets/readme/en/hero.svg" width="100%" alt="Dive Makeup — Open-Source plattformübergreifende Skydive-Alternative, Echtzeit-Desktop-Tutor & kontrollierbarer AI-Computer-Use-Begleiter in 100 % Go + MyGo Native GPU" />
 </p>
 
 <p>
-  <strong>Source-Available &amp; plattformübergreifende Skydive-Alternative</strong> — ein 100 % reiner Go + MyGo Native GPU Echtzeit-Desktop-Tutor und sicher kontrollierbarer AI-Computer-Use-Begleiter für macOS 14+, Windows 10/11 und Linux (Wayland &amp; X11).
+  <strong>Open-Source &amp; plattformübergreifende Skydive-Alternative</strong> — ein 100 % reiner Go + MyGo Native GPU Echtzeit-Desktop-Tutor und sicher kontrollierbarer AI-Computer-Use-Begleiter für macOS 14+, Windows 10/11 und Linux (Wayland &amp; X11).
 </p>
 
 <p>
@@ -18,11 +18,11 @@
   <a href="https://github.com/web-casa/divemakeup/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/web-casa/divemakeup/ci.yml?branch=main&style=flat&label=CI&labelColor=E8F3FF&color=059669" alt="CI-Status" /></a>
   <a href="./go.mod"><img src="https://img.shields.io/badge/Go-1.27.5%20%C2%B7%20CGO%3D0-0284C7?style=flat&labelColor=E8F3FF" alt="Go 1.27.5 CGO=0" /></a>
   <a href="./docs/adr/0002-m1-readonly-boundaries.md"><img src="https://img.shields.io/badge/Standardmodus-M1%20Read--Only-059669?style=flat&labelColor=ECFDF5" alt="M1 Read-Only Standard" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" /></a>
 </p>
 
 <p>
-  <a href="#auf-der-suche-nach-einer-source-available-skydive-alternative">Skydive-Vergleich</a> ·
+  <a href="#auf-der-suche-nach-einer-open-source-skydive-alternative">Skydive-Vergleich</a> ·
   <a href="#produkt-screenshots">Screenshots</a> ·
   <a href="#neu-in-v0712">Neu in v0.7.12</a> ·
   <a href="https://dive.makeup/de/skills">Skills-Katalog</a> ·
@@ -45,16 +45,16 @@
 >
 > Ähnliche Domains wie `divemakeup.cn`, `divemakeup.com` oder andere Nachahmer-Domains gehören **NICHT** zu diesem Projekt und können Schadcode, manipulierte Installer oder Betrug enthalten. Laden Sie Releases ausschließlich über [GitHub Releases](https://github.com/web-casa/divemakeup/releases) oder [https://dive.makeup](https://dive.makeup) herunter und prüfen Sie `SHA256SUMS.txt`.
 
-## Auf der Suche nach einer Source-Available Skydive-Alternative?
+## Auf der Suche nach einer Open-Source Skydive-Alternative?
 
 Wenn Sie den Live-Bildschirm-Annotations- und Sprach-Workflow von **OpenAI Skydive** schätzen, aber **Windows 10/11- &amp; Linux-Unterstützung**, **macOS 14+-Kompatibilität**, **Quellcode-Prüfbarkeit** oder **BYOK (eigene API-Keys) &amp; lokale 0-€-Modelle** benötigen, wurde **Dive Makeup** sauber von Grund auf genau dafür entwickelt:
 
-| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.7.12 (Source-Available-Alternative) |
+| Kriterium | OpenAI Skydive (Proprietär) | Dive Makeup v0.7.12 (Open-Source-Alternative) |
 | :--- | :--- | :--- |
 | **Betriebssysteme** | Zum Start nur macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
-| **Lizenz &amp; Laufzeit** | Geschlossener Client in ChatGPT | **100 % Clean-Room MITNC-1.0** (`LicenseRef-MITNC-1.0`, Source-Available), reines Go + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RAM, kein Electron/WebView) |
+| **Lizenz &amp; Laufzeit** | Geschlossener Client in ChatGPT | **100 % Clean-Room Apache-2.0** (OSI-zertifiziertes Open Source), reines Go + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RAM, kein Electron/WebView) |
 | **Modelle &amp; Kosten** | Gebunden an ChatGPT Pro / Business Premium | **Master-Detail-Modellstudio + 5-Backend lokale Engine** — Echtzeit (Qwen Omni, Gemini Live, OpenAI `gpt-realtime-2.1`, Doubao, Custom), L1-Entscheidung, L2-Grounding (AX/UIA + SoM + VLM), L3-Planer, Integriert / Ollama / LM Studio / Lemonade / oMLX |
-| **Desktop-Skills** | Proprietäre Workflows | **13 offizielle signierte visuelle Skills** ([`dive.makeup/de/skills`](https://dive.makeup/de/skills)) — MITNC-1.0 (ehemals Apache-2.0 in `v0.6.0`–`v0.7.6`), schreibgeschützt (`guide_only` / `L0`), skriptfrei, Offline-Ed25519-Signatur, `agentskills.io` `SKILL.md`-kompatibel &amp; **Record a Skill** |
+| **Desktop-Skills** | Proprietäre Workflows | **13 offizielle signierte visuelle Skills** ([`dive.makeup/de/skills`](https://dive.makeup/de/skills)) — Apache-2.0, schreibgeschützt (`guide_only` / `L0`), skriptfrei, Offline-Ed25519-Signatur, `agentskills.io` `SKILL.md`-kompatibel &amp; **Record a Skill** |
 | **Standardrechte** | Hochprivilegierte Desktop-Steuerung | **Standardmäßig M1 Read-Only** (keine OS-Schreibpakete gelinkt; M1.5-Zustimmung; Cloud-KI-Datenfreigabe-Gate; **S01–S32** Sicherheitsmatrix) |
 | **Agenten-Ökosystem** | Geschlossene Laufzeit | **MCP 2.0 (`stdio` + Loopback HTTP/SSE)** mit Observe-First-Schutz, `<15ms` Sofort-Stopp, LIFO `ActionJournal`-Undo &amp; SQLite WAL VFS |
 
@@ -206,7 +206,7 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.12` nativ auf ma
 <details>
 <summary><strong>Rückblick v0.7.9 (4-Modi-Sicherheit, 60fps-KI-Cursor, OpenCode Go &amp; #16/#17/#18)</strong></summary>
 
-`v0.7.9` bringt **4-Modi-Betriebssicherheit (`Full Auto` für VMs + reibungsloses `AI Auto` + Inline-Umschalter in Floating Bar &amp; Freigabedialog)**, den **Opensky / Freefall 60fps Mausverfolgungs-KI-Cursor**, **Windows 11 MSIX- &amp; Multi-Instanz-`--mcp-stdio`-Pool-Härtung (`#16`)**, ein **erstklassiges OpenCode Go Multi-Modell-Preset samt Reasoning-Modell-Kompatibilität (`#17`)** sowie **macOS-Härtung für Fokus-Wiederherstellung nach Freigabe, Patch-Toleranz &amp; Trackpad-Klicks (`#18`)**, aufbauend auf der 10x Skydive-Engine, der einheitlichen Ein-Leisten-UX, FluidCursor, Echtzeit-Sprachsteuerung und **`MIT + NO CLAUDE License (MITNC-1.0)`** aus `v0.7.8`:
+`v0.7.9` bringt **4-Modi-Betriebssicherheit (`Full Auto` für VMs + reibungsloses `AI Auto` + Inline-Umschalter in Floating Bar &amp; Freigabedialog)**, den **Opensky / Freefall 60fps Mausverfolgungs-KI-Cursor**, **Windows 11 MSIX- &amp; Multi-Instanz-`--mcp-stdio`-Pool-Härtung (`#16`)**, ein **erstklassiges OpenCode Go Multi-Modell-Preset samt Reasoning-Modell-Kompatibilität (`#17`)** sowie **macOS-Härtung für Fokus-Wiederherstellung nach Freigabe, Patch-Toleranz &amp; Trackpad-Klicks (`#18`)**, aufbauend auf der 10x Skydive-Engine, der einheitlichen Ein-Leisten-UX, FluidCursor, Echtzeit-Sprachsteuerung und **`Apache-2.0`** aus `v0.7.8`:
 
 | Säule | Funktionen in v0.7.9 |
 | :--- | :--- |
@@ -221,7 +221,7 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.12` nativ auf ma
 <details>
 <summary><strong>Rückblick v0.7.8 (10x Skydive-Ausführungsengine, FluidCursor 2D-Komet &amp; Echtzeit-Sprachsteuerung)</strong></summary>
 
-`v0.7.8` *(führt `v0.7.7` direkt in `v0.7.8` zusammen)* liefert eine **10x schnellere Out-of-the-Box-Skydive-Ausführungsengine**, **FluidCursor 2D-Kometenbewegung mit 0ms visuellem Feedback**, **Echtzeit-Sprachsteuerung mit `<30ms` Sprach-Stopp &amp; Rückfrage-Fortsetzung** sowie **tiefgreifende macOS-/Windows-/Linux-Härtung** unter **`MIT + NO CLAUDE License (MITNC-1.0)`**:
+`v0.7.8` *(führt `v0.7.7` direkt in `v0.7.8` zusammen)* liefert eine **10x schnellere Out-of-the-Box-Skydive-Ausführungsengine**, **FluidCursor 2D-Kometenbewegung mit 0ms visuellem Feedback**, **Echtzeit-Sprachsteuerung mit `<30ms` Sprach-Stopp &amp; Rückfrage-Fortsetzung** sowie **tiefgreifende macOS-/Windows-/Linux-Härtung** unter **`Apache-2.0`**:
 
 | Säule | Funktionen in v0.7.8 |
 | :--- | :--- |
@@ -229,7 +229,7 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.12` nativ auf ma
 | **FluidCursor 2D-Komet &amp; 0ms-Feedback** | Sofortiger rotierender 270°-Eisblau-Denkring (`0ms`) nach Sprache/Enter, geschwindigkeitsabhängige 2D-Kometenspur (`240–1050 px/s`), 5 semantische Cursorformen (`Thinking`, `Arrow`, `PressPulse`, `IBeam`, `ScrollChevron`), ruhiger Übernahme-Toast oben mittig (kein Idle-Spam) und experimenteller Windows Direct System FluidCursor. |
 | **Echtzeit-Sprachsteuerung &amp; Sprach-Stopp** | `0ms`-Sprachausführung für Qwen Omni &amp; OpenAI Realtime (`input_audio_transcription` + `item_id`-Isolation), `<30ms` lokaler 8-Sprachen-Sprach-Stopp (`"停" / "stop"`), Ein-Turn-Rückfrage &amp; Fortsetzung, Ein-Klick-Whisper-Fallback und Live-Timer in der Menüleiste. |
 | **Ein-Leisten-UX, Maus-Koexistenz &amp; `&lt;250ms` Mikro-Befehle** | Einheitliche Floating-Leiste (`Aufruf = Hören + Tippen`, Tippen stoppt Mikro automatisch) mit adaptivem lokalem Speak-and-Go-VAD (`~340ms` Kurzbefehle / `~920ms` Sätze), sofortiger Fokusrückgabe mit festem `Stopp`-Slot und automatischem Wiederöffnen samt Prompt bei Fehlern; Standardmodus `coexist` (ignoriert versehentliches Maus-Anstoßen, während `Esc`, Tastatur, Klicks, Drag, Scrollrad &amp; Sprach-`"Stopp"` in `&lt;15ms` übernehmen; `strict` im Kontrollzentrum); macOS Zero-Cursor-`AXPress`-Direktklick &amp; schonendes Zwischenablage-Schnelleinfügen (`NSPasteboard` / Win32 erhält Rich-Formate &amp; stellt Klartext wieder her); `&lt;250ms` 0-Token-Mikrobefehle (Scrollen, 15s-Kontext `"etwas weiter / zurück"`, URL/App direkt öffnen, sichere Browser-Hotkeys), `"Nummern zeigen"` (`1..24` asynchrone Badges über Desktop &amp; Safari `AXWebArea` für `"klick 2"`) und flüssiger `AI Auto`-Browserbetrieb (harte L3-Freigaben für Zahlungen, Löschen, Passwörter &amp; App-/Terminal-Eskalation bleiben aktiv). |
-| **Plattform-Härtung &amp; MITNC-1.0** | macOS ScreenCaptureKit-App-Selbstausschluss (`excludingApplications`), macOS Nicht-US-Tastaturlayouts (`UCKeyTranslate`: AZERTY/QWERTZ/Dvorak) &amp; granulare Berechtigungsursachen, Windows Dual-Monitor-Fokuswartezeit, Linux reines Go Wayland (`zwlr_virtual_pointer_v1` + `zwp_virtual_keyboard_v1` + `RemoteDesktop`-Portal + X11 `XTEST`) &amp; `evdev`-Übernahmeschutz sowie Migration auf **`MITNC-1.0`**. |
+| **Plattform-Härtung** | macOS ScreenCaptureKit-App-Selbstausschluss (`excludingApplications`), macOS Nicht-US-Tastaturlayouts (`UCKeyTranslate`: AZERTY/QWERTZ/Dvorak) &amp; granulare Berechtigungsursachen, Windows Dual-Monitor-Fokuswartezeit, Linux reines Go Wayland (`zwlr_virtual_pointer_v1` + `zwp_virtual_keyboard_v1` + `RemoteDesktop`-Portal + X11 `XTEST`) &amp; `evdev`-Übernahmeschutz (alle Releases einheitlich unter **`Apache-2.0`**). |
 
 </details>
 
@@ -335,7 +335,7 @@ Alle folgenden Screenshots stammen direkt von Dive Makeup `v0.7.12` nativ auf ma
 | **Zuverlässige Schlüssel &amp; OS-Feinschliff** | Dauerhafte API-Key-Persistenz über Neustarts, OpenAI-kompatibler L2-VLM-Grounder, standardmäßig screenshotfähige macOS-Fenster (optionaler Stealth-Schutz) und native Multi-Size-Icons in allen Windows-GUI-Binaries. |
 | **Defense-in-Depth (S01–S32)** | Nicht umgehbare **`window_close`-Schutzgrenze**, vertrauenswürdige Hotkey-Kanonisierung, `<=150ms` Stabilitätsprüfung `VerifyTargetPatchStable` und optionale `<=24px` Maus-Mikrozitter-Totzone. |
 | **8 Sprachen nativ** | Volle Lokalisierung in 8 Sprachen inkl. Deutsch mit automatischer Systemsprachenerkennung sowie nativem `ui.ShortcutRecorder`. |
-| **Code-Signaturpolitik** | Formale **[Code-Signing-Richtlinie](docs/CODE_SIGNING_POLICY.md)**; macOS-Releases sind mit Apple Developer ID signiert und beglaubigt. Da `MITNC-1.0` Source-Available statt OSI-zertifiziertem Open Source ist, erfolgt künftiges Windows-Signing über ein kommerzielles/organisatorisches Authenticode-Zertifikat oder den Microsoft Store. |
+| **Code-Signaturpolitik** | Formale **[Code-Signing-Richtlinie](docs/CODE_SIGNING_POLICY.md)**; macOS-Releases sind mit Apple Developer ID signiert und beglaubigt. Aktuelle Windows-Builds sind noch unsigniert und unter **`Apache-2.0`** (OSI-zertifiziert) für SignPath Foundation Open-Source-Signing, kommerzielles Authenticode oder den Microsoft Store berechtigt. |
 
 </details>
 
@@ -444,7 +444,7 @@ Details zur echten Desktop-Verifikation finden Sie in **[`qa/README.md`](qa/READ
 | **`v0.7.4`** | Veröffentlicht | **Logo-abgestimmter KI-Aktionszeiger &amp; 270°-Führungsring** (M1-Geisterzeiger + M1.5-Echtzeitfeedback), Null-Klartext-`Eingabe`-Badge, 4-stufige Bewegungsintensität &amp; 8-Sprachen-Badges |
 | **`v0.7.5`** | Veröffentlicht | **Gesteuerte LiveBar-Ausführung E2E** (`dive-runtime -stdin-bootstrap` + dauerhafte `MsgActionResult`-Fortsetzung + Chat/VL-Fallback), **Qwen3.8-Omni-Flash-Realtime** verschachtelte `tools` + echte `ApplyResultCh`-Bestätigung + Anti-Halluzination, `LocalLLMManager.CancelDownload`, 8-Sprachen-Offline-Sandboxes (ohne 25px-Versatz), rein transparente macOS-LiveBar/QuickInput &amp; klickbare Modus-Pille im Kontrollzentrum |
 | **`v0.7.6`** | Veröffentlicht | **KI-Automatik als Standard in Direkt-Builds** (`controlled_exec` + `ApprovalTierRelaxedSafe`; `SafetyBroker`-Untergrenzen; MAS strikt Nur-Lesen), **Ein-Klick-Modusumschalter** (LiveBar/QuickInput-Badge, QuickSettings-3-Segment-Schalter, Kontrollzentrum-Karte), **automatische Ausführungs-Screenshots** (Loopback oder `&lt;provider&gt;:screen`; `ax_only` beachtet), **Ein-Klick-macOS-Berechtigungen** (Allowlist-IPC + sofortiger Retry) &amp; **atomare `policyRevision` / Fail-Closed-Config / `--mcp-stdio`-Tier / `reconcileBrokerTier` / `ClassifyRemoteAIProviderID`** |
-| **`v0.7.8`** | Veröffentlicht | **10x Skydive-Ausführungsengine** (`open_url`/`open_app` `<100ms`, `actions[1..4]`-Batches, Top-40-AX `element_id`, Multi-Signal-`PostVerifier`, Schleifenschutz, Single-Key-Vision-Defaults), **FluidCursor 2D-Komet** (`0ms` 270°-Ring, `240–1050 px/s`-Spur, 5 Formen, ruhiger Toast, experimenteller Windows Direct System FluidCursor), **Echtzeit-Sprachsteuerung** (Qwen Omni/OpenAI Realtime `0ms`, `<30ms` 8-Sprachen-Stopp, Rückfrage-Fortsetzung, Whisper-Fallback, Live-Timer), **Plattform-Härtung** (macOS `excludingApplications`, `UCKeyTranslate` AZERTY/QWERTZ/Dvorak, Windows Dual-Monitor-Fokus, Linux reines Go Wayland/X11 + `evdev`) &amp; **`MITNC-1.0`** *(integriert `v0.7.7`)* |
+| **`v0.7.8`** | Veröffentlicht | **10x Skydive-Ausführungsengine** (`open_url`/`open_app` `<100ms`, `actions[1..4]`-Batches, Top-40-AX `element_id`, Multi-Signal-`PostVerifier`, Schleifenschutz, Single-Key-Vision-Defaults), **FluidCursor 2D-Komet** (`0ms` 270°-Ring, `240–1050 px/s`-Spur, 5 Formen, ruhiger Toast, experimenteller Windows Direct System FluidCursor), **Echtzeit-Sprachsteuerung** (Qwen Omni/OpenAI Realtime `0ms`, `<30ms` 8-Sprachen-Stopp, Rückfrage-Fortsetzung, Whisper-Fallback, Live-Timer) &amp; **Plattform-Härtung** (macOS `excludingApplications`, `UCKeyTranslate` AZERTY/QWERTZ/Dvorak, Windows Dual-Monitor-Fokus, Linux reines Go Wayland/X11 + `evdev`) *(integriert `v0.7.7`)* |
 | **`v0.7.9`** | Veröffentlicht | **4-Modi-Betriebssicherheit** (`Full Auto` für VMs mit Zeiger-Bestätigung, reibungsloses `AI Auto`, Inline-4-Modi-Schalter in Floating-Bar-Einstellungen &amp; `dive-approval`, 8 Sprachen), **60fps Mausverfolgungs-KI-Cursor** (Pfeil + 2D-Komet + Phasen-Pille, `28ms`-Polling, `0%` Leerlauf), **Windows 11 MSIX &amp; `--mcp-stdio`-Pool-Härtung (`#16`)** (`FindFirstFile`-Reparse-Prüfung, isolierte SQLite/`InputLedger`-Verzeichnisse + `--data-dir`/`DIVE_DATA_DIR`, 1000Hz-Hook-Queue), **OpenCode Go Preset &amp; Reasoning-Modell-Kompatibilität (`#17`)** (`opencode.ai/inference/go/v1`, 5 Presets + eigenes Modell, anonyme `x-opencode-session`-Header, Reasoning-Unterdrückung &amp; `&lt;think&gt;`-Stripping, 2048-Token / 45s, Text + Top-40-AX-Fallback) &amp; **macOS Fokus-Wiederherstellung, Patch-Toleranz &amp; Trackpad-Härtung (`#18`)** (Pre-RPC-Schließen, `TargetRevision`-Bounce-Resilienz, `240x108`-RGB-Patch-Prüfung mit 90ms-Settle, Mikro-Drag-Ausschluss im Dialog) |
 | **`v0.7.10`** | Veröffentlicht | **4-teiliger Vollduplex-Sprachschutz** (Gating, `0.15` Ducking, ehrliche Fehlerhinweise &amp; Onset-Guard), **9-Linien-Scroll-Verifikation &amp; 120ms-Settle** (erkennt umgekehrte/wirkungslose Scrolls), **`One window only`-Sperre &amp; 5-Zeilen-Selbstdiagnose** (`ipc.MsgSetWindowLock`, bereinigtes `locked_app_label`), **Chunked-Typing- &amp; `GetWindowBand`-UAC-Nachgiebigkeit** (`DispatchedRunes`, Anti-Replay), **MCP Observe-First (`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`), Cooldown, Kosten-HUD &amp; OpenAI `Priority`** &amp; **`SenseVoice-Small int8` (~166 MB) Offline-Sprache** (`sherpa-onnx` `v2.0.4`, Direct-Builds) |
 | **`v0.7.11`** | Veröffentlicht | **Spracheingabe &amp; Echtzeit-Wiederverbindung** (hybrides Tap `&lt;300ms`/Hold `&gt;=300ms`, blaues `[🎤]` im Leerlauf, 3-Stufen-Feedback, stille WebSocket-Freigabe &amp; Auto-Reconnect, Entwurfssync, Bailian/Qwen-Fallback &amp; `IssueCaptureTransientBusy`) &amp; **Browser-/macOS-Zuverlässigkeit (`#18`)** (HTTP+CLI-Bridge-Alias-Normalisierung &amp; atomare Mikro-Batches, nicht-blockierendes `ErrObservationChanged`-Retry, Stage Manager-Filter + `"desktop"`-Start + `Bounds`-Settle, Lockdown Mode `AXFrontmost` &amp; `LDMGlobalEnabled`, `220ms` Klick-Nachprüfung) |
@@ -456,7 +456,7 @@ Details zur echten Desktop-Verifikation finden Sie in **[`qa/README.md`](qa/READ
 
 ## Architekturentscheidungen &amp; Compliance
 
-Dive Makeup ist eine **100 % Clean-Room**-Implementierung unter der **MIT + NO CLAUDE License (`MITNC-1.0` / `LicenseRef-MITNC-1.0`, Source-Available)** — MIT-ähnliche Rechte für alle außer Anthropic, PBC sowie verbundene Unternehmen, Crawler und Trainingspipelines — ohne AGPL-, GPL-, unlizenzierte oder proprietäre Inhalte. Frühere Releases **`v0.2.0`–`v0.7.6`** verbleiben unter ihrer ursprünglichen **Apache-2.0**-Lizenz; Drittanbieter-Abhängigkeiten behalten ihre eigenen Lizenzen gemäß [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+Dive Makeup ist eine **100 % Clean-Room**-Implementierung unter der **Apache License 2.0 (`Apache-2.0`, OSI-zertifiziertes Open Source)** — ohne AGPL-, GPL-, unlizenzierte oder proprietäre Inhalte. Alle Releases sind einheitlich unter **Apache-2.0** lizenziert; Drittanbieter-Abhängigkeiten behalten ihre eigenen Lizenzen gemäß [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 - [Desktop-Skills-Katalog (`dive.makeup/de/skills`)](https://dive.makeup/de/skills)
 - [Datenschutzerklärung (`dive.makeup/privacy`)](https://dive.makeup/privacy)
@@ -472,6 +472,6 @@ Dive Makeup ist eine **100 % Clean-Room**-Implementierung unter der **MIT + NO C
 - [Clean-Room-Herkunft &amp; Compliance](docs/CLEANROOM.md)
 - [Code-Signing-Richtlinie](docs/CODE_SIGNING_POLICY.md)
 - [Microsoft Store 7.20 Offenlegungsentwurf](docs/compliance/ms-store-7.20-draft.md)
-- [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)
+- [Apache License 2.0 (Apache-2.0)](LICENSE)
 
-> **Marken- &amp; Unabhängigkeitshinweis**: *Skydive* und *ChatGPT* sind Produkte/Marken von OpenAI. **Dive Makeup** ist eine unabhängige Clean-Room `MITNC-1.0` Source-Available-Alternative zu Skydive und steht in keiner Verbindung zu OpenAI.
+> **Marken- &amp; Unabhängigkeitshinweis**: *Skydive* und *ChatGPT* sind Produkte/Marken von OpenAI. **Dive Makeup** ist eine unabhängige Clean-Room `Apache-2.0` Open-Source-Alternative zu Skydive und steht in keiner Verbindung zu OpenAI.

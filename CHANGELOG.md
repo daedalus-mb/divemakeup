@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to **Dive Makeup** are documented in this file.
-Historical releases `v0.2.0`–`v0.7.6` remain under Apache-2.0; releases from `v0.7.8` onward are licensed under **MITNC-1.0** (`LicenseRef-MITNC-1.0`, Source-Available).
+All Dive Makeup releases (including `v0.7.8`–`v0.7.12`, retroactively re-licensed by the copyright holder) are licensed under **Apache-2.0**.
 
 ## [v0.7.12] — 2026-12-22
 

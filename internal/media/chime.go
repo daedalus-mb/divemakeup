@@ -6,7 +6,7 @@ import (
 )
 
 // ChimeKind identifies short original procedurally synthesized UI audio cues.
-// Pure Go math synthesis guarantees 100% MITNC-1.0 Clean-Room provenance with zero bundled assets.
+// Pure Go math synthesis guarantees 100% Apache-2.0 Clean-Room provenance with zero bundled assets.
 type ChimeKind string
 
 const (

@@ -56,7 +56,7 @@ acting = amber + open eyes · safety stop = red + alert dots · paused/stopped =
 
 ## 5. Assets (`internal/ui/assets`, ~1.6 MB)
 
-Original Clean-Room art generated for this project (`MITNC-1.0`, `LicenseRef-MITNC-1.0`, Source-Available; historical releases `v0.2.0`–`v0.7.6` remain under Apache-2.0) with GPT Image 2.5 via the maintainer's image gateway,
+Original Clean-Room art generated for this project (`Apache-2.0`) with GPT Image 2.5 via the maintainer's image gateway,
 then trimmed and stored as full-RGBA PNG (palette quantisation visibly banded the gradients). Decoded lazily and never
 load-bearing for any control or safety path. No third-party logos are used; providers are shown with original glyphs.
 

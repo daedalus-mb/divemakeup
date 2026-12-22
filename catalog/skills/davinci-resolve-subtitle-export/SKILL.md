@@ -4,11 +4,11 @@ description: >-
   Guides the user step-by-step in DaVinci Resolve to switch to the Deliver page, choose
   the H.264 Master MP4 preset, confirm audio and subtitle track export settings, and add
   the job to the Render Queue. Use when exporting a video with subtitles in DaVinci Resolve.
-license: LicenseRef-MITNC-1.0
+license: Apache-2.0
 compatibility: DaVinci Resolve 18/19+ on macOS, Windows, or Linux (read-only guide mode works without Accessibility write)
 metadata:
   author: divemakeup-official
-  version: "1.0.2"
+  version: "1.0.3"
   category: media
   tags: "davinci,resolve,export,mp4,h264,subtitle,srt,video"
 dive_desktop:

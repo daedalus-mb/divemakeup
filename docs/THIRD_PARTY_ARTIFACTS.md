@@ -1,6 +1,6 @@
 # Third-Party On-Demand External Artifacts
 
-Dive Makeup core binaries are distributed under **MITNC-1.0** (`LicenseRef-MITNC-1.0`, Source-Available) and **do not bundle** third-party inference runtimes or model weights in default Thin or Store builds.
+Dive Makeup core binaries are distributed under **Apache-2.0** (OSI-approved Open Source) and **do not bundle** third-party inference runtimes or model weights in default Thin or Store builds.
 
 On **Direct** builds only (disabled in Mac App Store `-tags=mas` and Microsoft Store `-tags=msstore` builds), `dive-launcher` supports opt-in, SHA-256-verified HTTPS downloads of the external artifacts cataloged below into the user's local cache directory.
 

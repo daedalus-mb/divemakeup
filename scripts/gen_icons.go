@@ -1,6 +1,6 @@
 //go:build ignore
 
-// Pure-Go MITNC-1.0 Clean-Room icon generator for Dive Makeup desktop packages.
+// Pure-Go Apache-2.0 Clean-Room icon generator for Dive Makeup desktop packages.
 // Renders the exact vector geometry of packaging/assets/logo.svg (pearl-white continuous squircle,
 // sky-to-cobalt 270-degree open guidance ring with round caps, and circular-arc-filleted cursor dart)
 // into deterministic macOS AppIcon.icns (PNG-embedded icp4..ic10 chunks) and Windows MSIX / Linux assets.

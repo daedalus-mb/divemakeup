@@ -4,11 +4,11 @@ description: >-
   Guides the user step-by-step to export the active Adobe Photoshop document as a
   transparent PNG via Export As, verifying PNG format, alpha transparency, and scale
   settings before saving. Use when the user asks to export a transparent PNG in Photoshop.
-license: LicenseRef-MITNC-1.0
+license: Apache-2.0
 compatibility: Adobe Photoshop 2024+ on macOS or Windows (read-only guide mode works without Accessibility write)
 metadata:
   author: divemakeup-official
-  version: "1.0.2"
+  version: "1.0.3"
   category: design
   tags: "photoshop,png,export,transparency,transparent,alpha"
 dive_desktop:

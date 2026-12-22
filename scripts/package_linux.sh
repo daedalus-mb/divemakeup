@@ -137,7 +137,7 @@ fi
 
 cat > "${STAGE_DIR}/LINUX-PREVIEW.txt" <<EOF
 Dive Makeup ${VERSION} — Linux Preview (${ARCH})
-License: LicenseRef-MITNC-1.0 (Source-Available)
+License: Apache-2.0 (Open Source)
 ================================================
 
 Included & Verified on Linux:
@@ -246,7 +246,7 @@ Maintainer: WebCasa <opensource@webcasa.dev>
 Homepage: https://github.com/web-casa/divemakeup
 Recommends: libgtk-4-1, libvulkan1, libsecret-1-0
 Description: Dive Makeup AI Computer Use Companion (Linux Preview)
- Open-source (LicenseRef-MITNC-1.0), clean-room, 100% Go + MyGo native GPU
+ Open-source (Apache-2.0), clean-room, 100% Go + MyGo native GPU
  desktop AI companion and computer-use agent harness.
  .
  Includes the native GTK4 + Vulkan GPU UI (CGO_ENABLED=0 via purego), 60fps
@@ -299,12 +299,12 @@ Name:           divemakeup
 Version:        ${RPM_VER}
 Release:        ${RPM_REL}
 Summary:        Dive Makeup AI Computer Use Companion (Linux Preview)
-License:        LicenseRef-MITNC-1.0
+License:        Apache-2.0
 URL:            https://github.com/web-casa/divemakeup
 AutoReqProv:    no
 
 %description
-Open-source (LicenseRef-MITNC-1.0), clean-room, 100% Go + MyGo native GPU
+Open-source (Apache-2.0), clean-room, 100% Go + MyGo native GPU
 desktop AI companion and computer-use agent harness (Linux Preview). Includes
 the native GTK4 + Vulkan GPU UI (CGO_ENABLED=0 via purego), 60fps
 mouse-following AI cursor companion, 4-mode Operation Safety (Full Auto, AI
@@ -443,7 +443,7 @@ builddate = ${ARCH_BUILD_DATE}
 packager = WebCasa <opensource@webcasa.dev>
 size = ${ARCH_INSTALLED_BYTES}
 arch = ${ARCH_PKG_ARCH}
-license = LicenseRef-MITNC-1.0
+license = Apache-2.0
 depend = gtk4
 optdepend = vulkan-loader: Vulkan GPU rendering backend for native UI
 optdepend = libsecret: Freedesktop Secret Service keyring storage for API keys

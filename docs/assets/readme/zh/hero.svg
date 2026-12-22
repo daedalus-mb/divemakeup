@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg"
      width="1200" height="400" viewBox="0 0 1200 400"
      role="img" aria-labelledby="hero-zh-title hero-zh-desc">
-  <title id="hero-zh-title">Dive Makeup — 源代码可用跨平台 Skydive 替代方案 · 100% 原生 Go 实时视觉教学与可控 AI 桌面协作引擎</title>
-  <desc id="hero-zh-desc">冰川晴空全浅色首图：展示 Dive Makeup 作为源代码可用跨平台 Skydive 替代方案的晴空蓝徽标、30MB 原生 GPU 零 WebView 与默认只读亮点，以及右侧浅色悬浮 LiveBar 与透明画圈指引。</desc>
+  <title id="hero-zh-title">Dive Makeup — 开源跨平台 Skydive 替代方案 · 100% 原生 Go 实时视觉教学与可控 AI 桌面协作引擎</title>
+  <desc id="hero-zh-desc">冰川晴空全浅色首图：展示 Dive Makeup 作为开源跨平台 Skydive 替代方案的晴空蓝徽标、30MB 原生 GPU 零 WebView 与默认只读亮点，以及右侧浅色悬浮 LiveBar 与透明画圈指引。</desc>
 
   <defs>
     <linearGradient id="bg-glacier-zh" x1="0" y1="0" x2="1" y2="1">
@@ -57,7 +57,7 @@
     <rect x="76" y="12" width="408" height="34" rx="17" fill="#FFFFFF" stroke="#CFE1FA" stroke-width="1.2"/>
     <circle cx="96" cy="29" r="5" fill="#10B981"/>
     <text x="110" y="34" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="600" fill="#1E40AF">
-      MITNC-1.0 · 源代码可用跨平台 Skydive 替代方案
+      Apache-2.0 · 开源跨平台 Skydive 替代方案
     </text>
 
     <text x="0" y="122" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="54" font-weight="800" letter-spacing="-1" fill="#16325C">

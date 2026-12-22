@@ -683,7 +683,7 @@ func RenderSkillMarkdown(draft RecordedSkillDraft) (string, error) {
 	b.WriteString("---\n")
 	fmt.Fprintf(&b, "name: %s\n", draft.Name)
 	fmt.Fprintf(&b, "description: %s\n", yamlQuote(desc))
-	b.WriteString("license: LicenseRef-MITNC-1.0\n")
+	b.WriteString("license: Apache-2.0\n")
 	fmt.Fprintf(&b, "compatibility: %s\n", yamlQuote(fmt.Sprintf("%s (recorded read-only guide_only draft)", draft.TargetApp.DisplayName)))
 	b.WriteString("metadata:\n")
 	b.WriteString("  author: user-recorded\n")

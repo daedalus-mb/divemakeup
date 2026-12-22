@@ -4,11 +4,11 @@ description: >-
   Guides the user step-by-step in Docker Desktop to locate an exited or unhealthy
   container, inspect its recent stdout/stderr logs, and verify its port mappings.
   Use when troubleshooting a container that stopped or failed its health check.
-license: LicenseRef-MITNC-1.0
+license: Apache-2.0
 compatibility: Docker Desktop 4.x on macOS, Windows, or Linux (read-only guide mode works without Accessibility write)
 metadata:
   author: divemakeup-official
-  version: "1.0.2"
+  version: "1.0.3"
   category: devops
   tags: "docker,container,logs,ports,unhealthy,exited,troubleshooting"
 dive_desktop:

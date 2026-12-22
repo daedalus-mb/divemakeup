@@ -4,11 +4,11 @@ description: >-
   Guides the user step-by-step in GitHub Desktop to fetch origin, review conflicted
   files, open them in an external editor to resolve conflict markers, and verify clean
   commit readiness. Use when resolving Git merge conflicts with GitHub Desktop.
-license: LicenseRef-MITNC-1.0
+license: Apache-2.0
 compatibility: GitHub Desktop 3.x on macOS, Windows, or Linux (read-only guide mode works without Accessibility write)
 metadata:
   author: divemakeup-official
-  version: "1.0.2"
+  version: "1.0.3"
   category: developer
   tags: "git,github-desktop,merge,conflict,commit,diff"
 dive_desktop:

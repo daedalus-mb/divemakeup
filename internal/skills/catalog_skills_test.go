@@ -61,8 +61,8 @@ func TestAllOfficialCatalogSkills(t *testing.T) {
 		}
 		seenNames[doc.Name] = dir
 
-		if doc.License != "LicenseRef-MITNC-1.0" {
-			t.Errorf("skill %q: license=%q, want LicenseRef-MITNC-1.0", doc.Name, doc.License)
+		if doc.License != "Apache-2.0" {
+			t.Errorf("skill %q: license=%q, want Apache-2.0", doc.Name, doc.License)
 		}
 		if doc.HasScriptsDir {
 			t.Errorf("skill %q: HasScriptsDir=true, want false", doc.Name)

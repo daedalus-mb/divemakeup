@@ -1,12 +1,12 @@
 # Clean-Room Provenance & Compliance Statement
 
-Dive Makeup is an independent **`MIT + NO CLAUDE License (MITNC-1.0)`** (`LicenseRef-MITNC-1.0`, **Source-Available**) Go + MyGo implementation of a real-time AI Computer Use Companion and Agent Harness. Historical releases `v0.2.0`–`v0.7.6` remain under their original Apache-2.0 license; third-party dependencies retain their own permissive open-source licenses in [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
+Dive Makeup is an independent **`Apache-2.0`** (OSI-approved **Open Source**) Go + MyGo implementation of a real-time AI Computer Use Companion and Agent Harness. Third-party dependencies retain their own permissive open-source licenses in [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
 
 ## 1. Clean-Room Boundaries
 
 1. **Zero Copied Code**: Every Go source file, SQL schema, IPC protocol frame, DSL parser, OS FFI binding (`purego` / `golang.org/x/sys`), packaging script, and CI workflow in this repository was written from scratch in pure Go / shell / PowerShell. No source code was copied from AGPL-3.0, GPL-3.0, unlicensed, or proprietary desktop software.
 2. **Zero Copied Assets**:
-   - Canonical pure vector SVG brand logos ([`packaging/assets/logo.svg`](../packaging/assets/logo.svg), [`packaging/assets/logo-mark.svg`](../packaging/assets/logo-mark.svg), and [`packaging/assets/logo-monochrome.svg`](../packaging/assets/logo-monochrome.svg)) and packaged raster icons (`AppIcon.icns`, `icon-1024.png`, `StoreLogo.png`, `Square44x44Logo.png`, `Square150x150Logo.png`, `Wide310x150Logo.png`) are 100% original Dive Makeup vector geometry (`MITNC-1.0`) authored cleanly from scratch and deterministically rendered by [`scripts/gen_icons.go`](../scripts/gen_icons.go).
+   - Canonical pure vector SVG brand logos ([`packaging/assets/logo.svg`](../packaging/assets/logo.svg), [`packaging/assets/logo-mark.svg`](../packaging/assets/logo-mark.svg), and [`packaging/assets/logo-monochrome.svg`](../packaging/assets/logo-monochrome.svg)) and packaged raster icons (`AppIcon.icns`, `icon-1024.png`, `StoreLogo.png`, `Square44x44Logo.png`, `Square150x150Logo.png`, `Wide310x150Logo.png`) are 100% original Dive Makeup vector geometry (`Apache-2.0`) authored cleanly from scratch and deterministically rendered by [`scripts/gen_icons.go`](../scripts/gen_icons.go).
    - The macOS/Windows system tray icon is procedurally generated at runtime in [`internal/ui/tray.go`](../internal/ui/tray.go) matching `logo-monochrome.svg`.
    - No proprietary or third-party icons, fonts, sound effects, video clips, or brand artwork are bundled. (Upstream MIT-licensed `github.com/egoist/mygo` embeds its own open-source Metal/D3D11 rendering shaders as part of the UI framework; all third-party module licenses are documented in [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) and distributed alongside every macOS `.app` and Windows ZIP/MSIX package.)
 3. **Zero Copied Prompts, Copy, or Proprietary Protocols**:
@@ -38,4 +38,4 @@ All third-party Go modules are declared explicitly in [`go.mod`](../go.mod) unde
 
 ## 4. Release Integrity & Code Signing
 
-Official macOS releases are signed with Apple Developer ID and notarized via Apple Notary Service; Windows signing status (unsigned until a commercial/organization Authenticode certificate or Microsoft Store signing is configured, since `MITNC-1.0` is source-available rather than OSI-approved open source) and checksum verification procedures are published in [`CODE_SIGNING_POLICY.md`](CODE_SIGNING_POLICY.md).
+Official macOS releases are signed with Apple Developer ID and notarized via Apple Notary Service; Windows signing status (currently unsigned; eligible for SignPath Foundation open-source signing under `Apache-2.0`, commercial/organization Authenticode, or Microsoft Store signing) and checksum verification procedures are published in [`CODE_SIGNING_POLICY.md`](CODE_SIGNING_POLICY.md).

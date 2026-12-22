@@ -4,11 +4,11 @@ description: >-
   Guides the user step-by-step in the Cloudflare Dashboard (browser) to verify that
   A/CNAME DNS records are proxied as expected and that SSL/TLS encryption mode is set
   to Full (Strict). Use when auditing Cloudflare DNS and HTTPS configuration.
-license: LicenseRef-MITNC-1.0
+license: Apache-2.0
 compatibility: Cloudflare Dashboard in Chrome, Safari, Edge, Firefox, Brave, or Arc on macOS, Windows, or Linux (read-only guide mode)
 metadata:
   author: divemakeup-official
-  version: "1.0.2"
+  version: "1.0.3"
   category: devops
   tags: "cloudflare,dns,ssl,tls,full-strict,proxy,domain,certificate"
 dive_desktop:

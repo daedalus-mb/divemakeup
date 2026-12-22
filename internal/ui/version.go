@@ -11,6 +11,6 @@ const (
 	PrivacyPolicyURL = "https://dive.makeup/privacy"
 	// SupportURL is the public Dive Makeup support and troubleshooting page.
 	SupportURL = "https://dive.makeup/support"
-	// GitHubRepoURL is the public MITNC-1.0 source repository.
+	// GitHubRepoURL is the public Apache-2.0 open-source repository.
 	GitHubRepoURL = "https://github.com/web-casa/divemakeup"
 )

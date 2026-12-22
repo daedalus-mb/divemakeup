@@ -1,6 +1,6 @@
 # Third-Party Open-Source Notices
 
-Dive Makeup is licensed under the **MIT + NO CLAUDE License (MITNC-1.0)** (`LicenseRef-MITNC-1.0`, see `LICENSE`).
+Dive Makeup is licensed under the **Apache License 2.0** (`Apache-2.0`, see `LICENSE`).
 Binary distributions of Dive Makeup incorporate the following permissive open-source Go modules (declared in `go.mod`):
 
 - **`github.com/egoist/mygo` (`v1.0.0-beta.13`)** — MIT License  

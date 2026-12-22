@@ -4,11 +4,11 @@ description: >-
   Guides the user step-by-step in Visual Studio Code to set a breakpoint in a Go file,
   open Run and Debug, launch a Delve debug session, and inspect the Call Stack. Use when
   the user asks how to debug Go code with Delve in VS Code.
-license: LicenseRef-MITNC-1.0
+license: Apache-2.0
 compatibility: Visual Studio Code with Go extension (Delve) on macOS, Windows, or Linux
 metadata:
   author: divemakeup-official
-  version: "1.0.2"
+  version: "1.0.3"
   category: developer
   tags: "vscode,go,golang,delve,debug,breakpoint,call-stack"
 dive_desktop:

@@ -4,11 +4,11 @@ description: >-
   Guides the user step-by-step in Microsoft Excel to create a PivotTable summary from a
   tabular data range and configure Rows and Values fields. Use when the user asks how to
   build a PivotTable or summarize spreadsheet data in Excel.
-license: LicenseRef-MITNC-1.0
+license: Apache-2.0
 compatibility: Microsoft Excel 365 / 2021+ on macOS or Windows (read-only guide mode)
 metadata:
   author: divemakeup-official
-  version: "1.0.2"
+  version: "1.0.3"
   category: productivity
   tags: "excel,pivottable,pivot-table,summary,spreadsheet,rows,values"
 dive_desktop:

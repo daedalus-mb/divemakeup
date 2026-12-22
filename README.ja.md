@@ -5,11 +5,11 @@
 </p>
 
 <p>
-  <img src="./docs/assets/readme/en/hero.svg" width="100%" alt="Dive Makeup — ソースアベイラブル・クロスプラットフォームの Skydive 代替アプリ、100% Go + MyGo ネイティブ GPU リアルタイム視覚デスクトップチューター & 制御可能な AI Computer Use コンパニオン" />
+  <img src="./docs/assets/readme/en/hero.svg" width="100%" alt="Dive Makeup — オープンソース・クロスプラットフォームの Skydive 代替アプリ、100% Go + MyGo ネイティブ GPU リアルタイム視覚デスクトップチューター & 制御可能な AI Computer Use コンパニオン" />
 </p>
 
 <p>
-  <strong>ソースアベイラブル・クロスプラットフォームの Skydive 代替（Skydive Alternative）</strong> — 100% 純 Go + MyGo ネイティブ GPU で構築されたリアルタイム画面案内チューター兼制御可能な AI Computer Use コンパニオン。macOS 14+、Windows 10/11、Linux（Wayland &amp; X11）にネイティブ対応。
+  <strong>オープンソース・クロスプラットフォームの Skydive 代替（Skydive Alternative）</strong> — 100% 純 Go + MyGo ネイティブ GPU で構築されたリアルタイム画面案内チューター兼制御可能な AI Computer Use コンパニオン。macOS 14+、Windows 10/11、Linux（Wayland &amp; X11）にネイティブ対応。
 </p>
 
 <p>
@@ -18,11 +18,11 @@
   <a href="https://github.com/web-casa/divemakeup/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/web-casa/divemakeup/ci.yml?branch=main&style=flat&label=CI&labelColor=E8F3FF&color=059669" alt="CI ステータス" /></a>
   <a href="./go.mod"><img src="https://img.shields.io/badge/Go-1.27.5%20%C2%B7%20CGO%3D0-0284C7?style=flat&labelColor=E8F3FF" alt="Go 1.27.5 CGO=0" /></a>
   <a href="./docs/adr/0002-m1-readonly-boundaries.md"><img src="https://img.shields.io/badge/Default%20Mode-M1%20Read--Only-059669?style=flat&labelColor=ECFDF5" alt="デフォルト M1 読み取り専用" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" /></a>
 </p>
 
 <p>
-  <a href="#ソースアベイラブルの-skydive-代替をお探しですか">Skydive 比較</a> ·
+  <a href="#オープンソースの-skydive-代替をお探しですか">Skydive 比較</a> ·
   <a href="#スクリーンショット">スクリーンショット</a> ·
   <a href="#v0712-の主な新機能">v0.7.12 新機能</a> ·
   <a href="https://dive.makeup/ja/skills">スキルカタログ</a> ·
@@ -45,16 +45,16 @@
 >
 > `divemakeup.cn`、`divemakeup.com` などの類似ドメインは**本プロジェクトとは一切関係ありません**。マルウェアの混入、改ざんインストーラー、詐欺等のリスクがあるためアクセス・ダウンロードしないでください。バイナリは必ず [GitHub Releases](https://github.com/web-casa/divemakeup/releases) または [https://dive.makeup](https://dive.makeup) から入手し、`SHA256SUMS.txt` を検証してください。
 
-## ソースアベイラブルの Skydive 代替をお探しですか？
+## オープンソースの Skydive 代替をお探しですか？
 
 **OpenAI Skydive** が切り開いたリアルタイム画面注釈と音声デスクトップ案内ワークフローが気に入っているものの、**Windows 10/11 や Linux 対応**、**macOS 14+ 互換性**、**ソースコードの監査可能性**、あるいは **BYOK（自分の API キー持ち込み）や内蔵ローカルモデルによる $0 指導** を求める方のために、**Dive Makeup** はゼロからクリーンルーム設計で開発されました。
 
-| 比較項目 | OpenAI Skydive（プロプライエタリ） | Dive Makeup v0.7.12（ソースアベイラブル代替） |
+| 比較項目 | OpenAI Skydive（プロプライエタリ） | Dive Makeup v0.7.12（オープンソース代替） |
 | :--- | :--- | :--- |
 | **対応 OS** | ローンチ時は macOS 26+ 限定 | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
-| **ライセンス・基盤** | ChatGPT 付属のクローズドクライアント | **100% クリーンルーム MITNC-1.0**（`LicenseRef-MITNC-1.0`、ソースアベイラブル）純 Go + MyGo `v1.0.0-beta.14` ネイティブ GPU（約 30 MB RSS、Electron/WebView 不使用） |
+| **ライセンス・基盤** | ChatGPT 付属のクローズドクライアント | **100% クリーンルーム Apache-2.0**（OSI 認定オープンソース）純 Go + MyGo `v1.0.0-beta.14` ネイティブ GPU（約 30 MB RSS、Electron/WebView 不使用） |
 | **モデルとコスト** | ChatGPT Pro / Business Premium 固定 | **2 ペイン Master-Detail モデルスタジオ + 5 バックエンドローカルエンジン** — リアルタイム（Qwen Omni / Gemini Live / OpenAI `gpt-realtime-2.1` / Doubao / Custom）、L1 判断、L2 グラウンディング（AX/UIA + SoM + VLM）、L3 プランナー、内蔵 / Ollama / LM Studio / Lemonade / oMLX |
-| **デスクトップスキル** | クローズドワークフロー | **13 種の公式署名済み視覚スキル**（[`dive.makeup/ja/skills`](https://dive.makeup/ja/skills)）— MITNC-1.0（`v0.6.0`–`v0.7.6` は従来の Apache-2.0）、読み取り専用（`guide_only` / `L0`）、スクリプトゼロ、オフライン Ed25519 署名検証・`agentskills.io` `SKILL.md` 互換・**Record a Skill** |
+| **デスクトップスキル** | クローズドワークフロー | **13 種の公式署名済み視覚スキル**（[`dive.makeup/ja/skills`](https://dive.makeup/ja/skills)）— Apache-2.0、読み取り専用（`guide_only` / `L0`）、スクリプトゼロ、オフライン Ed25519 署名検証・`agentskills.io` `SKILL.md` 互換・**Record a Skill** |
 | **デフォルト権限** | 高権限デスクトップ操作 | **M1 デフォルト読み取り専用**（OS 書き込み依存ゼロ、M1.5 書き込みは明示承認制、クラウド AI データ共有同意ゲート、**S01–S32** セキュリティマトリクス） |
 | **エージェント連携** | クローズドランタイム | **MCP 2.0（`stdio` + ローカル HTTP/SSE）**、Observe-First ガード、`<15ms` 割り込み停止、LIFO `ActionJournal` 取り消し、SQLite WAL VFS |
 
@@ -172,7 +172,7 @@
 <details>
 <summary><strong>v0.7.11 の主な新機能（音声入力＆リアルタイム再接続刷新・Issue #18 ブラウザ＆macOS 信頼性強化）</strong></summary>
 
-`v0.7.11` では **音声入力とリアルタイム再接続の刷新** および **GitHub Issue `#18` ブラウザ＆macOS 自動化の信頼性強化** を行い、`v0.7.10` の全二重音声 4 点ガード・9 ラインスクロール検証・ウィンドウロック・MCP Observe-First・`SenseVoice-Small int8`・**`MITNC-1.0`** を継承します。
+`v0.7.11` では **音声入力とリアルタイム再接続の刷新** および **GitHub Issue `#18` ブラウザ＆macOS 自動化の信頼性強化** を行い、`v0.7.10` の全二重音声 4 点ガード・9 ラインスクロール検証・ウィンドウロック・MCP Observe-First・`SenseVoice-Small int8`・**`Apache-2.0`** を継承します。
 
 | 柱 | v0.7.11 の主な改善 |
 | :--- | :--- |
@@ -188,7 +188,7 @@
 <details>
 <summary><strong>v0.7.10 の主な新機能（全二重音声ガード・9 ラインスクロール検証・ウィンドウロック・MCP Observe-First・SenseVoice-Small）</strong></summary>
 
-`v0.7.10` では **全二重音声 4 点ガード**、**9 ライン方向スクロール検証＆120ms 安定待機**、**`One window only` スコープロック＆5 行 `Check my computer` 自己診断**、**チャンク入力の物理キー譲渡＆Windows `GetWindowBand` UAC 譲渡**、**MCP Observe-First（`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`）・クールダウンフォールバック・セッションコスト HUD・OpenAI `Priority` ティア**、および **`SenseVoice-Small int8`（~166 MB）オフライン音声認識** を追加し、`v0.7.9` の 4 モード安全・60fps カーソルコンパニオン・OpenCode Go プリセット・**`MITNC-1.0`** を継承します。
+`v0.7.10` では **全二重音声 4 点ガード**、**9 ライン方向スクロール検証＆120ms 安定待機**、**`One window only` スコープロック＆5 行 `Check my computer` 自己診断**、**チャンク入力の物理キー譲渡＆Windows `GetWindowBand` UAC 譲渡**、**MCP Observe-First（`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`）・クールダウンフォールバック・セッションコスト HUD・OpenAI `Priority` ティア**、および **`SenseVoice-Small int8`（~166 MB）オフライン音声認識** を追加し、`v0.7.9` の 4 モード安全・60fps カーソルコンパニオン・OpenCode Go プリセット・**`Apache-2.0`** を継承します。
 
 | 柱 | v0.7.10 の主な改善 |
 | :--- | :--- |
@@ -204,7 +204,7 @@
 <details>
 <summary><strong>v0.7.9 の主な新機能（4 モード操作安全・60fps カーソルコンパニオン・OpenCode Go・#16/#17/#18 修正）</strong></summary>
 
-`v0.7.9` では **4 モード操作安全（VM 向け `Full Auto` + ストレスフリー `AI Auto` + フローティングバー／承認ダイアログ内切替）**、**Opensky / Freefall 60fps マウス追従 AI カーソルコンパニオン**、**Windows 11 MSIX &amp; マルチインスタンス `--mcp-stdio` プール強化（`#16`）**、**ファーストクラスの OpenCode Go マルチモデルプリセット＆推論モデル互換（`#17`）**、および **macOS 承認後フォーカス復帰・パッチ許容度・トラックパッドクリック強化（`#18`）** を追加し、`v0.7.8` の 10x Skydive エンジン、統合ワンバー UX、FluidCursor、リアルタイム音声実行、および **`MIT + NO CLAUDE License (MITNC-1.0)`** を継承します。
+`v0.7.9` では **4 モード操作安全（VM 向け `Full Auto` + ストレスフリー `AI Auto` + フローティングバー／承認ダイアログ内切替）**、**Opensky / Freefall 60fps マウス追従 AI カーソルコンパニオン**、**Windows 11 MSIX &amp; マルチインスタンス `--mcp-stdio` プール強化（`#16`）**、**ファーストクラスの OpenCode Go マルチモデルプリセット＆推論モデル互換（`#17`）**、および **macOS 承認後フォーカス復帰・パッチ許容度・トラックパッドクリック強化（`#18`）** を追加し、`v0.7.8` の 10x Skydive エンジン、統合ワンバー UX、FluidCursor、リアルタイム音声実行、および **`Apache-2.0`** を継承します。
 
 | 柱 | v0.7.9 の主な改善 |
 | :--- | :--- |
@@ -219,7 +219,7 @@
 <details>
 <summary><strong>v0.7.8 の主な新機能（10x Skydive 実行エンジン・FluidCursor 2D コメット・リアルタイム音声実行）</strong></summary>
 
-`v0.7.8` *（`v0.7.7` を統合して直接リリース）* では、**10 倍速・即戦力の Skydive 実行エンジン**、**FluidCursor 2D コメットモーション＆発話後 0ms の視覚フィードバック**、**リアルタイム音声実行と `<30ms` ローカル音声停止・確認再開**、および **macOS / Windows / Linux の徹底強化** を **`MIT + NO CLAUDE License (MITNC-1.0)`** の下で提供します。
+`v0.7.8` *（`v0.7.7` を統合して直接リリース）* では、**10 倍速・即戦力の Skydive 実行エンジン**、**FluidCursor 2D コメットモーション＆発話後 0ms の視覚フィードバック**、**リアルタイム音声実行と `<30ms` ローカル音声停止・確認再開**、および **macOS / Windows / Linux の徹底強化** を **`Apache-2.0`** の下で提供します。
 
 | 柱 | v0.7.8 の主な改善 |
 | :--- | :--- |
@@ -227,7 +227,7 @@
 | **FluidCursor 2D コメット＆0ms フィードバック** | 発話完了/Enter で `0ms` 即座に回転する 270° アイスブルー思考リング、速度駆動の 2D コメットトレイル融合（`240–1050 px/s`）、5 種の意味論的カーソル形状（`Thinking`/`Arrow`/`PressPulse`/`IBeam`/`ScrollChevron`）、控えめな上部中央の引き継ぎトースト（アイドル時のスパムゼロ）、実験的な Windows Direct System FluidCursor。 |
 | **リアルタイム音声実行＆音声ストップ** | Qwen Omni / OpenAI Realtime の `0ms` 音声実行（`input_audio_transcription` + `item_id` 分離）、`<30ms` ローカル 8 言語音声停止（`"停" / "stop"`）、1 ターン曖昧性確認と再開、ワンクリックローカル Whisper フォールバック、メニューバーのライブタイマー。 |
 | **統合ワンバー操作・マウス共存・`<250ms` マイクロコマンド** | 単一フローティングバー召喚（`起動 = 傾聴 + 入力`、タイピングでマイク自動停止）と適応型ローカル Speak-and-Go VAD（短文 `~340ms` / 長文 `~920ms` 無音自動送信）、送信後は即座に対象ウィンドウへフォーカスを返しつつ固定 `停止` スロットを維持、失敗時は元の指示を保持したまま自動再表示；既定の `coexist` マウス共存モード（机の誤接触を無視し `Esc`/キー/クリック/ドラッグ/ホイール/音声`"stop"` は `<15ms` で即座に奪還、`strict` モード切替可）；macOS ゼロカーソル `AXPress` 直接クリック＆リッチ形式保持の安全クリップボード高速貼付（`NSPasteboard` / Win32）；`<250ms` の 0 トークンマイクロコマンド（スクロール、15 秒文脈 `"もう少し / 戻して"`、単発 URL/アプリ起動、安全なタブ操作）、`"番号を表示"`（デスクトップ＆Safari `AXWebArea` に `1..24` 番号を非同期表示し `"2 をクリック"`）とブラウザ内スムーズ `AI 自動` 操作（決済・削除・パスワード・アプリ横断/ターミナル昇格は硬性 L3 物理承認を維持）。 |
-| **クロスプラットフォーム強化＆MITNC-1.0** | macOS ScreenCaptureKit アプリ単位の自己除外（`excludingApplications`、誤った自己汚染ブロックを解消）、macOS 非 US 配列（`UCKeyTranslate`: AZERTY/QWERTZ/Dvorak）＆細粒度権限エラー伝播、Windows デュアルモニターフォーカス待機、Linux 純 Go ネイティブ Wayland（`zwlr_virtual_pointer_v1` + `zwp_virtual_keyboard_v1` + `RemoteDesktop` Portal + X11 `XTEST`）＆`evdev` 物理操作ガード、および **`MITNC-1.0`** への移行。 |
+| **クロスプラットフォーム強化** | macOS ScreenCaptureKit アプリ単位の自己除外（`excludingApplications`、誤った自己汚染ブロックを解消）、macOS 非 US 配列（`UCKeyTranslate`: AZERTY/QWERTZ/Dvorak）＆細粒度権限エラー伝播、Windows デュアルモニターフォーカス待機、Linux 純 Go ネイティブ Wayland（`zwlr_virtual_pointer_v1` + `zwp_virtual_keyboard_v1` + `RemoteDesktop` Portal + X11 `XTEST`）＆`evdev` 物理操作ガード（全リリースを **`Apache-2.0`** に統一）。 |
 
 </details>
 
@@ -333,7 +333,7 @@
 | **認証情報永続化と OS 品質向上** | API キー保存時の再起動消失を解消し、OpenAI 互換 L2 VLM グラウンダーを追加。macOS ウィンドウはデフォルトでスクリーンショット可能（任意のステルス保護切替対応）、Windows 全 GUI バイナリにネイティブマルチサイズアイコンを埋め込み。 |
 | **多層防御セキュリティ (S01–S32)** | バイパス不能な **`window_close` ハードフロア**、信頼境界でのホットキー正規化、`<=150ms` 安定性検証 `VerifyTargetPatchStable`、任意の `<=24px` マウス微揺れデッドゾーンを標準装備。 |
 | **8 言語ネイティブ UI** | 日本語を含む 8 言語に対応し OS 言語に自動追従。ネイティブ `ui.ShortcutRecorder` とオプトイン型の更新確認も内蔵。 |
-| **コード署名ポリシー** | **[コード署名ポリシー（CODE_SIGNING_POLICY.md）](docs/CODE_SIGNING_POLICY.md)** を公開。macOS リリースでは Apple Developer ID 署名と公証を自動適用。`MITNC-1.0` はソースアベイラブル（非 OSI 認定）のため、将来の Windows 署名は商用/組織 Authenticode 証明書または Microsoft Store 署名を使用します。 |
+| **コード署名ポリシー** | **[コード署名ポリシー（CODE_SIGNING_POLICY.md）](docs/CODE_SIGNING_POLICY.md)** を公開。macOS リリースでは Apple Developer ID 署名と公証を自動適用。現在の Windows ビルドは未署名ですが、OSI 認定 **`Apache-2.0`** のため SignPath Foundation の無料オープンソース署名、商用 Authenticode 証明書、または Microsoft Store 署名の対象となります。 |
 
 </details>
 
@@ -452,7 +452,7 @@ make visual-offline
 | **`v0.7.4`** | 提供済み | **ロゴ呼応 AI アクションカーソル＆270° ガイドリング**（M1 ゴーストカーソル + M1.5 リアルタイム実行フィードバック）、ゼロ平文 `入力中` バッジ、4 段階モーション強度、8 言語バッジ |
 | **`v0.7.5`** | 提供済み | **LiveBar 制御実行 E2E**（`dive-runtime -stdin-bootstrap` + 永続 `MsgActionResult` 継続 + ベンダー Chat/VL フォールバック）、**Qwen3.8-Omni-Flash-Realtime** ネスト `tools` + 実 `ApplyResultCh` 確認 + 反ハルシネーション、`LocalLLMManager.CancelDownload` 即時中止、8 言語オフラインサンドボックス（25px オフセットゼロ）、macOS 純透過 LiveBar / QuickInput、コントロールセンターのモードピル |
 | **`v0.7.6`** | 提供済み | **直接配布ビルドで AI 自動操作を既定化**（`controlled_exec` + `ApprovalTierRelaxedSafe`・`SafetyBroker` 下限厳守・MAS は読み取り専用）、**ワンクリックモード切替**（LiveBar/QuickInput バッジ・QuickSettings 3 セグメント・コントロールセンターカード）、**実行モード自動スクリーンショット**（ループバックまたは `&lt;provider&gt;:screen` 同意・`ax_only` 尊重）、**macOS アクセシビリティ/入力監視のワンクリック許可導線**（許可リスト IPC + 即時再試行）、および **アトミック `policyRevision` / fail-closed 設定復旧 / `--mcp-stdio` tier / `reconcileBrokerTier` / `ClassifyRemoteAIProviderID` 強化** |
-| **`v0.7.8`** | 提供済み | **10x Skydive 実行エンジン**（Broker 監査 `open_url`/`open_app` `<100ms`、`actions[1..4]` バッチ、Top-40 AX `element_id`、マルチシグナル `PostVerifier`、無変化遮断器、単一キービジョン既定）、**FluidCursor 2D コメット**（`0ms` 270° 思考リング、`240–1050 px/s` 残像融合、5 形状、控えめな引き継ぎトースト、実験的 Windows Direct System FluidCursor）、**リアルタイム音声実行**（Qwen Omni/OpenAI Realtime `0ms`、`<30ms` 8 言語音声停止、確認再開、Whisper フォールバック、ライブタイマー）、**クロスプラットフォーム強化**（macOS `excludingApplications`、`UCKeyTranslate` AZERTY/QWERTZ/Dvorak、Windows デュアルモニター待機、Linux 純 Go Wayland/X11 + `evdev` ガード）＆ **`MITNC-1.0`** *（`v0.7.7` を統合）* |
+| **`v0.7.8`** | 提供済み | **10x Skydive 実行エンジン**（Broker 監査 `open_url`/`open_app` `<100ms`、`actions[1..4]` バッチ、Top-40 AX `element_id`、マルチシグナル `PostVerifier`、無変化遮断器、単一キービジョン既定）、**FluidCursor 2D コメット**（`0ms` 270° 思考リング、`240–1050 px/s` 残像融合、5 形状、控えめな引き継ぎトースト、実験的 Windows Direct System FluidCursor）、**リアルタイム音声実行**（Qwen Omni/OpenAI Realtime `0ms`、`<30ms` 8 言語音声停止、確認再開、Whisper フォールバック、ライブタイマー）＆ **クロスプラットフォーム強化**（macOS `excludingApplications`、`UCKeyTranslate` AZERTY/QWERTZ/Dvorak、Windows デュアルモニター待機、Linux 純 Go Wayland/X11 + `evdev` ガード） *（`v0.7.7` を統合）* |
 | **`v0.7.9`** | 提供済み | **4 モード操作安全**（VM 向け `Full Auto`＋物理ポインタ確認ガード、ストレスフリー `AI Auto`、フローティングバー設定初回画面＆`dive-approval` 内 4 モード切替、8 言語対応）、**60fps マウス追従 AI カーソルコンパニオン**（発光アロー＋2D コメット＋フェーズピル、`28ms` ポーリング、アイドル `0%`）、**Windows 11 MSIX &amp; `--mcp-stdio` プール強化（`#16`）**（`FindFirstFile` リパースタグ検証、セッション別 SQLite/`InputLedger` 分離＋`--data-dir`/`DIVE_DATA_DIR`、1000Hz フックキュー）、**OpenCode Go プリセット＆推論モデル互換（`#17`）**（`opencode.ai/inference/go/v1`、5 プリセット＋カスタム、匿名 `x-opencode-session`、推論抑制＆`<think>` 除去、2048 トークン / 45s、テキスト＋Top-40 AX）＆ **macOS 承認後フォーカス復帰・パッチ許容度＆トラックパッド強化（`#18`）**（RPC 前即時終了、`TargetRevision` 耐性、`240x108` RGB 検証＆90ms 待機、ダイアログ内微小ドラッグ除外） |
 | **`v0.7.10`** | 提供済み | **全二重音声 4 点ガード**（投機音声/書き起こしゲーティング、`0.15` 相槌ダッキング、率直な失敗通知＆オンセット保護）、**9 ライン方向スクロール検証＆120ms 安定待機**（画素相関で逆方向・無反応を検出）、**`One window only` スコープロック＆5 行自己診断**（`ipc.MsgSetWindowLock`・サニタイズ済み `locked_app_label`）、**チャンク入力物理キー譲渡＆`GetWindowBand` UAC 譲渡**（`DispatchedRunes`・意味的リプレイ防止）、**MCP Observe-First（`divemakeup_observe` + `observe: true` + `--mcp-host antigravity`）・クールダウン・コスト HUD・OpenAI `Priority`** ＆ **`SenseVoice-Small int8`（~166 MB）オフライン音声**（`sherpa-onnx` `v2.0.4`、Direct ビルド） |
 | **`v0.7.11`** | 提供済み | **音声入力＆リアルタイム再接続刷新**（タップ `&lt;300ms`/ホールド `&gt;=300ms` 両対応、制御実行待機中の青い `[🎤]` 常時表示、準備/聴取/書き起こし 3 段階表示、アイドル WebSocket 回収＆自動再接続、未保存下書き自動同期、Bailian/Qwen キー相互フォールバック＆`IssueCaptureTransientBusy` 分離）＆ **ブラウザ/macOS 安定性（`#18`）**（HTTP+CLI Bridge 別名正規化＆原子マイクロバッチ検証・2 回ゼロスクショ再試行、非ロック `ErrObservationChanged` 再試行 `60→110→160ms`、macOS ステージマネージャシェル除外＋`"desktop"` 起動＋2 回 `Bounds` 安定判定、ロックダウンモード `AXFrontmost`＆`LDMGlobalEnabled` 診断、`220ms` クリック再サンプリング遮断） |
@@ -464,7 +464,7 @@ make visual-offline
 
 ## 設計記録とコンプライアンス
 
-Dive Makeup は AGPL・GPL・未許諾・プロプライエタリコードを一切含まない **100% クリーンルーム `MIT + NO CLAUDE License (MITNC-1.0)`**（`LicenseRef-MITNC-1.0`、ソースアベイラブル：Anthropic, PBC とその関連会社・クローラー・学習パイプラインを除くすべての利用者に MIT 相当の権限を許諾）実装です。過去のリリース **`v0.2.0`–`v0.7.6`** は引き続き元の **Apache-2.0** ライセンスが適用され、サードパーティ依存関係は [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) に記載の各ライセンスを維持します。
+Dive Makeup は AGPL・GPL・未許諾・プロプライエタリコードを一切含まない **100% クリーンルーム `Apache-2.0`**（Apache License 2.0、OSI 認定オープンソース）実装です。すべてのリリースに **`Apache-2.0`** が統一適用され、サードパーティ依存関係は [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) に記載の各ライセンスを維持します。
 
 - [デスクトップスキルカタログ（`dive.makeup/ja/skills`）](https://dive.makeup/ja/skills)
 - [プライバシーポリシー（`dive.makeup/privacy`）](https://dive.makeup/privacy)
@@ -480,6 +480,6 @@ Dive Makeup は AGPL・GPL・未許諾・プロプライエタリコードを一
 - [Clean-Room 由来とコンプライアンス](docs/CLEANROOM.md)
 - [コード署名ポリシー](docs/CODE_SIGNING_POLICY.md)
 - [Microsoft Store 7.20 開示ドラフト](docs/compliance/ms-store-7.20-draft.md)
-- [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)
+- [Apache License 2.0 (Apache-2.0)](LICENSE)
 
-> **商標および独立性に関する注記**：*Skydive* および *ChatGPT* は OpenAI の製品・商標です。**Dive Makeup** は独立して開発されたクリーンルーム `MITNC-1.0` ソースアベイラブルの Skydive 代替プロジェクトであり、OpenAI との提携・協賛・承認関係はありません。
+> **商標および独立性に関する注記**：*Skydive* および *ChatGPT* は OpenAI の製品・商標です。**Dive Makeup** は独立して開発されたクリーンルーム `Apache-2.0` オープンソースの Skydive 代替プロジェクトであり、OpenAI との提携・協賛・承認関係はありません。

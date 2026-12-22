@@ -2682,7 +2682,7 @@ func renderAboutTab(ctx *ui.Context, state *SettingsState, c Copy, reduceFn func
 			for _, badge := range []string{
 				c.AboutVersionLabel + " v" + AppVersion,
 				runtime.GOOS + "/" + runtime.GOARCH,
-				"MITNC-1.0",
+				"Apache-2.0",
 			} {
 				b := badge
 				ui.Box().Style(

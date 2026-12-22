@@ -6,7 +6,7 @@ pkgrel=1
 pkgdesc='Real-time visual desktop AI companion and computer-use agent harness'
 arch=('x86_64' 'aarch64')
 url='https://dive.makeup'
-license=('LicenseRef-MITNC-1.0')
+license=('Apache-2.0')
 depends=('gtk4')
 makedepends=('go>=1.27')
 optdepends=(
